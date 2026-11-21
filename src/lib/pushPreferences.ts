@@ -17,13 +17,13 @@ import type { NotificationType } from '../contracts/wire.js';
  * The account screen exposes six per-category push toggles — the mobile
  * `NotificationCategoryKey` union (mobile/src/types/user.ts), rendered by
  * `NotificationCategoryPanel`: booking-confirmations, booking-reminders,
- * report-cards, session-photos, urgent-updates, announcements. Only two of them
+ * report-cards, session-photos, urgent-updates, announcements. Three of them
  * gate a scheduled type the worker actually pushes today, so `PUSH_TYPE_CATEGORY`
  * below is total over exactly the push-capable scheduled types and no others —
  * `Record<PushCapableType, …>` is what enforces that, so adding an arm to the
  * union without a category is a compile error rather than a silent ungated push.
  */
-type PushCategoryKey = 'booking-reminders' | 'urgent-updates';
+type PushCategoryKey = 'booking-confirmations' | 'booking-reminders' | 'urgent-updates';
 
 /**
  * The only notification types the scheduler delivers over the push channel
@@ -31,6 +31,11 @@ type PushCategoryKey = 'booking-reminders' | 'urgent-updates';
  * to `scheduled_notifications`), so no per-category toggle governs it.
  */
 type PushCapableType =
+  // Her #50: queued since staff approval of her lesson or boarding stay started
+  // pushing it (`lib/enqueueApprovalNotice.ts`). The app's *Booking confirmations*
+  // switch mutes it from the day it pushes (plan unit P31's G4, told to her as T7,
+  // DECISIONS 731); before #50 that switch gated nothing.
+  | 'booking-confirmed'
   | 'booking-reminder'
   | 'boarding-profile-check'
   | 'payment-failed'
@@ -53,6 +58,7 @@ type PushCapableType =
   | 'request-approved';
 
 const PUSH_TYPE_CATEGORY: Record<PushCapableType, PushCategoryKey> = {
+  'booking-confirmed': 'booking-confirmations',
   'booking-reminder': 'booking-reminders',
   'boarding-profile-check': 'booking-reminders',
   'payment-failed': 'urgent-updates',

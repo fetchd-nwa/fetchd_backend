@@ -87,7 +87,11 @@ export type ScheduledNotificationType =
   // the label does. `card-expiring:<pmId>:warn|lapsed` fires at most twice per
   // card.
   | 'invoice-overdue'
-  | 'card-expiring';
+  | 'card-expiring'
+  // Her #50: staff approved her Board & Train and it waits on her yes
+  // (`staff-approve:<requestId>`, `lib/enqueueApprovalNotice.ts`). A lesson's or a
+  // boarding stay's approval queues `booking-confirmed` (above) on the same key.
+  | 'request-approved';
 
 export interface ScheduledNotificationRow {
   id: string;

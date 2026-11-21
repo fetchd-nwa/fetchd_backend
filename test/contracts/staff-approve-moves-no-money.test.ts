@@ -272,7 +272,9 @@ async function refusedInvalid(
   assert.equal((await rs.testBookings()).length, 0, 'a booking was written');
 }
 
+/** Her feed rows for `deepLinkId`, once the tick has delivered her queued notice (#50). */
 async function noticesFor(deepLinkId: string) {
+  await rs.deliverQueuedNotices();
   return db
     .select({
       type: notifications.type,

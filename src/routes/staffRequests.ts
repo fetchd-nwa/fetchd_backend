@@ -15,13 +15,13 @@ import {
   requestsRepository,
   type PendingRequestFullRow,
 } from '../db/repositories/requestsRepository.js';
-import { notificationsRepository } from '../db/repositories/notificationsRepository.js';
 import { staffRepository, type TrainerRow } from '../db/repositories/staffRepository.js';
 import { LOCATION_SLUGS, requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
+import { enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
@@ -261,7 +261,9 @@ export function registerStaffRequestsRoute(
             const dogName = (await dogsRepository.findNamesByIds([row.leadDogId], tx)).get(
               row.leadDogId,
             );
-            await notificationsRepository.enqueue(tx, {
+            // #50: queued, so the next tick writes her feed row AND pushes it.
+            await enqueueApprovalNotice(tx, {
+              requestId: id,
               ownerId: row.ownerId,
               type: 'request-approved',
               title: 'Board & Train approved',
@@ -275,7 +277,8 @@ export function registerStaffRequestsRoute(
               }),
               deepLinkKind: 'request',
               deepLinkId: id,
-              dogIds: [row.leadDogId],
+              dogId: row.leadDogId,
+              now,
             });
           } else if (row.category === 'private-lesson') {
             // Staff confirm one of her times, and that books it.
@@ -292,6 +295,7 @@ export function registerStaffRequestsRoute(
               durationMinutes: lesson.durationMinutes,
               quotedPriceCents,
               approvedByStaffId: principal.staffId,
+              now,
               noticeBody:
                 `Booked: ${chicagoDayTime(lesson.scheduledAt)} with ${lesson.trainer.name}, ` +
                 `${dollars(quotedPriceCents)}, paid after.`,
@@ -308,6 +312,7 @@ export function registerStaffRequestsRoute(
               notes: stay.notes,
               stayPickupAt: stay.pickupAt,
               approvedByStaffId: principal.staffId,
+              now,
               noticeBody: boardingNoticeBody(stay.scheduledAt),
             });
           } else {
@@ -610,7 +615,7 @@ function validateBoardingApproval(body: ApproveBody, row: PendingRequestFullRow)
  * A lesson's or a boarding stay's booking, made by the approve: the gate pre-check, the
  * INSERT through the trigger-mapping wrapper (so a trigger refusal is a typed 422, never
  * a 500), the reminders, 'converted' with the approver, and her 'booking-confirmed'
- * notice. No money moves.
+ * notice, queued for the next tick so it reaches her phone too (#50). No money moves.
  */
 async function bookOnApproval(
   tx: Tx,
@@ -626,6 +631,8 @@ async function bookOnApproval(
     /** Boarding only: the stay's pick-up (its drop-off is `scheduledAt`). */
     stayPickupAt?: Date;
     approvedByStaffId: string;
+    /** The approve's clock: her notice is due at once. */
+    now: Date;
     noticeBody: string;
   },
 ): Promise<void> {
@@ -675,10 +682,11 @@ async function bookOnApproval(
     convertedBookingId: inserted.id,
   });
 
-  // Enqueue the booking-confirmed notification. The FE bell popover reads
-  // `notifications.received_at` DESC, so the owner sees this at the top of the feed the
-  // next time they open the app.
-  await notificationsRepository.enqueue(tx, {
+  // Queue the booking-confirmed notice (#50): the next tick writes her feed row (the FE bell
+  // popover reads `notifications.received_at` DESC, so it tops her feed) and pushes it to her
+  // phone under her push settings. The queue carries the lead dog, as the reminders above do.
+  await enqueueApprovalNotice(tx, {
+    requestId: row.id,
     ownerId: row.ownerId,
     type: 'booking-confirmed',
     title: 'Booking confirmed!',
@@ -686,7 +694,9 @@ async function bookOnApproval(
     deepLinkPath: deepLinkToPath({ kind: 'booking', id: inserted.id }),
     deepLinkKind: 'booking',
     deepLinkId: inserted.id,
-    dogIds: [row.leadDogId, ...dogIds.additionalDogIds],
+    dogId: row.leadDogId,
+    bookingId: inserted.id,
+    now: args.now,
   });
 }
 

@@ -3,7 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
 import { and, eq, like } from 'drizzle-orm';
 import { db } from '../_poolBoundDb.js';
-import { deviceTokens, notifications, owners } from '../../src/db/schema/schema.js';
+import { deepLinkToPath } from '../../src/contracts/wire.js';
+import {
+  deviceTokens,
+  notifications,
+  owners,
+  scheduledNotifications,
+} from '../../src/db/schema/schema.js';
+import { enqueueApprovalNotice } from '../../src/lib/enqueueApprovalNotice.js';
 import type { ExpoPushMessage } from '../../src/lib/expoPush.js';
 import { runSchedulerTickOnce } from '../../src/workers/scheduler.js';
 import { makeExpoPushStub, type ExpoPushStub } from './_expoPushStub.js';
@@ -175,6 +182,41 @@ describe('#50: an approval buzzes her phone, once, and leaves one notice in her 
   }
 });
 
+describe('#50: one notice per request, held at the queue itself', () => {
+  // The route never runs its enqueue twice for one request (the row lock, the `submitted`
+  // guard, the Idempotency-Key replay: the double-tap tests above), so only a direct call can
+  // pin the queue's own key. Written with the change, not before it: the helper is new.
+  test('the approval notice queued twice for one request → one queue row, one push, one feed row', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS['board-and-train'].plant();
+    const notice = {
+      requestId: id,
+      ownerId: FIXTURE_IDS.ownerId,
+      type: 'request-approved',
+      title: ROADS['board-and-train'].title,
+      body: ROADS['board-and-train'].body,
+      deepLinkPath: deepLinkToPath({ kind: 'request', id, params: { category: 'board-and-train' } }),
+      deepLinkKind: 'request',
+      deepLinkId: id,
+      dogId: FIXTURE_IDS.dog1Id,
+      now: FIXTURE_TODAY,
+    } as const;
+    await db.transaction((tx) => enqueueApprovalNotice(tx, notice));
+    await db.transaction((tx) => enqueueApprovalNotice(tx, notice));
+
+    const queued = await db
+      .select({ dedupeKey: scheduledNotifications.dedupeKey })
+      .from(scheduledNotifications)
+      .where(eq(scheduledNotifications.deepLinkId, id));
+    assert.deepEqual(queued, [{ dedupeKey: `staff-approve:${id}` }], 'one queue row per request');
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+    assert.equal(pushesTo(expoPush, token).length, 1, 'one push');
+    assert.equal((await feedFor(id)).length, 1, 'one feed row');
+  });
+});
+
 describe('#50 control: her push settings rule (stays green before and after)', () => {
   test('board-and-train: her "urgent updates" off → no push; the notice is still in her feed', SKIP_WHEN_NO_DB, async () => {
     await db
@@ -194,6 +236,26 @@ describe('#50 control: her push settings rule (stays green before and after)', (
   });
 
   for (const road of ['private-lesson', 'boarding'] as const) {
+    // The switch her app shows for this notice (plan unit P31's G4, told to her as T7,
+    // DECISIONS 731): it mutes `booking-confirmed` from the day the notice pushes.
+    test(`${road}: her "booking confirmations" off → no push; the notice is still in her feed`, SKIP_WHEN_NO_DB, async () => {
+      await db
+        .update(owners)
+        .set({ pushNotificationCategories: { 'booking-confirmations': false } })
+        .where(eq(owners.id, FIXTURE_IDS.ownerId));
+      const token = await herPhone();
+      const id = await ROADS[road].plant();
+      const res = await ROADS[road].approve(id);
+      assert.equal(res.statusCode, 200, res.body);
+      const target = noticeTarget(road, id, res.json());
+
+      const expoPush = makeExpoPushStub();
+      await tick(expoPush);
+
+      assert.equal(pushesTo(expoPush, token).length, 0, 'no push with booking confirmations off');
+      assert.equal((await feedFor(target)).length, 1, 'her feed still has the notice');
+    });
+
     test(`${road}: her push switch off → no push; the notice is still in her feed`, SKIP_WHEN_NO_DB, async () => {
       await db
         .update(owners)

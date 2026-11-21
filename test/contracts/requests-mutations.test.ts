@@ -28,6 +28,7 @@ import {
   registerFixtureHooks,
   registerRequestServicesOn,
 } from './_harness.js';
+import { deliverQueuedNotices } from './_requestServices.js';
 
 /**
  * Day 12 contract tests for the request-and-approval surface
@@ -658,7 +659,8 @@ test(
     assert.equal(links.length, 1);
     assert.equal(links[0]?.isLead, true);
 
-    // Notification was enqueued.
+    // Notification was enqueued: queued (#50), so the tick writes her feed row.
+    await deliverQueuedNotices();
     const notifs = await db
       .select({
         id: notificationsTable.id,

@@ -28,7 +28,9 @@ import { registerStaffBookingsRoute } from '../../src/routes/staffBookings.js';
 import { registerStaffRequestsRoute } from '../../src/routes/staffRequests.js';
 import { registerStaffServiceBookingsRoute } from '../../src/routes/staffServiceBookings.js';
 import { registerTrainersRoute } from '../../src/routes/trainers.js';
-import { FIXTURE_IDS, FIXTURE_NOW } from './_fixture.js';
+import { runSchedulerTickOnce } from '../../src/workers/scheduler.js';
+import { makeExpoPushStub } from './_expoPushStub.js';
+import { FIXTURE_IDS, FIXTURE_NOW, FIXTURE_TODAY } from './_fixture.js';
 import {
   FIXTURE_MANAGER_PRINCIPAL,
   FIXTURE_OWNER_PRINCIPAL,
@@ -199,6 +201,19 @@ export function approveLesson(
     },
     opts,
   );
+}
+
+/**
+ * Her approval notice is queued (#50, `lib/enqueueApprovalNotice.ts`): the minute tick writes
+ * her feed row and pushes it. One tick a minute after the fixture clock delivers it, as the
+ * receipt's own test does (`order-engine-settle.test.ts`); a read of her feed comes after it.
+ */
+export async function deliverQueuedNotices(): Promise<void> {
+  await runSchedulerTickOnce({
+    expoPush: makeExpoPushStub(),
+    stripe: makeStripeStub(),
+    now: new Date(FIXTURE_TODAY.getTime() + 60_000),
+  });
 }
 
 export function errorCode(res: { body: string }): string | undefined {
@@ -525,6 +540,16 @@ export async function clearRequestServiceRows(): Promise<void> {
       .where(inArray(scheduledNotifications.bookingId, bookingIds));
   }
   if (linked.length > 0) {
+    // #50: an approval's notice is queued (`staff-approve:<requestId>`), and a Board & Train's
+    // names no booking. A delivered row points at its feed row, so it goes first.
+    await db
+      .delete(scheduledNotifications)
+      .where(
+        and(
+          eq(scheduledNotifications.ownerId, ownerId),
+          inArray(scheduledNotifications.deepLinkId, linked),
+        ),
+      );
     await db
       .delete(notifications)
       .where(and(eq(notifications.ownerId, ownerId), inArray(notifications.deepLinkId, linked)));
