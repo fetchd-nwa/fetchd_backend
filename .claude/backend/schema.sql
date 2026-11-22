@@ -1716,8 +1716,11 @@ CREATE TABLE credit_packages (
 -- the test volume carries them too; the fingerprint reads no rows, so the rehearsal's row
 -- check, test/contracts/lg4-p18-steps.test.ts and rs2-steps.test.ts prove the steps agree.
 -- M5.34 (plan one-off O-BUGS3, her bug #40; DECISIONS 704): Fayetteville day care sold as
--- Bentonville's, a 10-pack at $350.00 and a single day at $35.00; no alumni row there
--- (alumni credits stay Bentonville-only, 553 (b)). rs6-steps.test.ts holds the step equal.
+-- Bentonville's, a 10-pack at $350.00 and a single day at $35.00. rs6-steps.test.ts holds
+-- the step equal. M5.35 (plan one-off O-FAY-ALUMNI, her bug #73; DECISIONS 871): the alumni
+-- Fayetteville Day Care 10-pack, $320.00 for 10, Bentonville's alumni pack but its key, campus
+-- and label; alumni credits pay day care at the campus that sold them. rs7-steps.test.ts
+-- holds the step equal.
 INSERT INTO credit_packages (key, location, mode, tier, credits, price_cents, label, is_popular, single_day, expiry_months, effective_from, effective_to) VALUES
   ('school-2x-weekly-fayetteville', 'fayetteville', 'school', 'regular', 8, 45600, 'Fayetteville 2x Weekly', false, false, 1, '2026-01-01', NULL),
   ('school-3x-weekly-fayetteville', 'fayetteville', 'school', 'regular', 12, 64800, 'Fayetteville 3x Weekly', true, false, 1, '2026-01-01', NULL),
@@ -1725,6 +1728,7 @@ INSERT INTO credit_packages (key, location, mode, tier, credits, price_cents, la
   ('single-day-school-fayetteville', 'fayetteville', 'school', 'regular', 1, 6000, 'Single Day School Day · Fayetteville', false, true, 1, '2026-01-01', NULL),
   ('daycare-10-fayetteville', 'fayetteville', 'daycare', 'regular', 10, 35000, 'Fayetteville Day Care Package', false, false, 1, '2026-01-01', NULL),
   ('single-day-daycare-fayetteville', 'fayetteville', 'daycare', 'regular', 1, 3500, 'Single Day Care Day · Fayetteville', false, true, 1, '2026-01-01', NULL),
+  ('daycare-alumni-10-fayetteville', 'fayetteville', 'daycare', 'alumni', 10, 32000, 'Alumni Fayetteville Day Care 10 Visits', false, false, 1, '2026-01-01', NULL),
   ('school-2x-weekly-bentonville', 'bentonville', 'school', 'regular', 8, 45600, 'Bentonville 2x Weekly', false, false, 1, '2026-01-01', NULL),
   ('school-3x-weekly-bentonville', 'bentonville', 'school', 'regular', 12, 64800, 'Bentonville 3x Weekly', true, false, 1, '2026-01-01', NULL),
   ('school-5x-weekly-bentonville', 'bentonville', 'school', 'regular', 20, 102000, 'Bentonville 5x Weekly', false, false, 1, '2026-01-01', NULL),
