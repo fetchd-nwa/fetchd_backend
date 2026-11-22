@@ -683,3 +683,144 @@ test(
     }
   },
 );
+
+// ── her #73: one order, an alumni dog at both campuses' day care (M5.35; DECISIONS 871) ──
+// designs/fayetteville-daycare.md Amendment A2's last row and A3 (Fable r1 M2): with an alumni
+// pack live at each campus, `pools` may hold two entries, Fayetteville first (`LOCATIONS`
+// order), and her consent is keyed per campus and program. Not `alumniPool`: it asserts one.
+
+const FAY_ALUMNI_PACK = 'daycare-alumni-10-fayetteville';
+
+async function bothCampusesWorld(): Promise<{
+  waffles: string;
+  o: OrderApp;
+  order: { parts: ReturnType<typeof part>[] };
+}> {
+  const waffles = await createAlumniDog(created);
+  for (const location of ['fayetteville', 'bentonville'] as const) {
+    await plantLot({
+      credits: 5,
+      expiresAt: ENDS_31_DEC,
+      location,
+      mode: 'daycare',
+      tier: 'regular',
+    });
+  }
+  const o = orderApp();
+  const order = {
+    parts: [
+      part({ location: 'fayetteville', dogs: [waffles], dates: [D.MON] }),
+      part({ location: 'bentonville', dogs: [waffles], dates: [D.TUE] }),
+    ],
+  };
+  return { waffles, o, order };
+}
+
+/** One campus's alumni entry, B4's full shape, for Waffles' one short day there. */
+const campusPool = (
+  location: 'fayetteville' | 'bentonville',
+  waffles: string,
+  date: string,
+  packageKey: string,
+) => ({
+  location,
+  mode: 'daycare',
+  tier: 'alumni',
+  balance: 0,
+  required: 1,
+  shortfall: 1,
+  dog_ids: [waffles],
+  short_dates: [{ date, dog_id: waffles, reason: 'no_credit' }],
+  package_key: packageKey,
+  consentable: 1,
+});
+
+const campusConsent = (...locations: Array<'fayetteville' | 'bentonville'>) =>
+  locations.map((location) => ({ location, mode: 'daycare' as const, count: 1 }));
+
+const balancesAtBoth = async () => ({
+  fayetteville: [
+    await poolBalance({ location: 'fayetteville', mode: 'daycare', tier: 'regular' }),
+    await poolBalance({ location: 'fayetteville', mode: 'daycare', tier: 'alumni' }),
+  ],
+  bentonville: [await careBalance('regular'), await careBalance('alumni')],
+});
+
+test(
+  "#73: Waffles at both campuses' day care, no alumni credits, 5 day care credits at each: `pools` asks both, Fayetteville first, each with its own pack; each campus's consent covers only that campus; with both she books on day care credits, never asked a third time (check = POST)",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { waffles, o, order } = await bothCampusesWorld();
+    const fayetteville = campusPool('fayetteville', waffles, D.MON, FAY_ALUMNI_PACK);
+    const bentonville = campusPool('bentonville', waffles, D.TUE, ALUMNI_PACK);
+    const before = await rowCounts();
+
+    // (i) No consent: two pools, in `LOCATIONS` order.
+    const none = refused<AlumniCreditsShortDetails>(
+      await checkThenPost(o.app, order),
+      'alumni_credits_short',
+    );
+    assert.deepEqual(none.pools, [fayetteville, bentonville]);
+    assert.deepEqual(
+      none.draws?.filter((entry) => entry.tier === 'alumni'),
+      [
+        {
+          location: 'fayetteville',
+          mode: 'daycare',
+          tier: 'alumni',
+          balance: 0,
+          draw: 0,
+          short: 1,
+        },
+        { location: 'bentonville', mode: 'daycare', tier: 'alumni', balance: 0, draw: 0, short: 1 },
+      ],
+    );
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+
+    // (ii) Fayetteville's consent only: Bentonville is still asked.
+    const fayettevilleOnly = refused<AlumniCreditsShortDetails>(
+      await checkThenPost(o.app, { ...order, alumni_on_regular: campusConsent('fayetteville') }),
+      'alumni_credits_short',
+    );
+    assert.deepEqual(fayettevilleOnly.pools, [bentonville]);
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+
+    // (iii) Bentonville's consent only: Fayetteville is still asked.
+    const bentonvilleOnly = refused<AlumniCreditsShortDetails>(
+      await checkThenPost(o.app, { ...order, alumni_on_regular: campusConsent('bentonville') }),
+      'alumni_credits_short',
+    );
+    assert.deepEqual(bentonvilleOnly.pools, [fayetteville]);
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+
+    // (iv) Both consents: booked on each campus's day care credits.
+    const booked = await checkThenPost(o.app, {
+      ...order,
+      alumni_on_regular: campusConsent('fayetteville', 'bentonville'),
+    });
+    assert.deepEqual(planOf(booked), [
+      { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },
+      { dog_id: waffles, location: 'bentonville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.deepEqual(await balancesAtBoth(), { fayetteville: [4, 0], bentonville: [4, 0] });
+  },
+);
+
+test(
+  "#73: Waffles at both campuses' day care: she buys the alumni Fayetteville pack ($320.00), then consents at Bentonville only: 201, her Fayetteville day from the new alumni lot, her Bentonville day from day care credits (check = POST)",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { waffles, o, order } = await bothCampusesWorld();
+    await buy(o, FAY_ALUMNI_PACK);
+    const booked = await checkThenPost(o.app, {
+      ...order,
+      alumni_on_regular: campusConsent('bentonville'),
+    });
+    assert.deepEqual(planOf(booked), [
+      { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'alumni', count: 1 },
+      { dog_id: waffles, location: 'bentonville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.deepEqual(await balancesAtBoth(), { fayetteville: [5, 9], bentonville: [4, 0] });
+    assert.equal(await spentCents(), 32000, 'one pack');
+  },
+);

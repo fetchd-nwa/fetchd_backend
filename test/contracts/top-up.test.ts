@@ -428,6 +428,57 @@ test(
   },
 );
 
+test(
+  '#73 (M5.35): an alumni shortfall at Fayetteville day care buys the alumni Fayetteville pack its top_up names: one 32000-cent charge for 10 credits, an alumni lot there, and each debit naming it',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = buildApp();
+    const dogId = await createBookableDog(createdDogs);
+    await db.update(dogs).set({ isAlumni: true }).where(eq(dogs.id, dogId));
+    const dates = weekdays(2);
+    const where = { location: 'fayetteville', category: 'day-care' };
+    const payment = {
+      ...topUp(1, 32_000, { package_key: 'daycare-alumni-10-fayetteville' }),
+      tier: 'alumni',
+    };
+
+    const res = await post(app, bodyFor(dogId, dates, payment, where));
+    assert.equal(res.statusCode, 201, res.body);
+
+    const [charge, ...more] = await chargesOfOwner();
+    assert.equal(more.length, 0);
+    assert.deepEqual([charge?.amountCents, charge?.creditsCount], [32_000, 10]);
+    const [lot] = await db
+      .select()
+      .from(creditLedger)
+      .where(
+        and(eq(creditLedger.chargeId, charge?.id as string), eq(creditLedger.reason, 'purchase')),
+      );
+    assert.deepEqual(
+      [lot?.location, lot?.mode, lot?.tier, lot?.delta],
+      ['fayetteville', 'daycare', 'alumni', 10],
+    );
+    const debits = await db
+      .select({
+        lotId: creditLedger.lotId,
+        tier: creditLedger.tier,
+        location: creditLedger.location,
+      })
+      .from(creditLedger)
+      .where(
+        and(
+          eq(creditLedger.ownerId, FIXTURE_IDS.ownerId),
+          eq(creditLedger.reason, 'booking-debit'),
+          eq(creditLedger.dogId, dogId),
+        ),
+      );
+    assert.deepEqual(debits, [
+      { lotId: lot?.id, tier: 'alumni', location: 'fayetteville' },
+      { lotId: lot?.id, tier: 'alumni', location: 'fayetteville' },
+    ]);
+  },
+);
+
 test('tier alumni on a dog that is not: 422, nothing written', SKIP_WHEN_NO_DB, async () => {
   const { app } = buildApp();
   const dogId = await dogWithCredits(5);

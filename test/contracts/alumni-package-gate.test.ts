@@ -446,3 +446,118 @@ test(
     );
   },
 );
+
+// ── her #73: the alumni Fayetteville Day Care 10-pack (M5.35; DECISIONS 871) ──────────
+// "also fayetteville has alumni fayetteville 10 credits day care for $320 (needs to be an
+// option)". Bentonville's twin at Fayetteville: the same gate, the same price, its own
+// campus and label (designs/fayetteville-daycare.md, Amendment A1.2, A2, A3).
+
+const FAY_ALUMNI = 'daycare-alumni-10-fayetteville';
+/** FIXTURE_NOW, 12:00 CDT Tue 19 May 2026, one Chicago month on. */
+const FAY_ALUMNI_ONE_MONTH_ON = '2026-06-19T17:00:00.000Z';
+
+async function catalogAtFayetteville(principal: Principal): Promise<CreditPackageWire[]> {
+  const { app, authenticate } = makeContractApp(principal);
+  registerCreditPackagesRoute(app, { authenticate, now: FIXTURE_NOW });
+  const res = await app.inject({ method: 'GET', url: '/credit-packages?location=fayetteville' });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json() as CreditPackageWire[];
+}
+
+/** A row without the three columns that tell the campuses' alumni packs apart. */
+function butKeyCampusLabel(row: CreditPackageWire): Record<string, unknown> {
+  const rest: Record<string, unknown> = { ...row };
+  for (const column of ['key', 'location', 'label']) delete rest[column];
+  return rest;
+}
+
+test(
+  '#73: Fayetteville lists "Alumni Fayetteville Day Care 10 Visits", $320.00 for 10, last, as Bentonville\'s alumni pack but its key, campus and label; withheld "alumni-only" from a household with no live alumni dog, bare for one with',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const rows = await catalogAtFayetteville(FIXTURE_OWNER_PRINCIPAL);
+    const alumniDayCare = (list: readonly CreditPackageWire[]) =>
+      list.filter((row) => row.mode === 'daycare' && row.tier === 'alumni');
+    assert.deepEqual(alumniDayCare(rows), [
+      {
+        key: FAY_ALUMNI,
+        location: 'fayetteville',
+        mode: 'daycare',
+        tier: 'alumni',
+        credits: 10,
+        price_cents: 32_000,
+        label: 'Alumni Fayetteville Day Care 10 Visits',
+        is_popular: false,
+        single_day: false,
+        expiry_months: 1,
+        withheld_reason: 'alumni-only',
+      },
+    ]);
+    assert.equal(rows.at(-1)?.key, FAY_ALUMNI, 'listed last (mode, credits, key)');
+    assert.deepEqual(withheld(rows), [[FAY_ALUMNI, 'alumni-only']], 'and only it is withheld');
+
+    const [bentonvillePack] = alumniDayCare(await catalogAs(FIXTURE_OWNER_PRINCIPAL));
+    const [fayettevillePack] = alumniDayCare(rows);
+    assert.ok(bentonvillePack && fayettevillePack);
+    assert.deepEqual(butKeyCampusLabel(fayettevillePack), butKeyCampusLabel(bentonvillePack));
+
+    await plantDog(OWNER, true);
+    const opened = await catalogAtFayetteville(FIXTURE_OWNER_PRINCIPAL);
+    assert.deepEqual(withheld(opened), [], 'an alumni household reads it bare');
+    assert.equal(opened.find((row) => row.key === FAY_ALUMNI)?.price_cents, 32_000);
+  },
+);
+
+test(
+  '#73: an alumni household buys the Fayetteville pack: one 32000-cent charge, one 10-credit (fayetteville, daycare, alumni) lot naming no dog, stamped one Chicago month on; with no live alumni dog, 422 alumni_package_ineligible and nothing written',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await plantDog(OWNER, true);
+    const world = purchaseApp();
+    world.stripe.setIntentsCreatedAt(FIXTURE_NOW());
+    const res = await buy(world, FAY_ALUMNI);
+    assert.equal(res.statusCode, 201, res.body);
+    const chargeId = (res.json() as { charge_id: string }).charge_id;
+    const [charge] = await db
+      .select({ amountCents: charges.amountCents, creditsCount: charges.creditsCount })
+      .from(charges)
+      .where(eq(charges.id, chargeId));
+    assert.deepEqual(charge, { amountCents: 32_000, creditsCount: 10 });
+    const lots = await db
+      .select({
+        location: creditLedger.location,
+        mode: creditLedger.mode,
+        tier: creditLedger.tier,
+        delta: creditLedger.delta,
+        dogId: creditLedger.dogId,
+        expiresAt: creditLedger.expiresAt,
+      })
+      .from(creditLedger)
+      .where(eq(creditLedger.chargeId, chargeId));
+    assert.deepEqual(
+      lots.map((lot) => ({ ...lot, expiresAt: new Date(lot.expiresAt as string).toISOString() })),
+      [
+        {
+          location: 'fayetteville',
+          mode: 'daycare',
+          tier: 'alumni',
+          delta: 10,
+          dogId: null,
+          expiresAt: FAY_ALUMNI_ONE_MONTH_ON,
+        },
+      ],
+    );
+
+    await db.update(dogs).set({ isAlumni: false }).where(eq(dogs.id, dogId));
+    const key = `gate-fay-refused-${randomUUID()}`;
+    const before = await moneyRows(key);
+    const calls = world.stripe.calls.length;
+    assertIneligible(await buy(world, FAY_ALUMNI, key));
+    assert.deepEqual(
+      await moneyRows(key),
+      before,
+      'no order, charge, invoice, lot, ledger row or claim',
+    );
+    assert.equal(world.stripe.calls.length, calls, 'no Stripe call');
+  },
+);

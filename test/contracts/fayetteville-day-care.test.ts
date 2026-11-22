@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, afterEach, test } from 'node:test';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type {
+  AlumniCreditsShortDetails,
   CreditPackageWire,
   CreditsShortDetails,
   InsufficientCapacityDetails,
@@ -361,6 +362,137 @@ test(
       [10, 0, 0],
       'the Bentonville alumni credits untouched; the Fayetteville regular one spent',
     );
+  },
+);
+
+// ── her #73: the alumni Fayetteville Day Care 10-pack (M5.35; DECISIONS 871) ──────────
+
+const FAY_ALUMNI = 'daycare-alumni-10-fayetteville';
+const fayettevilleConsent = (count: number) => [
+  { location: 'fayetteville' as const, mode: 'daycare' as const, count },
+];
+
+test(
+  "#73: Waffles (alumni) and Lola (not) at Fayetteville day care, 0 alumni and 5 day care credits: Waffles' day is asked, `alumni_credits_short` 1 on the Fayetteville pack with `consentable` 1, nothing written; with her yes both book on day care credits",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const waffles = await createAlumniDog(created);
+    const lola = await createBookableDog(created);
+    await fayCare({ credits: 5 });
+    const { app } = orderApp();
+    const order = { parts: [fayCarePart([waffles, lola], [D.MON])] };
+
+    const before = await rowCounts();
+    const asked = refused<AlumniCreditsShortDetails>(
+      await checkThenPost(app, order),
+      'alumni_credits_short',
+    );
+    assert.deepEqual(asked.pools, [
+      {
+        location: 'fayetteville',
+        mode: 'daycare',
+        tier: 'alumni',
+        balance: 0,
+        required: 1,
+        shortfall: 1,
+        dog_ids: [waffles],
+        short_dates: [{ date: D.MON, dog_id: waffles, reason: 'no_credit' }],
+        package_key: FAY_ALUMNI,
+        consentable: 1,
+      },
+    ]);
+    assert.deepEqual(asked.draws, [
+      { location: 'fayetteville', mode: 'daycare', tier: 'regular', balance: 5, draw: 1, short: 0 },
+      { location: 'fayetteville', mode: 'daycare', tier: 'alumni', balance: 0, draw: 0, short: 1 },
+    ]);
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+
+    const yes = await checkThenPost(app, { ...order, alumni_on_regular: fayettevilleConsent(1) });
+    assert.equal(yes.statusCode, 201, yes.body);
+    assert.deepEqual((yes.json() as { plan: unknown[] }).plan, [
+      { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },
+      { dog_id: lola, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.deepEqual([await fayCareBalance('regular'), await fayCareBalance('alumni')], [3, 0]);
+  },
+);
+
+test(
+  '#73 control (green before and after M5.35): a Fayetteville day care alumni lot pays Waffles there and never Lola; Lola alone with only alumni credits left is `credits_short` on the regular pool',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const waffles = await createAlumniDog(created);
+    const lola = await createBookableDog(created);
+    await fayCare({ credits: 2, tier: 'alumni' });
+    await fayCare({ credits: 1 });
+    const { app } = orderApp();
+
+    const both = await checkThenPost(app, { parts: [fayCarePart([waffles, lola], [D.MON])] });
+    assert.equal(both.statusCode, 201, both.body);
+    assert.deepEqual((both.json() as { plan: unknown[] }).plan, [
+      { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'alumni', count: 1 },
+      { dog_id: lola, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.deepEqual([await fayCareBalance('alumni'), await fayCareBalance('regular')], [1, 0]);
+
+    const before = await rowCounts();
+    const lolaAlone = refused<CreditsShortDetails>(
+      await checkThenPost(app, { parts: [fayCarePart([lola], [D.TUE])] }),
+      'credits_short',
+    );
+    assert.deepEqual(
+      lolaAlone.pools.map((p) => [p.location, p.mode, p.tier, p.balance, p.shortfall, p.dog_ids]),
+      [['fayetteville', 'daycare', 'regular', 0, 1, [lola]]],
+    );
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+    assert.equal(await fayCareBalance('alumni'), 1, 'the alumni credit stays for Waffles');
+  },
+);
+
+test(
+  "#73 control (green before and after M5.35): alumni credits pay only at the campus that sold them. Bentonville alumni credits never pay Waffles' Fayetteville day, nor Fayetteville alumni credits her Bentonville day; with her yes each books on that campus's day care credit",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const waffles = await createAlumniDog(created);
+    const bentonvilleAlumni = await plantLot({
+      credits: 10,
+      expiresAt: ENDS_31_DEC,
+      location: 'bentonville',
+      mode: 'daycare',
+      tier: 'alumni',
+    });
+    await fayCare({ credits: 1 });
+    const { app } = orderApp();
+
+    const atFayetteville = await checkThenPost(app, {
+      parts: [fayCarePart([waffles], [D.MON])],
+      alumni_on_regular: fayettevilleConsent(1),
+    });
+    assert.equal(atFayetteville.statusCode, 201, atFayetteville.body);
+    assert.deepEqual((atFayetteville.json() as { plan: unknown[] }).plan, [
+      { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.equal(await bentonCareBalance('alumni'), 10, 'Bentonville alumni credits untouched');
+
+    await fayCare({ credits: 10, tier: 'alumni' });
+    await plantLot({
+      credits: 1,
+      expiresAt: ENDS_31_DEC,
+      location: 'bentonville',
+      mode: 'daycare',
+      tier: 'regular',
+    });
+    // Her Bentonville alumni lot goes, so only Fayetteville's alumni credits could pay there.
+    await db.execute(sql`DELETE FROM credit_ledger WHERE id = ${bentonvilleAlumni}`);
+    const atBentonville = await checkThenPost(app, {
+      parts: [part({ location: 'bentonville', dogs: [waffles], dates: [D.TUE] })],
+      alumni_on_regular: [{ location: 'bentonville', mode: 'daycare', count: 1 }],
+    });
+    assert.equal(atBentonville.statusCode, 201, atBentonville.body);
+    assert.deepEqual((atBentonville.json() as { plan: unknown[] }).plan, [
+      { dog_id: waffles, location: 'bentonville', mode: 'daycare', tier: 'regular', count: 1 },
+    ]);
+    assert.equal(await fayCareBalance('alumni'), 10, 'Fayetteville alumni credits untouched');
   },
 );
 

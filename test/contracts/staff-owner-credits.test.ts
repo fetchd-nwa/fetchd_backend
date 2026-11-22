@@ -511,6 +511,42 @@ test(
   },
 );
 
+test(
+  '#73 (M5.35 sells an alumni day care pack at Fayetteville): an alumni add to Fayetteville day care is 201 into that pool for a family with an alumni dog; still 422 pool_not_bookable with no alumni dog on the account, and at day school',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await createBookableDog(createdDogs);
+    await db.update(dogs).set({ isAlumni: true }).where(eq(dogs.id, dogId));
+    const message = (res: { json: () => unknown }): string =>
+      (res.json() as { error: { message: string } }).error.message;
+    try {
+      const res = await adjust(staffApp(), fayettevilleCare('alumni'));
+      assert.equal(res.statusCode, 201, res.body);
+      const pool = res.json() as StaffCreditPoolWire;
+      assert.deepEqual(
+        [pool.location, pool.mode, pool.tier, pool.balance],
+        ['fayetteville', 'daycare', 'alumni', 2],
+      );
+
+      const school = await adjust(
+        staffApp(),
+        addBody({ location: 'fayetteville', mode: 'school', tier: 'alumni' }),
+      );
+      assert.equal(school.statusCode, 422, school.body);
+      assert.equal(errorCode(school), 'pool_not_bookable');
+      assert.equal(message(school), 'alumni credits pay for day care only');
+
+      await db.update(dogs).set({ isAlumni: false }).where(eq(dogs.id, dogId));
+      const noAlumniDog = await adjust(staffApp(), fayettevilleCare('alumni'));
+      assert.equal(noAlumniDog.statusCode, 422, noAlumniDog.body);
+      assert.equal(errorCode(noAlumniDog), 'pool_not_bookable');
+      assert.equal(message(noAlumniDog), 'this account has no alumni dog');
+    } finally {
+      await db.update(dogs).set({ isAlumni: false }).where(eq(dogs.id, dogId));
+    }
+  },
+);
+
 test('add: the alumni tier needs an alumni dog on the account', SKIP_WHEN_NO_DB, async () => {
   const dogId = await createBookableDog(createdDogs);
   // Bentonville day care: the one program alumni credits pay for (her 553; M5.25).
