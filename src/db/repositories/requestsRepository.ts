@@ -256,6 +256,19 @@ export const requestsRepository = {
   },
 
   /**
+   * The request(s) converted into this booking (`converted_booking_id`): a lesson's or a
+   * stay's approve, or her yes to a Board & Train. Expired rows included: the caller cancels
+   * what they queued (#50 fix 1, `cancelApprovalNoticeOfBooking`). Through the caller's tx.
+   */
+  async findIdsConvertedTo(tx: Tx, bookingId: string): Promise<string[]> {
+    const rows = await tx
+      .select({ id: pendingRequests.id })
+      .from(pendingRequests)
+      .where(eq(pendingRequests.convertedBookingId, bookingId));
+    return rows.map((r) => r.id);
+  },
+
+  /**
    * INSERT a new pending_requests row at status='submitted'. Returns
    * the new id (the caller assembles the wire shape by re-reading
    * via `findFullByIdInTx` once the child rows are inserted).

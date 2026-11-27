@@ -18,6 +18,7 @@ import {
 } from '../lib/bookingErrors.js';
 import { lastBookableDate } from '../lib/bookingHorizon.js';
 import { bucketToChicagoDate } from '../lib/chicagoDate.js';
+import { cancelApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { ApiError } from '../lib/errors.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import { requireOwner } from '../lib/principalNarrows.js';
@@ -559,6 +560,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           }
 
           await requestsRepository.markCancelled(tx, id);
+          // #50 fix 1: a Board & Train she withdraws before the tick must not buzz "Tap to
+          // confirm"; its still-pending approval notice is cancelled with it.
+          await cancelApprovalNotice(tx, id);
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {

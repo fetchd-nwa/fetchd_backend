@@ -21,7 +21,7 @@ import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
-import { enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
+import { cancelApprovalNotice, enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
@@ -382,6 +382,9 @@ export function registerStaffRequestsRoute(
           await requestsRepository.markCancelled(tx, id, {
             approvedByStaffId: principal.staffId,
           });
+          // #50 fix 1: a Board & Train taken back before the tick must not buzz "Tap to
+          // confirm"; its still-pending approval notice is cancelled with it.
+          await cancelApprovalNotice(tx, id);
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {

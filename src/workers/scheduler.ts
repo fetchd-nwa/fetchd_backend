@@ -2,10 +2,13 @@ import { db } from '../db/client.js';
 import { deviceTokensRepository } from '../db/repositories/deviceTokensRepository.js';
 import { notificationsRepository } from '../db/repositories/notificationsRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
+import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import {
   scheduledNotificationsRepository,
   type ScheduledNotificationRow,
 } from '../db/repositories/scheduledNotificationsRepository.js';
+import { APPROVAL_NOTICE_TRIGGER, approvalNoticeKey } from '../lib/enqueueApprovalNotice.js';
+import { liveDogsLeadFirst } from '../lib/orderRows.js';
 import { shouldSkipPush } from '../lib/pushPreferences.js';
 import type { NotificationPushData } from '../contracts/wire.js';
 import { IDEMPOTENCY_OPEN_CLAIM_MAX_DAYS, sweepExpiredIdempotencyKeys } from '../db/idempotency.js';
@@ -741,7 +744,7 @@ async function deliverOne(
     deepLinkPath: row.deepLinkPath,
     deepLinkKind: row.deepLinkKind,
     deepLinkId: row.deepLinkId,
-    dogIds: row.dogId ? [row.dogId] : [],
+    dogIds: await feedRowDogIds(tx, row),
   });
 
   // D3: the feed entry has landed; consult push preferences before fanning out.
@@ -770,6 +773,30 @@ async function deliverOne(
   });
 
   return { notificationId: inserted.id, pushMessages };
+}
+
+/**
+ * The dogs her feed row names. A queued row carries one dog (`dog_id`, the reminders' D3 lead
+ * rule), and that is what the row names — except her approval notice (#50 fix 1, F2 / Opus
+ * M1), which names every dog, as its feed row did when the approve wrote it (`7f55815`): a
+ * lesson's or a stay's reads the dogs still on its booking, lead first, as the cancel notice
+ * does; a Board & Train's, booked only at her yes, reads the request's dogs, lead first. Read
+ * at send, in the tick's transaction. Never throws on an empty read: it falls back to the
+ * queued dog, so a row cannot park over its avatars.
+ */
+async function feedRowDogIds(tx: Tx, row: ScheduledNotificationRow): Promise<string[]> {
+  const queued = row.dogId ? [row.dogId] : [];
+  if (row.trigger !== APPROVAL_NOTICE_TRIGGER) return queued;
+  if (row.bookingId !== null) {
+    return (await liveDogsLeadFirst(tx, [row.bookingId])).get(row.bookingId) ?? queued;
+  }
+  const keyPrefix = approvalNoticeKey('');
+  if (row.dedupeKey === null || !row.dedupeKey.startsWith(keyPrefix)) return queued;
+  const requestId = row.dedupeKey.slice(keyPrefix.length);
+  const dogs = (await requestsRepository.findDogsByRequestIds([requestId], tx))
+    .sort((a, b) => Number(b.isLead) - Number(a.isLead) || a.dogId.localeCompare(b.dogId))
+    .map((d) => d.dogId);
+  return dogs.length > 0 ? dogs : queued;
 }
 
 /**
