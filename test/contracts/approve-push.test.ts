@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
-import { and, eq, like } from 'drizzle-orm';
+import { and, desc, eq, inArray, like } from 'drizzle-orm';
 import { db } from '../_poolBoundDb.js';
 import { deepLinkToPath } from '../../src/contracts/wire.js';
 import {
   deviceTokens,
+  notificationDogs,
   notifications,
   owners,
   scheduledNotifications,
@@ -274,4 +275,167 @@ describe('#50 control: her push settings rule (stays green before and after)', (
       assert.equal((await feedFor(target)).length, 1, 'her feed still has the notice');
     });
   }
+});
+
+// ---- fix round 1 (Session 12.24): both seats' probes, adapted, never weakened ----------------
+
+/** Waffles is `dog1Id`, Lola `dog2Id` (`_fixture.ts`). */
+const WAFFLES = FIXTURE_IDS.dog1Id;
+const LOLA = FIXTURE_IDS.dog2Id;
+
+/** Her feed rows for `deepLinkId`, newest first, each with the dogs it names. */
+async function feedNewestFirst(deepLinkId: string) {
+  const rows = await db
+    .select({ id: notifications.id, type: notifications.type })
+    .from(notifications)
+    .where(
+      and(eq(notifications.ownerId, FIXTURE_IDS.ownerId), eq(notifications.deepLinkId, deepLinkId)),
+    )
+    .orderBy(desc(notifications.receivedAt));
+  if (rows.length === 0) return [];
+  const dogs = await db
+    .select({ notificationId: notificationDogs.notificationId, dogId: notificationDogs.dogId })
+    .from(notificationDogs)
+    .where(inArray(notificationDogs.notificationId, rows.map((r) => r.id)));
+  return rows.map((r) => ({
+    ...r,
+    dogIds: dogs
+      .filter((d) => d.notificationId === r.id)
+      .map((d) => d.dogId)
+      .sort(),
+  }));
+}
+
+/** The approval's queue row: one per request, kept as history when it is cancelled. */
+async function approvalQueueRow(requestId: string) {
+  const rows = await db
+    .select({ status: scheduledNotifications.status })
+    .from(scheduledNotifications)
+    .where(eq(scheduledNotifications.dedupeKey, `staff-approve:${requestId}`));
+  assert.equal(rows.length, 1, 'one queue row for the request');
+  return rows[0];
+}
+
+/** The approve answered 200 and booked it: the booking it made. */
+function bookedId(res: { statusCode: number; body: string; json: () => unknown }): string {
+  assert.equal(res.statusCode, 200, res.body);
+  const id = (res.json() as { converted_booking_id?: string }).converted_booking_id;
+  assert.ok(id, 'the approve booked it');
+  return id;
+}
+
+describe('#50 fix 1 (F1 / M2): an approval undone before the tick does not buzz her phone', () => {
+  // Fable F1a + Opus M2 (1): Amber approves Waffles' Board & Train at 10:15:05 and takes it back
+  // at 10:15:40; the 10:16 tick must not buzz "Board & Train approved … Tap to confirm."
+  test('Board & Train approved, then staff take it back, then the tick: no push; the queued notice is cancelled, not sent', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS['board-and-train'].plant();
+    assert.equal((await rs.approveBoardTrain(id)).statusCode, 200);
+    const back = await rs.deny(id);
+    assert.equal(back.statusCode, 200, back.body);
+    assert.equal((await rs.requestRow(id))?.status, 'cancelled');
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+
+    assert.deepEqual(
+      pushesTo(expoPush, token).map((m) => m.title),
+      [],
+      'no "Board & Train approved … Tap to confirm." for a request staff took back',
+    );
+    assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
+  });
+
+  // Fable F1b + Opus M2 (2): she withdraws the approved Board & Train before the tick.
+  test('Board & Train approved, then she withdraws it, then the tick: no push; the queued notice is cancelled', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS['board-and-train'].plant();
+    assert.equal((await rs.approveBoardTrain(id)).statusCode, 200);
+    const gone = await rs.withdraw(id);
+    assert.equal(gone.statusCode, 200, gone.body);
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+
+    assert.deepEqual(pushesTo(expoPush, token).map((m) => m.title), []);
+    assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
+  });
+
+  // Fable F1c: Amber approves Lola's boarding stay at 10:15:05; staff cancel the booking at
+  // 10:15:40. Her only buzz must not say "confirmed", and "cancelled" tops her feed for it.
+  test('boarding approved, then staff cancel the booking, then the tick: no push, and her newest row for it is the cancel', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS.boarding.plant();
+    const bookingId = bookedId(await ROADS.boarding.approve(id));
+    const cancelled = await rs.post(rs.staffApp(), `/staff/bookings/${bookingId}/cancel`, {});
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+
+    const feed = await feedNewestFirst(bookingId);
+    assert.deepEqual(
+      { pushes: pushesTo(expoPush, token).map((m) => m.title), newestFeedRow: feed[0]?.type },
+      { pushes: [], newestFeedRow: 'booking-cancelled' },
+      'no "Booking confirmed!" buzz, and it never sits above the cancel in her feed',
+    );
+    assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
+  });
+
+  // Opus M2 (3): the same for a private lesson.
+  test('private lesson approved, then staff cancel the booking, then the tick: no push, and her feed does not end on "Booking confirmed!"', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS['private-lesson'].plant();
+    const bookingId = bookedId(await ROADS['private-lesson'].approve(id));
+    const cancelled = await rs.post(rs.staffApp(), `/staff/bookings/${bookingId}/cancel`, {});
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+
+    assert.deepEqual(pushesTo(expoPush, token).map((m) => m.title), []);
+    const feed = await feedNewestFirst(bookingId);
+    assert.notEqual(feed[0]?.type, 'booking-confirmed', 'her newest row for it is not "Booking confirmed!"');
+    assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
+  });
+});
+
+describe('#50 fix 1 (F2 / M1): the approval names every dog, as it did before #50', () => {
+  // Fable F2 + Opus M1: Amber approves a stay or a lesson for Lola AND Waffles at 10:15; the
+  // 10:16 "Booking confirmed!" row must show both (her app draws the avatars from `dog_ids`).
+  test('boarding for Waffles and Lola: one feed row naming both dogs', SKIP_WHEN_NO_DB, async () => {
+    await herPhone();
+    const id = await rs.plantRequest({
+      category: 'boarding',
+      dogIds: [WAFFLES, LOLA],
+      preferredDates: [rs.BT_STARTS[0]],
+    });
+    const bookingId = bookedId(await ROADS.boarding.approve(id));
+    await tick(makeExpoPushStub());
+    const feed = await feedNewestFirst(bookingId);
+    assert.equal(feed.length, 1, 'one feed row');
+    assert.deepEqual(feed[0]?.dogIds, [WAFFLES, LOLA].sort(), 'the row names Waffles and Lola');
+  });
+
+  test('private lesson for Waffles and Lola: one feed row naming both dogs', SKIP_WHEN_NO_DB, async () => {
+    await herPhone();
+    const id = await rs.plantRequest({ category: 'private-lesson', dogIds: [WAFFLES, LOLA] });
+    const bookingId = bookedId(await ROADS['private-lesson'].approve(id));
+    await tick(makeExpoPushStub());
+    const feed = await feedNewestFirst(bookingId);
+    assert.equal(feed.length, 1, 'one feed row');
+    assert.deepEqual(feed[0]?.dogIds, [WAFFLES, LOLA].sort(), 'the row names Waffles and Lola');
+  });
+
+  // The fix brief's second road: a Board & Train has no booking until her yes, so its notice
+  // reads the request's dogs.
+  test('Board & Train for Waffles and Lola: one feed row naming both dogs', SKIP_WHEN_NO_DB, async () => {
+    await herPhone();
+    const id = await rs.plantRequest({ category: 'board-and-train', dogIds: [WAFFLES, LOLA] });
+    assert.equal((await rs.approveBoardTrain(id)).statusCode, 200);
+    await tick(makeExpoPushStub());
+    const feed = await feedNewestFirst(id);
+    assert.equal(feed.length, 1, 'one feed row');
+    assert.deepEqual(feed[0]?.dogIds, [WAFFLES, LOLA].sort(), 'the row names Waffles and Lola');
+  });
 });
