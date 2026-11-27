@@ -43,6 +43,9 @@ const REVERSAL = fs.readFileSync(
 
 const OLD = 'school-alumni-10-fayetteville';
 const NEW = 'daycare-alumni-10-bentonville';
+/** M5.35's alumni Fayetteville Day Care 10-pack (her #73): on sale in the seed, a later step's
+ *  row that M5.25's step and reversal leave exactly as it is. */
+const M535 = 'daycare-alumni-10-fayetteville';
 
 const CATALOG_ROWS = `
   SELECT key, location, mode, tier, credits, price_cents, label, is_popular, single_day,
@@ -174,14 +177,15 @@ test("M5.25 parses as a step that runs inside the runner's transaction", () => {
 });
 
 test(
-  "B21: the step equals the seed: from M4.06's catalog, its text leaves the rows schema.sql seeds (the Fayetteville pack closed, the Bentonville pack live at $320.00 for 10; M5.34's two Fayetteville day care rows untouched)",
+  "B21: the step equals the seed: from M4.06's catalog, its text leaves the rows schema.sql seeds (the Fayetteville pack closed, the Bentonville pack live at $320.00 for 10; M5.34's two Fayetteville day care rows and M5.35's alumni one untouched)",
   SKIP_WHEN_NO_DB,
   async () => {
     const keys = [[...CATALOG_SEED_KEYS, OLD]];
     await withClient(async (client) => {
       const seeded = (await client.query(CATALOG_ROWS, keys)).rows;
-      // Twelve live since M5.34 (her #40) added Fayetteville day care's two; M5.25 moves none of them.
-      assert.equal(seeded.length, 13, 'the volume holds the twelve live rows and the closed one');
+      // Thirteen live since M5.34 (her #40) added Fayetteville day care's two and M5.35 (her #73)
+      // its alumni pack; M5.25 moves none of them.
+      assert.equal(seeded.length, 14, 'the volume holds the thirteen live rows and the closed one');
       await beforeTheStep(client);
       await client.query(STEP.toString('utf8'));
       assert.deepEqual(
@@ -484,7 +488,7 @@ async function alumniOnSale(client: pg.Client) {
 }
 
 test(
-  'B21: the step, its reversal, then the step again leaves exactly one alumni pack on sale, Bentonville day care at $320.00, the Fayetteville pack closed; a Bentonville row repriced before the reversal comes back at its latest (fix 1, Fable L5)',
+  "B21: the step, its reversal, then the step again leaves exactly one of M5.25's alumni packs on sale, Bentonville day care at $320.00, the Fayetteville day-school pack closed, and M5.35's Fayetteville day care pack untouched throughout; a Bentonville row repriced before the reversal comes back at its latest (fix 1, Fable L5)",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -493,14 +497,22 @@ test(
       await client.query(REVERSAL);
       assert.deepEqual(
         (await alumniOnSale(client)).map((row) => row.key),
-        [OLD],
-        'the reversal: Fayetteville on sale again',
+        [M535, OLD],
+        "the reversal: the Fayetteville day-school pack on sale again; M5.35's row untouched",
       );
       await client.query(STEP.toString('utf8'));
       assert.deepEqual(await alumniOnSale(client), [
         {
           key: NEW,
           location: 'bentonville',
+          mode: 'daycare',
+          price_cents: 32000,
+          expiry_months: 1,
+          effective_from: '2026-01-01',
+        },
+        {
+          key: M535,
+          location: 'fayetteville',
           mode: 'daycare',
           price_cents: 32000,
           expiry_months: 1,
@@ -528,14 +540,17 @@ test(
       await client.query(STEP.toString('utf8'));
       assert.deepEqual(
         (await alumniOnSale(client)).map((row) => [row.key, row.expiry_months, row.effective_from]),
-        [[NEW, 3, '2026-06-01']],
+        [
+          [NEW, 3, '2026-06-01'],
+          [M535, 1, '2026-01-01'],
+        ],
       );
     });
   },
 );
 
 test(
-  'B21: the shop, read outside any step transaction: Bentonville day care lists the alumni pack to an alumni family; Fayetteville lists none',
+  "B21: the shop, read outside any step transaction: Bentonville day care lists the alumni pack to an alumni family; Fayetteville lists none of M5.25's (its day-school pack closed), only M5.35's day care pack (her #73)",
   SKIP_WHEN_NO_DB,
   async () => {
     await createAlumniDog(created);
@@ -547,18 +562,20 @@ test(
       return (res.json() as CreditPackageWire[]).filter((row) => row.tier === 'alumni');
     };
 
-    const bentonville = await list('bentonville');
-    assert.deepEqual(
-      bentonville.map((row) => [
+    const columns = (rows: CreditPackageWire[]) =>
+      rows.map((row) => [
         row.key,
         row.mode,
         row.price_cents,
         row.credits,
         row.label,
         row.withheld_reason,
-      ]),
-      [[NEW, 'daycare', 32000, 10, 'Alumni Bentonville 10 Visits', undefined]],
-    );
-    assert.deepEqual(await list('fayetteville'), []);
+      ]);
+    assert.deepEqual(columns(await list('bentonville')), [
+      [NEW, 'daycare', 32000, 10, 'Alumni Bentonville 10 Visits', undefined],
+    ]);
+    assert.deepEqual(columns(await list('fayetteville')), [
+      [M535, 'daycare', 32000, 10, 'Alumni Fayetteville Day Care 10 Visits', undefined],
+    ]);
   },
 );

@@ -52,9 +52,11 @@ import { seededOfferings } from './_seedOfferings.js';
  * Her bug #40 (plan one-off O-BUGS3): "fayetteville does offer day care" (DECISIONS 677 (1)),
  * and her "default" to its three questions (702 (3), 704): Fayetteville day care sold as
  * Bentonville's ($350.00 for 10, $35.00 a single day); the campus's 15 daily places shared
- * with day school (one count per campus, `day_program_settings.daily_capacity_dogs`); alumni
- * credits Bentonville-only (553 (b)). The seed and M5.34 turn it on; nothing in the booking
- * code is per campus, so these read the routes on the seed as it stands.
+ * with day school (one count per campus, `day_program_settings.daily_capacity_dogs`). Her #73
+ * (M5.35, DECISIONS 871) overrides 704 (3)'s "alumni credits Bentonville-only": Fayetteville
+ * sells Bentonville's alumni day care pack too, and alumni credits pay only at the campus that
+ * sold them. The seed, M5.34 and M5.35 turn it on; nothing in the booking code is per campus,
+ * so these read the routes on the seed as it stands.
  */
 
 registerFixtureHooks();
@@ -112,7 +114,7 @@ const fayCarePart = (dogs: readonly string[], dates: readonly string[]) =>
 // ── Offered, sold and spent ────────────────────────────────────────────────────
 
 test(
-  '#40: Fayetteville day care is offered and shown in GET /settings, and the shop lists its 10-pack at $350.00 and its single day at $35.00, Bentonville’s prices, with no alumni row there',
+  '#40, with #73’s row: Fayetteville day care is offered and shown in GET /settings, and the shop lists its single day at $35.00, its 10-pack at $350.00 and its alumni 10-pack at $320.00 (M5.35), withheld from this household with no alumni dog: Bentonville’s day care rows, column for column',
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
@@ -161,27 +163,33 @@ test(
         single_day: false,
         expiry_months: 1,
       },
+      {
+        key: 'daycare-alumni-10-fayetteville',
+        location: 'fayetteville',
+        mode: 'daycare',
+        tier: 'alumni',
+        credits: 10,
+        price_cents: 32000,
+        label: 'Alumni Fayetteville Day Care 10 Visits',
+        is_popular: false,
+        single_day: false,
+        expiry_months: 1,
+        withheld_reason: 'alumni-only',
+      },
     ]);
-    // As Bentonville's regular day care rows, row for row, but for the campus.
-    const asBentonville = (await shop('bentonville'))
-      .filter((row) => row.tier === 'regular')
-      .map((row) => [
+    // As Bentonville's day care rows, row for row and tier for tier, but for the campus: the
+    // two regular rows and the alumni pack, withheld at both campuses from this household.
+    const columns = (rows: CreditPackageWire[]) =>
+      rows.map((row) => [
+        row.tier,
         row.credits,
         row.price_cents,
         row.single_day,
         row.is_popular,
         row.expiry_months,
+        row.withheld_reason,
       ]);
-    assert.deepEqual(
-      fayetteville.map((row) => [
-        row.credits,
-        row.price_cents,
-        row.single_day,
-        row.is_popular,
-        row.expiry_months,
-      ]),
-      asBentonville,
-    );
+    assert.deepEqual(columns(fayetteville), columns(await shop('bentonville')));
   },
 );
 
@@ -292,10 +300,10 @@ test(
   },
 );
 
-// ── Alumni credits stay at Bentonville ─────────────────────────────────────────
+// ── Bentonville alumni credits stay at Bentonville ─────────────────────────────
 
 test(
-  '#40: Waffles (alumni) at Fayetteville day care: his household’s 10 Bentonville alumni credits do not pay it. With no Fayetteville day care credit the order is credits_short on the Fayetteville regular pool (not alumni_credits_short, nothing written); with one, it books on that regular credit and the alumni 10 stay',
+  '#40, as #73 leaves it: Waffles (alumni) at Fayetteville day care: her household’s 10 Bentonville alumni credits do not pay it. With no Fayetteville day care credit she is asked (alumni_credits_short on the Fayetteville alumni pack, consentable 1, nothing written), and on her yes the order is credits_short on the Fayetteville regular pool (nothing written); with one day care credit and her yes, it books on that credit and the alumni 10 stay',
   SKIP_WHEN_NO_DB,
   async () => {
     const waffles = await createAlumniDog(created);
@@ -308,9 +316,60 @@ test(
     });
     const { app } = orderApp();
     const order = { parts: [fayCarePart([waffles], [D.MON])] };
+    const withHerYes = {
+      ...order,
+      alumni_on_regular: [
+        { location: 'fayetteville' as const, mode: 'daycare' as const, count: 1 },
+      ],
+    };
 
     const before = await rowCounts();
-    const short = refused<CreditsShortDetails>(await checkThenPost(app, order), 'credits_short');
+    const asked = refused<AlumniCreditsShortDetails>(
+      await checkThenPost(app, order),
+      'alumni_credits_short',
+    );
+    assert.deepEqual(asked, {
+      kind: 'alumni_credits_short',
+      pools: [
+        {
+          location: 'fayetteville',
+          mode: 'daycare',
+          tier: 'alumni',
+          balance: 0,
+          required: 1,
+          shortfall: 1,
+          dog_ids: [waffles],
+          short_dates: [{ date: D.MON, dog_id: waffles, reason: 'no_credit' }],
+          package_key: 'daycare-alumni-10-fayetteville',
+          consentable: 1,
+        },
+      ],
+      draws: [
+        {
+          location: 'fayetteville',
+          mode: 'daycare',
+          tier: 'regular',
+          balance: 0,
+          draw: 0,
+          short: 0,
+        },
+        {
+          location: 'fayetteville',
+          mode: 'daycare',
+          tier: 'alumni',
+          balance: 0,
+          draw: 0,
+          short: 1,
+        },
+      ],
+    });
+    assert.deepEqual(await rowCounts(), before, 'nothing written');
+    assert.equal(await bentonCareBalance('alumni'), 10);
+
+    const short = refused<CreditsShortDetails>(
+      await checkThenPost(app, withHerYes),
+      'credits_short',
+    );
     assert.deepEqual(short, {
       kind: 'credits_short',
       pools: [
@@ -348,7 +407,7 @@ test(
     assert.equal(await bentonCareBalance('alumni'), 10);
 
     await fayCare({ credits: 1 });
-    const res = await checkThenPost(app, order);
+    const res = await checkThenPost(app, withHerYes);
     assert.equal(res.statusCode, 201, res.body);
     assert.deepEqual((res.json() as { plan: unknown[] }).plan, [
       { dog_id: waffles, location: 'fayetteville', mode: 'daycare', tier: 'regular', count: 1 },

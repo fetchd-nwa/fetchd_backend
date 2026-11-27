@@ -30,11 +30,21 @@ const M525_PATH = path.join(
 /** M5.34 (plan one-off O-BUGS3, her #40) the one after it: two Fayetteville day care rows. */
 const M534_PATH = path.join(REPO_ROOT, 'migrations', 'rs6', 'M5.34_fayetteville_day_care.sql');
 const M534_KEYS = ['daycare-10-fayetteville', 'single-day-daycare-fayetteville'];
-/** The ten keys M4.06 writes: the live seed keys but M5.34's two, with the Fayetteville
- *  alumni pack M5.25 closed in place of the Bentonville one it opened. */
+/** M5.35 (plan one-off O-FAY-ALUMNI, her #73) the one after that: the alumni Fayetteville
+ *  Day Care 10-pack. */
+const M535_PATH = path.join(
+  REPO_ROOT,
+  'migrations',
+  'rs7',
+  'M5.35_alumni_pack_fayetteville_daycare.sql',
+);
+const M535_KEY = 'daycare-alumni-10-fayetteville';
+/** The ten keys M4.06 writes: the live seed keys but M5.34's two and M5.35's one, with the
+ *  Fayetteville alumni pack M5.25 closed in place of the Bentonville one it opened. */
 const M406_KEYS = [
   ...CATALOG_SEED_KEYS.filter(
-    (key) => key !== 'daycare-alumni-10-bentonville' && !M534_KEYS.includes(key),
+    (key) =>
+      key !== 'daycare-alumni-10-bentonville' && !M534_KEYS.includes(key) && key !== M535_KEY,
   ),
   'school-alumni-10-fayetteville',
 ];
@@ -151,17 +161,17 @@ test(
 );
 
 test(
-  "M4.06: its bytes run twice in a rolled-back transaction find exactly its ten rows; with M5.25 and M5.34 after them, equal to schema.sql's and the volume's",
+  "M4.06: its bytes run twice in a rolled-back transaction find exactly its ten rows; with M5.25, M5.34 and M5.35 after them, equal to schema.sql's and the volume's",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
       const keys = [M406_KEYS];
-      const withM525 = [[...M406_KEYS, 'daycare-alumni-10-bentonville', ...M534_KEYS]];
+      const withM525 = [[...M406_KEYS, 'daycare-alumni-10-bentonville', ...M534_KEYS, M535_KEY]];
       const volume = (await client.query(CATALOG_ROWS, withM525)).rows;
       assert.equal(
         volume.length,
-        13,
-        "the volume holds M4.06's ten rows, M5.25's one and M5.34's two",
+        14,
+        "the volume holds M4.06's ten rows, M5.25's one, M5.34's two and M5.35's one",
       );
 
       await client.query(`DELETE FROM credit_packages WHERE key = ANY($1)`, withM525);
@@ -308,11 +318,12 @@ test(
       ]);
 
       // M5.25 next: the Fayetteville alumni pack closed, the Bentonville one opened; then
-      // M5.34: Fayetteville day care's 10-pack and single day.
+      // M5.34: Fayetteville day care's 10-pack and single day; then M5.35: its alumni 10-pack.
       await client.query(fs.readFileSync(M525_PATH, 'utf8'));
       await client.query(fs.readFileSync(M534_PATH, 'utf8'));
+      await client.query(fs.readFileSync(M535_PATH, 'utf8'));
       const fromSteps = (await client.query(CATALOG_ROWS, withM525)).rows;
-      assert.equal(fromSteps.length, 13, 'M4.06, M5.25 then M5.34 leave thirteen rows');
+      assert.equal(fromSteps.length, 14, 'M4.06, M5.25, M5.34 then M5.35 leave fourteen rows');
 
       await client.query(`DELETE FROM credit_packages WHERE key = ANY($1)`, withM525);
       const statements = seedStatementsIn(fs.readFileSync(SCHEMA_PATH, 'utf8'));

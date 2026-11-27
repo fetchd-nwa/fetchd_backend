@@ -70,7 +70,7 @@ test(
 );
 
 test(
-  'CRED-U07: the two campuses list the twelve seeded rows, every one complete and buyable (Fayetteville day care since her #40, M5.34)',
+  'CRED-U07: the two campuses list the thirteen seeded rows, every one complete and buyable (Fayetteville day care since her #40, M5.34; its alumni 10-pack since her #73, M5.35)',
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
@@ -86,7 +86,7 @@ test(
       rows.push(...(res.json() as CreditPackageWire[]));
     }
     const seeded = rows.filter((r) => CATALOG_SEED_KEYS.includes(r.key));
-    assert.equal(seeded.length, 12);
+    assert.equal(seeded.length, 13);
     assert.deepEqual(new Set(seeded.map((r) => r.expiry_months)), new Set([1]));
     assert.deepEqual(
       seeded.filter((r) => r.single_day).map((r) => [r.key, r.price_cents, r.credits]),
@@ -99,10 +99,13 @@ test(
     );
     assert.deepEqual(
       seeded.filter((r) => r.tier === 'alumni').map((r) => [r.key, r.location, r.mode]),
-      [['daycare-alumni-10-bentonville', 'bentonville', 'daycare']],
+      [
+        ['daycare-alumni-10-fayetteville', 'fayetteville', 'daycare'],
+        ['daycare-alumni-10-bentonville', 'bentonville', 'daycare'],
+      ],
     );
     // Until 549c14e no day care pack sold at Fayetteville; her #40 (M5.34) sells it as
-    // Bentonville does, with no alumni row there.
+    // Bentonville does, and her #73 (M5.35) adds Bentonville's twin of its alumni pack there.
     assert.deepEqual(
       rows
         .filter((r) => r.mode === 'daycare' && r.location === 'fayetteville')
@@ -110,8 +113,9 @@ test(
       [
         ['single-day-daycare-fayetteville', 'regular', 1, 3500],
         ['daycare-10-fayetteville', 'regular', 10, 35000],
+        ['daycare-alumni-10-fayetteville', 'alumni', 10, 32000],
       ],
-      'Fayetteville day care sells its single day and its 10-pack, no alumni row',
+      'Fayetteville day care sells its single day, its 10-pack and its alumni 10-pack',
     );
   },
 );

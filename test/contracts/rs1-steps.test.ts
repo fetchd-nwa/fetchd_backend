@@ -28,6 +28,13 @@ const M523 = 'M5.23_stale_bt_requests.sql';
 const M524 = 'M5.24_offer_private_and_bt.sql';
 /** M5.34 (plan one-off O-BUGS3, her #40): the next step to move these documents. */
 const M534_PATH = path.join(REPO_ROOT, 'migrations', 'rs6', 'M5.34_fayetteville_day_care.sql');
+/** M5.35 (plan one-off O-FAY-ALUMNI, her #73), after it: one catalog row, no document. */
+const M535_PATH = path.join(
+  REPO_ROOT,
+  'migrations',
+  'rs7',
+  'M5.35_alumni_pack_fayetteville_daycare.sql',
+);
 
 async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -158,7 +165,7 @@ test('M5.24 runs inside a transaction', () => {
 });
 
 test(
-  "M5.24 seed equals step: from the pre-M5.24 documents, the step's own text, then M5.34's (day care at Fayetteville, her #40), leave both campuses exactly as schema.sql seeds them, boarding off",
+  "M5.24 seed equals step: from the pre-M5.24 documents, the step's own text, then M5.34's (day care at Fayetteville, her #40) and M5.35's (its alumni pack, her #73), leave both campuses exactly as schema.sql seeds them, boarding off",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -173,7 +180,13 @@ test(
         `SELECT offerings FROM day_program_settings WHERE location = 'fayetteville'`,
       );
       assert.deepEqual(afterM524.rows[0]?.offerings['day-care'], off, 'M5.24 leaves day care alone');
+      // The world before M5.34 held no M5.35 row, and M5.34's guard (d) refuses one; M5.35 then
+      // puts it back, moving no document.
+      await client.query(
+        `DELETE FROM credit_packages WHERE key = 'daycare-alumni-10-fayetteville'`,
+      );
       await client.query(fs.readFileSync(M534_PATH, 'utf8'));
+      await client.query(fs.readFileSync(M535_PATH, 'utf8'));
       const { rows } = await client.query<{ location: string; offerings: OfferingsDocument }>(
         `SELECT location, offerings FROM day_program_settings
           WHERE location IN ('fayetteville', 'bentonville') ORDER BY location`,

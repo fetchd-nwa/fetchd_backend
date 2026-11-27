@@ -429,8 +429,14 @@ test(
 
 // Her #40 (M5.34): the seed sells day care at Fayetteville too, so every campus and program
 // has a live row and the refusal below needs a program closed first. Until 549c14e this test
-// used Fayetteville day care as the program no row sells.
-const FAYETTEVILLE_CARE_KEYS = ['daycare-10-fayetteville', 'single-day-daycare-fayetteville'];
+// used Fayetteville day care as the program no row sells. Her #73 (M5.35) adds its alumni
+// 10-pack, so closing the program closes all three of its rows, as its reversals do.
+const FAYETTEVILLE_ALUMNI_CARE_KEY = 'daycare-alumni-10-fayetteville';
+const FAYETTEVILLE_CARE_KEYS = [
+  'daycare-10-fayetteville',
+  'single-day-daycare-fayetteville',
+  FAYETTEVILLE_ALUMNI_CARE_KEY,
+];
 const fayettevilleCare = (tier: 'regular' | 'alumni') =>
   addBody({
     location: 'fayetteville',
@@ -440,7 +446,7 @@ const fayettevilleCare = (tier: 'regular' | 'alumni') =>
   });
 
 test(
-  'add: a campus and program no package row sells is 422 pool_not_bookable (Fayetteville day care with both its rows closed)',
+  'add: a campus and program no package row sells is 422 pool_not_bookable (Fayetteville day care with all three of its rows closed)',
   SKIP_WHEN_NO_DB,
   async () => {
     await db
@@ -474,38 +480,80 @@ test(
   },
 );
 
+const fayettevilleAlumniRows = async () =>
+  (
+    await db
+      .select({ id: creditLedger.id })
+      .from(creditLedger)
+      .where(
+        and(
+          eq(creditLedger.ownerId, OWNER),
+          eq(creditLedger.location, 'fayetteville'),
+          eq(creditLedger.mode, 'daycare'),
+          eq(creditLedger.tier, 'alumni'),
+        ),
+      )
+  ).length;
+
 test(
-  '#40: alumni credits stay Bentonville-only (553 (b), her 704 (3)): an alumni add to Fayetteville day care is 422 pool_not_bookable and writes nothing, with an alumni dog on the account, while Bentonville day care takes it',
+  '#40, as her #73 leaves it (M5.35, overriding 704 (3)): alumni credits are no longer Bentonville-only, so an alumni add to day care is 201 into that pool at both campuses, with an alumni dog on the account',
   SKIP_WHEN_NO_DB,
   async () => {
     const dogId = await createBookableDog(createdDogs);
     await db.update(dogs).set({ isAlumni: true }).where(eq(dogs.id, dogId));
-    const fayettevilleAlumniRows = async () =>
-      (
-        await db
-          .select({ id: creditLedger.id })
-          .from(creditLedger)
-          .where(
-            and(
-              eq(creditLedger.ownerId, OWNER),
-              eq(creditLedger.location, 'fayetteville'),
-              eq(creditLedger.mode, 'daycare'),
-              eq(creditLedger.tier, 'alumni'),
-            ),
-          )
-      ).length;
     try {
       const res = await adjust(staffApp(), fayettevilleCare('alumni'));
-      assert.equal(res.statusCode, 422, res.body);
-      assert.equal(errorCode(res), 'pool_not_bookable');
-      assert.equal(await fayettevilleAlumniRows(), 0, 'no lot');
+      assert.equal(res.statusCode, 201, res.body);
+      const fayetteville = res.json() as StaffCreditPoolWire;
+      assert.deepEqual(
+        [fayetteville.location, fayetteville.mode, fayetteville.tier, fayetteville.balance],
+        ['fayetteville', 'daycare', 'alumni', 2],
+      );
+      assert.equal(await fayettevilleAlumniRows(), 1, 'one lot');
 
       const bentonville = await adjust(
         staffApp(),
         addBody({ location: 'bentonville', mode: 'daycare', tier: 'alumni' }),
       );
       assert.equal(bentonville.statusCode, 201, bentonville.body);
+      const pool = bentonville.json() as StaffCreditPoolWire;
+      assert.deepEqual(
+        [pool.location, pool.mode, pool.tier, pool.balance],
+        ['bentonville', 'daycare', 'alumni', 2],
+      );
     } finally {
+      await db.update(dogs).set({ isAlumni: false }).where(eq(dogs.id, dogId));
+    }
+  },
+);
+
+test(
+  '#73: with the alumni Fayetteville pack closed (M5.35 reversed), an alumni add to Fayetteville day care is 422 pool_not_bookable and writes nothing, with an alumni dog on the account and its regular rows still on sale',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await createBookableDog(createdDogs);
+    await db.update(dogs).set({ isAlumni: true }).where(eq(dogs.id, dogId));
+    await db
+      .update(creditPackages)
+      .set({ effectiveTo: sql`${creditPackages.effectiveFrom}` })
+      .where(eq(creditPackages.key, FAYETTEVILLE_ALUMNI_CARE_KEY));
+    try {
+      const res = await adjust(staffApp(), fayettevilleCare('alumni'));
+      assert.equal(res.statusCode, 422, res.body);
+      assert.equal(errorCode(res), 'pool_not_bookable');
+      assert.equal(
+        (res.json() as { error: { message: string } }).error.message,
+        'no alumni package sells daycare at fayetteville',
+      );
+      assert.equal(await fayettevilleAlumniRows(), 0, 'no lot');
+
+      const regular = await adjust(staffApp(), fayettevilleCare('regular'));
+      assert.equal(regular.statusCode, 201, regular.body);
+    } finally {
+      await db
+        .update(creditPackages)
+        .set({ effectiveTo: null })
+        .where(eq(creditPackages.key, FAYETTEVILLE_ALUMNI_CARE_KEY));
       await db.update(dogs).set({ isAlumni: false }).where(eq(dogs.id, dogId));
     }
   },

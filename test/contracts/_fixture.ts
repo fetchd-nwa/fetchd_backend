@@ -260,16 +260,18 @@ export const EVALUATION_RATE_SEED_IDS = [
   'e7a10000-0000-4000-8000-000000000002',
 ];
 
-/** The twelve LIVE keys schema.sql seeds into `credit_packages` (M4.06's, with M5.25's
- *  Bentonville alumni pack in place of the Fayetteville one it closed, and M5.34's two
- *  Fayetteville day care rows, her #40), and the `effective_from` every one of them carries.
- *  The closed Fayetteville row is not here, so `resetCatalogSeed` leaves it closed. */
+/** The thirteen LIVE keys schema.sql seeds into `credit_packages` (M4.06's, with M5.25's
+ *  Bentonville alumni pack in place of the Fayetteville one it closed, M5.34's two
+ *  Fayetteville day care rows, her #40, and M5.35's alumni Fayetteville Day Care 10-pack, her
+ *  #73), and the `effective_from` every one of them carries. The closed Fayetteville row is
+ *  not here, so `resetCatalogSeed` leaves it closed. */
 export const CATALOG_SEED_KEYS = [
   'school-2x-weekly-fayetteville',
   'school-3x-weekly-fayetteville',
   'single-day-school-fayetteville',
   'daycare-10-fayetteville',
   'single-day-daycare-fayetteville',
+  'daycare-alumni-10-fayetteville',
   'school-2x-weekly-bentonville',
   'school-3x-weekly-bentonville',
   'school-5x-weekly-bentonville',
@@ -281,7 +283,7 @@ export const CATALOG_SEED_KEYS = [
 export const CATALOG_SEED_EFFECTIVE_FROM = '2026-01-01';
 
 /**
- * The twelve live seed rows stay across files, as M3.05's two rates do. A test that edits one's
+ * The thirteen live seed rows stay across files, as M3.05's two rates do. A test that edits one's
  * months opens a successor, or closes the seed row, so the successor goes and the seed
  * row comes back open at its seed. A missing one stays missing, so the suite says so.
  */
@@ -787,9 +789,9 @@ export async function seedFixture(): Promise<void> {
   ]);
 
   // Day-5b catalog, effective-dated since Δ 2026-06-08 (parity with
-  // service_rates). These rows sit beside the thirteen schema.sql seeds (M4.06, M5.25,
-  // M5.34; twelve live, M5.25's Fayetteville alumni pack closed), so at FIXTURE_TODAY
-  // (2026-05-19) Fayetteville's live catalog is its five seeded rows plus the two
+  // service_rates). These rows sit beside the fourteen schema.sql seeds (M4.06, M5.25,
+  // M5.34, M5.35; thirteen live, M5.25's Fayetteville alumni pack closed), so at FIXTURE_TODAY
+  // (2026-05-19) Fayetteville's live catalog is its six seeded rows plus the two
   // current-window packs here, and Bentonville's is its seven seeded rows. The extra
   // windows exercise the filter:
   //   - test-school-5 carries THREE windows of one key — a superseded past price,

@@ -27,6 +27,12 @@ const STEP = fs.readFileSync(path.join(REPO_ROOT, 'migrations', 'rs6', M534));
 const STEP_SQL = STEP.toString('utf8');
 
 const NEW_KEYS = ['daycare-10-fayetteville', 'single-day-daycare-fayetteville'];
+/** M5.35 (her #73), the step after this one: the seed's alumni Fayetteville Day Care row. */
+const M535_KEY = 'daycare-alumni-10-fayetteville';
+const M535_SQL = fs.readFileSync(
+  path.join(REPO_ROOT, 'migrations', 'rs7', 'M5.35_alumni_pack_fayetteville_daycare.sql'),
+  'utf8',
+);
 /** Every seed key, live and closed: the rows the step must leave equal to the volume's. */
 const ALL_SEED_KEYS = [...CATALOG_SEED_KEYS, 'school-alumni-10-fayetteville'];
 
@@ -85,7 +91,9 @@ const PRE_M534: Record<'fayetteville' | 'bentonville', OfferingsDocument> = {
   },
 };
 
-/** The database as it stood before the step: the 549c14e documents, no Fayetteville rows. */
+/** The database as it stood before the step: the 549c14e documents, no Fayetteville day care
+ *  rows. M5.35's alumni row, which the seed holds since her #73, goes too: the database before
+ *  M5.34 held none, and M5.34's guard (d) refuses it. */
 async function beforeTheStep(client: pg.Client): Promise<void> {
   for (const campus of ['fayetteville', 'bentonville'] as const) {
     await client.query(
@@ -93,7 +101,7 @@ async function beforeTheStep(client: pg.Client): Promise<void> {
       [JSON.stringify(PRE_M534[campus]), campus],
     );
   }
-  await client.query('DELETE FROM credit_packages WHERE key = ANY($1)', [NEW_KEYS]);
+  await client.query('DELETE FROM credit_packages WHERE key = ANY($1)', [[...NEW_KEYS, M535_KEY]]);
 }
 
 async function offerings(client: pg.Client): Promise<Record<string, OfferingsDocument>> {
@@ -134,15 +142,15 @@ test("M5.34 parses as a step that runs inside the runner's transaction, its lock
 });
 
 test(
-  "M5.34 seed equals step: from 549c14e's documents and catalog, the step's own text leaves both campuses' offerings and every seed catalog row exactly as schema.sql seeds them (day care on at Fayetteville, $350.00 / 10 and $35.00 single there)",
+  "M5.34 seed equals step: from 549c14e's documents and catalog, the step's own text (then M5.35's, her #73) leaves both campuses' offerings and every seed catalog row exactly as schema.sql seeds them (day care on at Fayetteville, $350.00 / 10 and $35.00 single there)",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
       const volume = (await client.query(CATALOG_ROWS, [ALL_SEED_KEYS])).rows;
       assert.equal(
         volume.length,
-        13,
-        'the volume holds the twelve live seed rows and the closed one',
+        14,
+        'the volume holds the thirteen live seed rows and the closed one',
       );
       await beforeTheStep(client);
       assert.equal((await client.query(CATALOG_ROWS, [NEW_KEYS])).rows.length, 0);
@@ -153,10 +161,12 @@ test(
       assert.deepEqual(after, seededOfferings(), "the step's documents are schema.sql's seed");
       assert.deepEqual(after.fayetteville?.['day-care'], on);
       assert.deepEqual(after.bentonville, PRE_M534.bentonville, 'Bentonville untouched');
+      await client.query(M535_SQL);
+      assert.deepEqual(await offerings(client), after, 'M5.35 moves no offering');
       assert.deepEqual(
         (await client.query(CATALOG_ROWS, [ALL_SEED_KEYS])).rows,
         volume,
-        "the step's rows are the seed's",
+        "the step's rows, then M5.35's, are the seed's",
       );
       assert.deepEqual((await client.query(CATALOG_ROWS, [NEW_KEYS])).rows, [
         {
@@ -259,7 +269,7 @@ test(
 );
 
 test(
-  'M5.34 guard: it refuses, and nothing applies, while a Fayetteville day care ALUMNI lot holds credits, live or expired, naming owner, lot and balance (alumni credits are Bentonville-only, 553 (b)); a regular lot there, or an alumni lot emptied by hand, does not block',
+  'M5.34 guard: it refuses, and nothing applies, while a Fayetteville day care ALUMNI lot holds credits, live or expired, naming owner, lot and balance (alumni credits are Bentonville-only at M5.34, 553 (b)); a regular lot there, or an alumni lot emptied by hand, does not block',
   SKIP_WHEN_NO_DB,
   async () => {
     for (const expiresAt of ['2036-01-01T00:00:00Z', '2020-01-01T00:00:00Z']) {
