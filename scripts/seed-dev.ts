@@ -109,8 +109,9 @@ import { SEED } from './seed-ids.js';
 
 // The catalog of record is `schema.sql`'s own `credit_packages` statement. Every catalog step
 // must leave a migrated database holding exactly its rows (the steps tests hold each step equal to
-// the seed: `lg4-p18-steps` for M4.06, `rs2-steps` for M5.25, `rs6-steps` for M5.34), so this seed
-// reads that statement rather than a step's: it follows every later catalog step without an edit.
+// the seed: `lg4-p18-steps` for M4.06, `rs2-steps` for M5.25, `rs6-steps` for M5.34, `rs7-steps`
+// for M5.35), so this seed reads that statement rather than a step's: it follows every later
+// catalog step without an edit.
 // Reading M4.06 alone is how M5.25's and M5.34's rows fell out of it (#40 r1, Fable L1 / Opus L3).
 // The steps' own texts are not replayed here: M5.34's would also switch Fayetteville day care on
 // in `day_program_settings`, which this seed has never written.
@@ -484,8 +485,9 @@ async function seed(): Promise<void> {
 
   // The catalog of record, from schema.sql's own statement (`catalogSeedStatement`), so this
   // seed and a migrated database hold one catalog: M4.06's rows as M5.25 left them (the
-  // Fayetteville day-school alumni pack closed, Bentonville's day care alumni pack open) and
-  // M5.34's two Fayetteville day care rows. Each row names its campus, program and tier.
+  // Fayetteville day-school alumni pack closed, Bentonville's day care alumni pack open),
+  // M5.34's two Fayetteville day care rows and M5.35's alumni Fayetteville Day Care 10-pack.
+  // Each row names its campus, program and tier.
   await db.execute(sql.raw(catalogSeedStatement()));
 
   await db.insert(dogs).values([

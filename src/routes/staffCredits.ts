@@ -198,10 +198,11 @@ async function poolsOf(
  * The refusals of a pool no v1 booking can draw from (design §2.4:3088-3089). Alumni credits
  * pay for day care only (her 553; M5.25), and the order route refuses an alumni dog at day
  * school (R7, `alumni_no_day_school`), so an alumni day-school pool at either campus is one.
- * And they are Bentonville-only (553 (b), kept by her #40 answer, 704 (3)): since M5.34 sells
- * day care at Fayetteville, the first check no longer refuses an alumni Fayetteville day care
- * add, and an alumni dog's Fayetteville day would draw from that pool first. So an alumni
- * pool is bookable only where an alumni pack sells.
+ * And an alumni pool is bookable only where a live alumni pack sells that program at that
+ * campus: an alumni dog's day there would draw from that pool first. Since her #73 (M5.35,
+ * DECISIONS 871) each campus sells an alumni day care pack, so as seeded the third check
+ * refuses no pool; it answers again only once one of those packs is closed (M5.35's reversal
+ * closes Fayetteville's, M5.25's Bentonville's).
  */
 async function assertPoolBookable(tx: Tx, pool: CreditPool, today: string): Promise<void> {
   const rows = await creditPackagesRepository.findLiveForProgram(tx, {
