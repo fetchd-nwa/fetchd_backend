@@ -400,6 +400,30 @@ describe('#50 fix 1 (F1 / M2): an approval undone before the tick does not buzz 
   });
 });
 
+describe('#50 fix 1 (DECISIONS 1105 (1)): her yes before the tick', () => {
+  // Amber approves Waffles' Board & Train at 10:15:05; Allison sees it in the app and says yes
+  // at 10:15:30. The 10:16 tick must not buzz "Board & Train approved … Tap to confirm." for a
+  // stay she has already confirmed.
+  test('Board & Train approved, she says yes, then the tick: no push; the queued notice is cancelled', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await ROADS['board-and-train'].plant();
+    assert.equal((await rs.approveBoardTrain(id)).statusCode, 200);
+    const yes = await rs.confirm(id);
+    assert.equal(yes.statusCode, 200, yes.body);
+    assert.equal((await rs.requestRow(id))?.status, 'converted');
+
+    const expoPush = makeExpoPushStub();
+    await tick(expoPush);
+
+    assert.deepEqual(
+      pushesTo(expoPush, token).map((m) => m.title),
+      [],
+      'no "Tap to confirm" for a stay she has already confirmed',
+    );
+    assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
+  });
+});
+
 describe('#50 fix 1 (F2 / M1): the approval names every dog, as it did before #50', () => {
   // Fable F2 + Opus M1: Amber approves a stay or a lesson for Lola AND Waffles at 10:15; the
   // 10:16 "Booking confirmed!" row must show both (her app draws the avatars from `dog_ids`).
