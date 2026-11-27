@@ -74,8 +74,9 @@ export async function enqueueApprovalNotice(
  * An approval undone before the tick must not buzz her phone (fix 1, F1 / Opus M2): cancel her
  * still-pending approval notice, in the caller's transaction, through the queue's own
  * supersession verb. A notice already sent is history and stays; the cancelled row stays too
- * (the queue is append-only). Staff deny / take back and her withdraw call this with the
- * request; every booking cancel calls {@link cancelApprovalNoticeOfBooking}.
+ * (the queue is append-only). Staff deny / take back, her withdraw and her yes to a Board &
+ * Train (which answers the approval: no "Tap to confirm" after it) call this with the request;
+ * every booking cancel calls {@link cancelApprovalNoticeOfBooking}.
  */
 export async function cancelApprovalNotice(tx: Tx, requestId: string): Promise<void> {
   await scheduledNotificationsRepository.cancelPendingByDedupePrefix(

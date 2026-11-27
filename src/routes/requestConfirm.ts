@@ -8,6 +8,7 @@ import { ownersRepository } from '../db/repositories/ownersRepository.js';
 import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import { staffRepository } from '../db/repositories/staffRepository.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
+import { cancelApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { ApiError } from '../lib/errors.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
@@ -208,6 +209,9 @@ export function registerRequestConfirmRoute(
             convertedBookingId: inserted.id,
             keepApprovedAt: true,
           });
+          // #50 fix 1 (DECISIONS 1105 (1)): her yes before the tick answers the approval, so its
+          // still-pending "Board & Train approved … Tap to confirm." is cancelled with it.
+          await cancelApprovalNotice(tx, id);
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           const booked = await bookingsRepository.findFullByIdInTx(tx, inserted.id);
