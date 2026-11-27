@@ -12,6 +12,35 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.2] — 2026-11-27
+
+ADDITIVE. Her #45, where a private lesson happens (build DECISIONS 790, 1045, 1057;
+`designs/private-lesson-where.md` §1.1 W1–W7), and her #43, leftover day-school credits once a dog
+becomes alumni (DECISIONS 788, 789, 1061, 1067; `designs/alumni-leftover-days.md` §1.1). Label by
+DECISIONS 723's rule, the next free pre-release at the contract step: 9.3.0 stays reserved for P51
+and folds this in, and 9.4.0 for P31 (DECISIONS 1045, 1099).
+- Added `LESSON_ADDRESS_MAX_CHARS` (200) and `LessonAddressWire` (five parts, omit-on-null `line2`).
+- Added `PostRequestsRequest.lesson_address?` and `PatchRequestsRequest.lesson_address?`: private-lesson
+  only, with a setting (in the body, or on the row for the edit); otherwise 422 `invalid_payload`. A
+  part with no visible character is 422; over the cap, or a missing key, is the strict parse's 400.
+  The edit has no `null`: `lesson_setting: null`, or a different `lesson_setting` with no address in
+  the same body, now also clears the address. Omitted is accepted on both, as before.
+- Added `PendingRequestWire.lesson_address?` (staff reads carry it only while `'submitted'`),
+  `BookingWire.lesson_address?` (copied at the staff approve; staff reads carry it only while not
+  cancelled and the lesson's Chicago day is today or later; her own reads always), and
+  `StaffServiceBookingWire.lesson_setting?` and `.lesson_address?` (a lesson's only).
+- Added `StaffOwnerCreditsWire.day_school_unusable?: { alumni_dogs }`: day-school credits no live dog
+  can spend, computed when read, with no money figure (any staff role reads the route).
+- Doc only: `PostStaffRequestsApproveRequest` names the copied `lesson_address`;
+  `AlumniNoDaySchoolDetails` (a day-school booking made before the dog became alumni is now cancelled
+  at that moment, except a day she was checked in to or whose day has ended); `CompletedProgramsWire`
+  ("It changes no lot's expiry", replacing "It touches no credit lot", which the cancel would make
+  false).
+- Forced at drafting: `PostRequestsBodyConformance` and `PatchRequestsBodyConformance`
+  (`src/routes/requests.ts`) are red in the backend's `typecheck` until #45's backend Zod lands; the
+  contract and the backend land in one push (the 9.2.0 precedent).
+- No new error code. Resync both clients.
+
 ## [9.3.0-pre.1] — 2026-11-20
 
 ADDITIVE. Her #39 part 2 (build DECISIONS 702(2), 704(2), 711, 712, 794), `designs/invoices-calendar.md`

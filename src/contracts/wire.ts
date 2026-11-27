@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.1';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.2';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -1217,8 +1217,12 @@ export interface AlumniCreditsShortDetails {
  * `'day-school'` part carries a dog whose `DogWire.is_alumni` is true. `dog_ids` lists every
  * such dog of the first part that refuses, in that part's dog order. Atomic: the whole order
  * is refused; the app takes the dog off day school and sends the rest again. A day-school
- * booking made before the dog became alumni stands, and `POST /bookings` does not apply this
- * rule (`PostBookingsRequest`).
+ * booking made before the dog became alumni is cancelled at the became-alumni moment
+ * (`CompletedProgramsWire`; 9.3.0-pre.2, her #43): her share of every `upcoming` day-school day,
+ * at either campus, from today on, whose day has not ended and on which she is still expected
+ * (not checked in, sent home, turned away or marked *Didn't come*). A day she was checked in to,
+ * or whose day has ended, stands, and so does another dog's share of the same day.
+ * `POST /bookings` does not apply this rule (`PostBookingsRequest`).
  */
 export interface AlumniNoDaySchoolDetails {
   kind: 'alumni_no_day_school';
@@ -2303,6 +2307,12 @@ export interface BookingWire {
   // (client's home) or 'public' (public spot). Owner-picked at request time,
   // copied onto the booking at approve; omitted on every other category.
   lesson_setting?: LessonSetting;
+  // Private-lesson only (9.3.0-pre.2, her #45): where it happens, copied from the request at the
+  // staff approve and never read from the profile afterwards; omitted on every other category and
+  // on a lesson booked before 9.3.0-pre.2. On a STAFF read it is present only while the booking is
+  // not 'cancelled' and the Chicago day of its `scheduled_at` is today or later; her own reads
+  // always carry it.
+  lesson_address?: LessonAddressWire;
   // The order this session belongs to (4.0.0-lg3.2, M3.02; PAY-U04). Every
   // session of one `POST /bookings` carries the same id. Omit-on-null: a row
   // made any other way has no order, and neither does an older one.
@@ -2384,6 +2394,30 @@ export interface BookingWire {
 
 /** Δ 2026-07-14 — where a private lesson happens. */
 export type LessonSetting = 'home' | 'public';
+
+/** Longest any one part of a lesson address may be, in characters (9.3.0-pre.2; her #45; build
+ *  DECISIONS 790). Exported so both clients' input caps are guarded by `check:contracts` (the
+ *  863 (ii) precedent). */
+export const LESSON_ADDRESS_MAX_CHARS = 200;
+
+/**
+ * Where a private lesson happens (9.3.0-pre.2): a street address the family typed (a public spot) or
+ * confirmed (her home), as plain fields. There is no map search (her #45; build DECISIONS 790). It
+ * has the same five parts as `MeAddressWire`, but it is omit-on-null: `line2` is absent when none was
+ * given. On a request body each part is at most `LESSON_ADDRESS_MAX_CHARS` as sent (the cap is read
+ * before the trim), then trimmed. `line1`, `city`, `state` and `zip` each need a visible character:
+ * the "filled" test `ProfileIncompleteDetails` applies to a home address. A `line2` with no visible
+ * character (the same test) is stored as none. For a public spot, `line1` may be a place name with or
+ * without a street ("Wilson Park") and `line2` a detail ("North parking lot"). It is free text: no ZIP
+ * or state pattern, as on `PATCH /me`.
+ */
+export interface LessonAddressWire {
+  line1: string;
+  line2?: string;
+  city: string;
+  state: string;
+  zip: string;
+}
 
 /**
  * The six kinds of the check-in log, the `checkin_event_kind` pgEnum (M5.01;
@@ -2555,6 +2589,10 @@ export interface PendingRequestWire {
   converted_booking_id?: string;
   // Private-lesson only (Δ 2026-07-14): where the lesson should happen.
   lesson_setting?: LessonSetting;
+  // Private-lesson only (9.3.0-pre.2, her #45): the address she sent with `lesson_setting`;
+  // omitted when none. On a STAFF read (`GET /staff/requests`, the approve's and the deny's
+  // answers) it is present only while the request is 'submitted'; her own reads always carry it.
+  lesson_address?: LessonAddressWire;
   // Board & Train only (9.0.0; plan unit P49; design request-services-v1 §2.2 A6;
   // DRIFT-7): what staff approved, which is exactly what the family says yes to.
   // Written by the staff approve (the row is then `'approved-awaiting-payment'`)
@@ -2671,6 +2709,12 @@ export interface StaffServiceBookingWire {
   trainer?: { staff_id: string; name: string };
   quoted_price_cents?: number;
   location?: LocationKey;
+  /** Private-lesson only (9.3.0-pre.2, her #45); omitted on a Board & Train. */
+  lesson_setting?: LessonSetting;
+  /** Private-lesson only (9.3.0-pre.2, her #45); omitted on a Board & Train. Present only while the
+   *  booking is not 'cancelled' and the Chicago day of `scheduled_at` is today or later
+   *  (`BookingWire.lesson_address`'s staff rule). */
+  lesson_address?: LessonAddressWire;
 }
 
 /** `GET /staff/service-bookings` response (9.0.0). */
@@ -3099,6 +3143,8 @@ export type BookingOrderPart = Omit<PostBookingsRequest, 'payment'>;
  *     "anyone", as `'any'`. The trainer she names binds the staff approve
  *     (`PostStaffRequestsApproveRequest`). Boarding's stays free text, as before.
  *   - `lesson_setting` is private-lesson only (Δ 2026-07-14).
+ *   - `lesson_address` is private-lesson only and needs `lesson_setting` in the same body
+ *     (9.3.0-pre.2, her #45); a part with no visible character is 422.
  *   - dog ids distinct; every preferred date strictly in the future.
  * All of the above are `invalid_payload` (422).
  *
@@ -3139,6 +3185,11 @@ export interface PostRequestsRequest {
   length_weeks?: number;
   /** private-lesson ONLY. */
   lesson_setting?: LessonSetting;
+  /** private-lesson ONLY, and only with `lesson_setting` in the same body (9.3.0-pre.2, her #45);
+   *  otherwise 422 `invalid_payload`. Omitted is accepted, as before. A part with no visible
+   *  character is 422; a part over `LESSON_ADDRESS_MAX_CHARS`, or a missing key, is the strict
+   *  parse's 400. */
+  lesson_address?: LessonAddressWire;
 }
 
 /**
@@ -3171,6 +3222,14 @@ export interface PostRequestsRequest {
  * rides the request hash, so a same-key replay with a
  * different body is 422 `idempotency_mismatch`).
  *
+ * From 9.3.0-pre.2 (her #45) `lesson_address` replaces the whole address while
+ * `'submitted'` (409 after, as above). It is private-lesson only (422) and needs a
+ * setting, on the row or in the same body (422); there is no `null`. `lesson_setting:
+ * null` now also clears the address, and so does `lesson_setting` set to a different
+ * value with no `lesson_address` in the same body, so no request ever carries a place
+ * without a setting, or one setting's place under the other's name. The same value
+ * again changes nothing.
+ *
  * From 9.0.0 (BREAKING by tightening; plan unit P49; design request-services-v1
  * §2.2 A4; Fable r1 M2) the edit keeps `POST /requests`' rules for its category,
  * each 422 `invalid_payload`: on a board-and-train request `length_weeks` may
@@ -3190,6 +3249,8 @@ export interface PatchRequestsRequest {
   focus?: PendingRequestFocusWire | null;
   length_weeks?: number | null;
   lesson_setting?: LessonSetting | null;
+  /** 9.3.0-pre.2 (her #45): replaces the whole address while 'submitted'. No `null`. */
+  lesson_address?: LessonAddressWire;
   /** Locked identity key — accepted by the schema, 422'd by the route. */
   category?: unknown;
   /** Locked identity key — accepted by the schema, 422'd by the route. */
@@ -3301,7 +3362,8 @@ export interface PostRequestsConfirmResponse {
  *     `dropoff_at` rejected. Then the booking gates run (422 with `details`:
  *     `payment_required`, `vaccine_missing`, `agreement_unsigned`; a lesson has no
  *     evaluation gate), the booking is inserted with that trainer,
- *     `duration_minutes`, `location`, her `lesson_setting`, this body's `notes`
+ *     `duration_minutes`, `location`, her `lesson_setting` and
+ *     `lesson_address` (9.3.0-pre.2), this body's `notes`
  *     and `quoted_price_cents` = that trainer's lesson price now
  *     (`BookingWire.quoted_price_cents`), the request becomes `'converted'`, and
  *     her `'booking-confirmed'` notice names the time, the trainer and the price,
@@ -4053,6 +4115,14 @@ export interface StaffOwnerCreditsWire {
   owner_id: string;
   expiry_enforced: boolean;
   pools: StaffCreditPoolWire[];
+  /**
+   * 9.3.0-pre.2 (her #43): present only when no live dog on the account has `is_alumni` false
+   * (every live dog is alumni, or none is live) AND at least one live lot in a
+   * `(owner, *, 'school', 'regular')` pool has `remaining > 0`: day-school credits no dog can
+   * spend. `alumni_dogs` lists the account's live alumni dogs, sorted by name. Computed when read,
+   * never stored. It carries no money figure, because any staff role reads this route.
+   */
+  day_school_unusable?: { alumni_dogs: { id: string; name: string }[] };
 }
 
 // (c) request bodies + query shapes -------------------------------------------
@@ -4491,8 +4561,11 @@ export interface RequiredVaccineWire {
  *
  * `is_alumni` is `dogs.is_alumni`, STORED from 5.0.0-lg4.2 (M4.11; ALUM-U02):
  * recording the 5th program is the became-alumni moment (R21 @ :76) and sets it,
- * and the `DELETE` does not clear it. It touches no credit lot: from 5.0.0-lg4.1
- * an alumni lot takes the ordinary expiry (ALUM-U16).
+ * and the `DELETE` does not clear it. It changes no lot's expiry: from 5.0.0-lg4.1
+ * an alumni lot takes the ordinary expiry (ALUM-U16). From 9.3.0-pre.2 (her #43)
+ * recording that moment also cancels the dog's day-school days still to come
+ * (`AlumniNoDaySchoolDetails` says which), and each cancel returns its credit as any
+ * cancel does. This response's shape is unchanged.
  *
  * `completed_programs[].program` is typed `CurriculumProgram` — the DB CHECK
  * (`schema.sql:475-476`) constrains the column to exactly those five, and the
