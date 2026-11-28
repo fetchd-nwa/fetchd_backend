@@ -453,7 +453,10 @@ test(
     if (messageRows.length === 0 || messageRows.some((m) => m.thread_id !== FIXTURE_IDS.thread1Id)) {
       failures.push(`A's thread's messages: ${messages.status} ${messages.body.slice(0, 200)}, not 200 with her thread's messages`);
     }
-    const ownerProposal = await call(SHANTHI, 'GET', `/staff/payments/${chargeId}/refund-proposal`);
+    // A trainer meets the role gate whatever the id, so the owner role reads it by the same fill.
+    const proposalFill = STAFF_FILL['/staff/payments/:id/refund-proposal'];
+    assert.ok(proposalFill !== undefined);
+    const ownerProposal = await call(SHANTHI, 'GET', proposalFill(ids));
     const proposalLeaks = leaksIn(ownerProposal.body, everySentinel);
     if (proposalLeaks.length > 0) failures.push(`the owner role's refund proposal: holds ${proposalLeaks.join(', ')}`);
     if (
