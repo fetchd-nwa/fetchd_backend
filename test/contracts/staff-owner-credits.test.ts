@@ -1454,3 +1454,123 @@ test('each write wipes her cached credits: her next read is fresh', SKIP_WHEN_NO
   await moveLot(staffApp(), lotId, { expires_at: LOT_FAR, note: 'moved' });
   assert.equal(await balance(), 1, 'the date move');
 });
+
+// ── Her #43 (wire 9.3.0-pre.2; designs/alumni-leftover-days.md §4.1 B12): day-school
+// credits no dog of the family can spend, read live on the Credits GET. ─────────────────
+
+interface FamilyCase {
+  name: string;
+  dogs: { name: string; alumni: boolean; removed?: boolean }[];
+  lots: { credits: number; spent?: number; expired?: boolean; mode?: 'school' | 'daycare'; tier?: 'regular' | 'alumni' }[];
+  /** The alumni dogs the field names, by name; `null` when the field must be absent. */
+  expect: string[] | null;
+}
+
+const FAMILIES: FamilyCase[] = [
+  { name: 'her only dog is alumni, 2 live credits', dogs: [{ name: 'Lola', alumni: true }], lots: [{ credits: 2 }], expect: ['Lola'] },
+  {
+    name: 'an alumni dog and a removed school dog',
+    dogs: [{ name: 'Lola', alumni: true }, { name: 'Gone', alumni: false, removed: true }],
+    lots: [{ credits: 2 }],
+    expect: ['Lola'],
+  },
+  {
+    name: 'a live dog not alumni can use them',
+    dogs: [{ name: 'Lola', alumni: true }, { name: 'Pip', alumni: false }],
+    lots: [{ credits: 2 }],
+    expect: null,
+  },
+  { name: 'only expired credits are left', dogs: [{ name: 'Lola', alumni: true }], lots: [{ credits: 2, expired: true }], expect: null },
+  { name: 'no live dog at all', dogs: [{ name: 'Gone', alumni: false, removed: true }], lots: [{ credits: 2 }], expect: [] },
+  {
+    name: 'two alumni dogs, sorted by name',
+    dogs: [{ name: 'Waffles', alumni: true }, { name: 'Lola', alumni: true }],
+    lots: [{ credits: 1 }],
+    expect: ['Lola', 'Waffles'],
+  },
+  { name: 'the pack is spent', dogs: [{ name: 'Lola', alumni: true }], lots: [{ credits: 2, spent: 2 }], expect: null },
+  {
+    name: 'only an alumni-tier school lot and a day care lot',
+    dogs: [{ name: 'Lola', alumni: true }],
+    lots: [{ credits: 2, tier: 'alumni' }, { credits: 2, mode: 'daycare' }],
+    expect: null,
+  },
+];
+
+test(
+  "B12 #43: day_school_unusable is present exactly when no live dog of the family is not alumni and a live regular day-school lot has credits left; it names the live alumni dogs by name, and agrees with the family's own pools",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const plantedDogs: string[] = [];
+    try {
+      for (const family of FAMILIES) {
+        const ownerId = await otherOwner();
+        const alumniIds = new Map<string, string>();
+        for (const dog of family.dogs) {
+          const id = randomUUID();
+          plantedDogs.push(id);
+          await db.insert(dogs).values({
+            id,
+            ownerId,
+            name: dog.name,
+            breed: 'Golden Retriever',
+            birthdate: '2022-01-01',
+            isAlumni: dog.alumni,
+            ...(dog.removed === true ? { expiredAt: REAL_YESTERDAY() } : {}),
+          });
+          if (dog.alumni && dog.removed !== true) alumniIds.set(dog.name, id);
+        }
+        for (const lot of family.lots) {
+          const [row] = await db
+            .insert(creditLedger)
+            .values({
+              ownerId,
+              location: 'bentonville',
+              mode: lot.mode ?? 'school',
+              tier: lot.tier ?? 'regular',
+              delta: lot.credits,
+              reason: 'purchase',
+              expiresAt: lot.expired === true ? REAL_YESTERDAY() : LOT_FAR,
+            })
+            .returning({ id: creditLedger.id });
+          if (lot.spent !== undefined) {
+            await db.insert(creditLedger).values({
+              ownerId,
+              location: 'bentonville',
+              mode: lot.mode ?? 'school',
+              tier: lot.tier ?? 'regular',
+              delta: -lot.spent,
+              reason: 'adjustment',
+              note: 'spent (B12)',
+              lotId: row!.id,
+            });
+          }
+        }
+
+        // Any staff role reads it: a trainer here.
+        const res = await read(staffApp(FIXTURE_STAFF_PRINCIPAL), ownerId);
+        assert.equal(res.statusCode, 200, res.body);
+        const body = res.json() as StaffOwnerCreditsWire;
+        if (family.expect === null) {
+          assert.equal('day_school_unusable' in body, false, `${family.name}: ${res.body}`);
+        } else {
+          assert.deepEqual(
+            body.day_school_unusable,
+            { alumni_dogs: family.expect.map((name) => ({ id: alumniIds.get(name), name })) },
+            family.name,
+          );
+        }
+        // The field against the family's own pools (Fable r2 L4).
+        const schoolLeft = body.pools
+          .filter((p) => p.mode === 'school' && p.tier === 'regular')
+          .flatMap((p) => p.lots)
+          .filter((l) => l.live)
+          .reduce((sum, l) => sum + l.remaining, 0);
+        const noSchoolDog = family.dogs.every((d) => d.alumni || d.removed === true);
+        assert.equal('day_school_unusable' in body, schoolLeft > 0 && noSchoolDog, `${family.name}: the pools disagree`);
+      }
+    } finally {
+      if (plantedDogs.length > 0) await db.delete(dogs).where(inArray(dogs.id, plantedDogs));
+    }
+  },
+);

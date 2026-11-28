@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, afterEach, test } from 'node:test';
+import { inArray } from 'drizzle-orm';
 import type pg from 'pg';
+import { db } from '../../src/db/client.js';
 import { pool } from '../../src/db/pool.js';
+import { bookings, dogCompletedPrograms } from '../../src/db/schema/schema.js';
+import { CURRICULUM_PROGRAMS } from '../../src/lib/alumni.js';
+import { registerStaffAlumniRoute } from '../../src/routes/staffAlumni.js';
 import { createBookableDog, removeDogs } from './_dayFixture.js';
 import { FIXTURE_IDS } from './_fixture.js';
-import { FIXTURE_STAFF_PRINCIPAL, SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+import {
+  FIXTURE_STAFF_PRINCIPAL,
+  SKIP_WHEN_NO_DB,
+  makeContractApp,
+  registerFixtureHooks,
+} from './_harness.js';
 import { clearPlantedPools, plantLot, waitForBlockedBackends } from './_poolFixture.js';
 import { at, boardApp, createSession, makeClock, removeSessions, verb } from './_checkinFixture.js';
 import { advisoryIsFree, clearOrderWorld, orderApp, part, post } from './_bookingOrderFixture.js';
@@ -25,6 +36,7 @@ afterEach(async () => {
   await clearPlantedPools();
 });
 after(async () => {
+  if (dogs.length > 0) await db.delete(dogCompletedPrograms).where(inArray(dogCompletedPrograms.dogId, dogs));
   await removeDogs(dogs);
 });
 
@@ -234,5 +246,102 @@ test(
     const [ordered, checkedIn] = await Promise.all([ordering, back]);
     assert.equal(ordered!.statusCode, 201, ordered!.body);
     assert.equal(checkedIn!.statusCode, 200, checkedIn!.body);
+  },
+);
+
+// ── Her #43 (9.3.0-pre.2; designs/alumni-leftover-days.md §2.4, §4.1 B10): the alumni record
+// now takes claim → advisory `dog:` → charges → booking rows → the dog row → pools. Against a
+// check-in of her today day (booking row → dog row) that is a wait, never a cycle. ─────────
+
+async function fourCoursesDog(): Promise<string> {
+  const dogId = await createBookableDog(dogs);
+  await db.insert(dogCompletedPrograms).values(
+    CURRICULUM_PROGRAMS.slice(0, -1).map((program) => ({ dogId, program, completedByStaffId: FIXTURE_IDS.staffRachelId })),
+  );
+  return dogId;
+}
+
+function recordLast(clock: ReturnType<typeof makeClock>, dogId: string) {
+  const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
+  registerStaffAlumniRoute(app, { authenticate, now: clock.now });
+  return app.inject({
+    method: 'POST',
+    url: `/staff/dogs/${dogId}/completed-programs`,
+    headers: { 'idempotency-key': `b10-${randomUUID()}` },
+    payload: { program: CURRICULUM_PROGRAMS[CURRICULUM_PROGRAMS.length - 1] },
+  });
+}
+
+async function bookingStatus(id: string): Promise<string | undefined> {
+  const [row] = await db.select({ status: bookings.status }).from(bookings).where(inArray(bookings.id, [id]));
+  return row?.status;
+}
+
+test(
+  "B10 #43: a check-in of her today day holding the booking row, then the record: the record waits on that row, no 40P01, and the check-in first means the day stands",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await fourCoursesDog();
+    const lotId = await plantLot({ credits: 1, expiresAt: at('2027-06-01', '12:00') });
+    const { bookingId } = await createSession({ dogIds: [dogId], date: DAY, lotId, ledger: sessions });
+    const board = boardApp(FIXTURE_STAFF_PRINCIPAL, makeClock(at(DAY, '07:35')));
+
+    // The check-in parks on her dog row, holding her booking row (the first test above).
+    const dogLock = await hold('SELECT 1 FROM dogs WHERE id = $1 FOR NO KEY UPDATE', [dogId]);
+    let checkingIn: ReturnType<typeof verb> | undefined;
+    let recording: ReturnType<typeof recordLast> | undefined;
+    try {
+      checkingIn = verb(board, { bookingId, dogId, verb: 'check-in' });
+      await untilBlockedBy(dogLock.pid);
+      recording = recordLast(makeClock(at(DAY, '07:40')), dogId);
+      await waitForBlockedBackends(2);
+      assert.equal(
+        await advisoryIsFree(`dog:${dogId}`),
+        false,
+        'the record holds her dog: key while it waits on the booking row',
+      );
+    } finally {
+      await release(dogLock);
+    }
+    const [checkedIn, recorded] = await Promise.all([checkingIn, recording]);
+    assert.equal(checkedIn!.statusCode, 200, checkedIn!.body);
+    assert.equal(recorded!.statusCode, 201, recorded!.body);
+    assert.equal(await bookingStatus(bookingId), 'upcoming', 'a checked-in day was cancelled');
+  },
+);
+
+test(
+  "B10 #43: the record holding her booking row while it waits on her dog row, then a check-in: the check-in waits, no 40P01, and the record first means the check-in meets a cancelled share",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await fourCoursesDog();
+    const lotId = await plantLot({ credits: 1, expiresAt: at('2027-06-01', '12:00') });
+    const { bookingId } = await createSession({ dogIds: [dogId], date: DAY, lotId, ledger: sessions });
+    const board = boardApp(FIXTURE_STAFF_PRINCIPAL, makeClock(at(DAY, '07:35')));
+
+    const dogLock = await hold('SELECT 1 FROM dogs WHERE id = $1 FOR NO KEY UPDATE', [dogId]);
+    let checkingIn: ReturnType<typeof verb> | undefined;
+    let recording: ReturnType<typeof recordLast> | undefined;
+    try {
+      recording = recordLast(makeClock(at(DAY, '07:40')), dogId);
+      const waiting = await untilBlockedBy(dogLock.pid);
+      assert.match(waiting, /"dogs"/, 'the record waits on the dog row');
+      assert.equal(
+        await rowIsFree('SELECT 1 FROM bookings WHERE id = $1 FOR UPDATE NOWAIT', [bookingId]),
+        false,
+        'and already holds the booking row',
+      );
+      checkingIn = verb(board, { bookingId, dogId, verb: 'check-in' });
+      await waitForBlockedBackends(2);
+    } finally {
+      await release(dogLock);
+    }
+    const [recorded, checkedIn] = await Promise.all([recording, checkingIn]);
+    assert.equal(recorded!.statusCode, 201, recorded!.body);
+    assert.equal(await bookingStatus(bookingId), 'cancelled');
+    assert.ok(
+      checkedIn!.statusCode >= 400 && checkedIn!.statusCode < 500,
+      `the check-in met a cancelled share: ${checkedIn!.statusCode} ${checkedIn!.body}`,
+    );
   },
 );
