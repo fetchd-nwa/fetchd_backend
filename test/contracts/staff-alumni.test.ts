@@ -41,11 +41,21 @@ import type { CompletedProgramsWire } from '../../src/contracts/wire.js';
 
 registerFixtureHooks();
 
+/**
+ * The record's clock: the day after Waffles' last fixture day-school day (`bookingDstId`, Wed 4
+ * Nov 2026). From her #43 (wire 9.3.0-pre.2; designs/alumni-leftover-days.md) the fifth
+ * course's save cancels the dog's day-school days still to come, and the fixture's 4 Nov row
+ * holds no live debit, which that cancel refuses loudly (a 500, `noLiveDebit`, the design's
+ * §5). These pins are about the flag, the wires and a lot's expiry, never the cancel
+ * (`alumni-leftover-days.test.ts` pins that), so they record with no day still to come.
+ */
+const RECORD_NOW = (): Date => new Date('2026-11-05T18:00:00Z');
+
 function staffApp(principal: Principal = FIXTURE_STAFF_PRINCIPAL): {
   app: ReturnType<typeof makeContractApp>['app'];
 } {
   const { app, authenticate } = makeContractApp(principal);
-  registerStaffAlumniRoute(app, { authenticate, now: FIXTURE_NOW });
+  registerStaffAlumniRoute(app, { authenticate, now: RECORD_NOW });
   return { app };
 }
 
