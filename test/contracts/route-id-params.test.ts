@@ -3,12 +3,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { InjectOptions } from 'fastify';
 import { bypassHeaderEnabled } from '../../src/env.js';
 import { CURRICULUM_PROGRAMS } from '../../src/lib/alumni.js';
 import { buildApp } from '../../src/server.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+import { paramsOf, routeTable } from './_routeTable.js';
 
 /**
  * The other half of the id pin (DECISIONS 132(b)). `test/routeIdSpelling.test.ts` fails
@@ -65,40 +65,6 @@ after(async () => {
   await app.close();
 });
 
-type RouteMethod = NonNullable<InjectOptions['method']>;
-
-interface Route {
-  path: string;
-  methods: RouteMethod[];
-}
-
-/**
- * `printRoutes` is a radix tree, so a line can be part of a word (`/me`, then
- * `mberships`) and a path is every ancestor's text joined. A line this cannot read
- * fails, so a new tree format is a red test and not a shorter walk.
- */
-async function routeTable(): Promise<Route[]> {
-  await app.ready();
-  const ancestors: string[] = [];
-  const routes: Route[] = [];
-  for (const line of app.printRoutes({ commonPrefix: false }).split('\n')) {
-    if (line.trim() === '') continue;
-    const read = /^([│ ]*)[├└]── (\S+)(?: \(([^)]*)\))?$/.exec(line);
-    assert.ok(read !== null, `a route-table line this walk cannot read: ${JSON.stringify(line)}`);
-    const depth = (read[1] ?? '').length / 4;
-    ancestors.length = depth;
-    ancestors[depth] = read[2] ?? '';
-    if (read[3] !== undefined) {
-      routes.push({ path: ancestors.join(''), methods: read[3].split(', ') as RouteMethod[] });
-    }
-  }
-  return routes;
-}
-
-function paramsOf(path: string): string[] {
-  return [...path.matchAll(/:(\w+)/g)].map((match) => match[1] ?? '');
-}
-
 /** Every literal path a route file registers: a second reading of the table's contents. */
 function literalPaths(): string[] {
   return readdirSync(ROUTES_DIR, { recursive: true, encoding: 'utf8' })
@@ -132,7 +98,7 @@ test(
   'the walk holds every route: the table reads whole and matches the route files',
   SKIP_WHEN_NO_DB,
   async () => {
-    const routes = await routeTable();
+    const routes = await routeTable(app);
     const paths = new Set(routes.map((route) => route.path));
 
     // A walk that read nothing would pass everything below.
@@ -164,7 +130,7 @@ test(
   SKIP_WHEN_NO_DB,
   async (t) => {
     assert.equal(bypassHeaderEnabled, true, 'this drives the real guard through X-Dev-Principal');
-    const routes = await routeTable();
+    const routes = await routeTable(app);
 
     const checked: string[] = [];
     const failures: string[] = [];

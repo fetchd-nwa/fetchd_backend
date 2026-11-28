@@ -29,6 +29,12 @@ import {
   registerRequestServicesOn,
 } from './_harness.js';
 import { deliverQueuedNotices } from './_requestServices.js';
+import {
+  DICKSON_APT_5,
+  WILSON_PARK,
+  addressColumnsOf,
+  columnsOf,
+} from './_lessonAddress.js';
 
 /**
  * Day 12 contract tests for the request-and-approval surface
@@ -1129,3 +1135,259 @@ test(
 void notificationDogsTable;
 void pendingRequestPreferredDatesTable;
 void inArray;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Her #45 (wire 9.3.0-pre.2; designs/private-lesson-where.md §4.1 B1-B4, B9): where a
+// private lesson happens, sent with the request and edited while it waits.
+// ──────────────────────────────────────────────────────────────────────────
+
+/** A private-lesson body for Waffles, with whatever the case adds. */
+function lessonBody(extra: Record<string, unknown>): Record<string, unknown> {
+  return {
+    category: 'private-lesson',
+    lead_dog_id: FIXTURE_IDS.dog1Id,
+    preferred_dates: [PREFERRED_1, PREFERRED_2],
+    ...extra,
+  };
+}
+
+/** Live requests of the fixture owner: a refused POST writes none. */
+async function liveRequestCount(): Promise<number> {
+  const rows = await db
+    .select({ id: pendingRequestsTable.id })
+    .from(pendingRequestsTable)
+    .where(eq(pendingRequestsTable.ownerId, FIXTURE_IDS.ownerId));
+  return rows.length;
+}
+
+test(
+  'B1 #45: a private-lesson POST with an address → 201; parts trimmed, a blank or zero-width line2 stored as none; GET /requests/:id the same',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = requestsApp();
+    for (const line2 of ['   ', '\u200b']) {
+      const res = await postRequest({
+        app,
+        idempotencyKey: `b1-${randomUUID()}`,
+        payload: lessonBody({
+          lesson_setting: 'public',
+          lesson_address: {
+            line1: '  Wilson Park ',
+            line2,
+            city: 'Fayetteville ',
+            state: ' AR',
+            zip: '72701  ',
+          },
+        }),
+      });
+      assert.equal(res.statusCode, 201, res.body);
+      const body = res.json() as { id: string; lesson_setting?: string; lesson_address?: unknown };
+      const expected = { line1: 'Wilson Park', city: 'Fayetteville', state: 'AR', zip: '72701' };
+      assert.equal(body.lesson_setting, 'public');
+      assert.deepEqual(body.lesson_address, expected, `line2 ${JSON.stringify(line2)}`);
+      assert.deepEqual(await addressColumnsOf('pending_requests', body.id), {
+        ...expected,
+        line2: null,
+      });
+      const read = await app.inject({ method: 'GET', url: `/requests/${body.id}` });
+      assert.equal(read.statusCode, 200, read.body);
+      assert.deepEqual((read.json() as { lesson_address?: unknown }).lesson_address, expected);
+    }
+    const withLine2 = await postRequest({
+      app,
+      idempotencyKey: `b1-l2-${randomUUID()}`,
+      payload: lessonBody({ lesson_setting: 'public', lesson_address: WILSON_PARK }),
+    });
+    assert.equal(withLine2.statusCode, 201, withLine2.body);
+    assert.deepEqual((withLine2.json() as { lesson_address?: unknown }).lesson_address, WILSON_PARK);
+  },
+);
+
+test(
+  'B2 #45: an address part with no visible character → 422; a missing key or a part over 200 characters as sent → 400; nothing written',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = requestsApp();
+    const before = await liveRequestCount();
+    const cases: [string, Record<string, unknown>, number][] = [
+      ['a blank city', { ...WILSON_PARK, city: '   ' }, 422],
+      ['a zero-width zip', { ...WILSON_PARK, zip: '\u200b' }, 422],
+      ['no state key', { line1: 'Wilson Park', city: 'Fayetteville', zip: '72701' }, 400],
+      ['a 201-character line1', { ...WILSON_PARK, line1: 'x'.repeat(201) }, 400],
+      ['200 characters and a trailing space', { ...WILSON_PARK, line1: `${'x'.repeat(200)} ` }, 400],
+    ];
+    for (const [name, address, status] of cases) {
+      const res = await postRequest({
+        app,
+        idempotencyKey: `b2-${randomUUID()}`,
+        payload: lessonBody({ lesson_setting: 'public', lesson_address: address }),
+      });
+      assert.equal(res.statusCode, status, `${name}: ${res.body}`);
+      if (status === 422) {
+        assert.equal(
+          (res.json() as { error: { code: string } }).error.code,
+          'invalid_payload',
+          name,
+        );
+      }
+    }
+    // 200 characters exactly is the cap, and it is accepted.
+    const atCap = await postRequest({
+      app,
+      idempotencyKey: `b2-cap-${randomUUID()}`,
+      payload: lessonBody({
+        lesson_setting: 'public',
+        lesson_address: { ...WILSON_PARK, line1: 'x'.repeat(200) },
+      }),
+    });
+    assert.equal(atCap.statusCode, 201, atCap.body);
+    assert.equal(await liveRequestCount(), before + 1, 'a refused POST wrote a row');
+  },
+);
+
+test(
+  'B3 #45: the address on a board-and-train or boarding POST → 422; on a private-lesson POST without lesson_setting → 422',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await clearOpenRequestsForDogs([FIXTURE_IDS.dog1Id]);
+    const { app } = requestsApp();
+    const before = await liveRequestCount();
+    const bodies: [string, Record<string, unknown>][] = [
+      [
+        'board-and-train',
+        {
+          category: 'board-and-train',
+          lead_dog_id: FIXTURE_IDS.dog1Id,
+          preferred_dates: [PREFERRED_1],
+          length_weeks: 2,
+          lesson_address: WILSON_PARK,
+        },
+      ],
+      [
+        'boarding',
+        {
+          category: 'boarding',
+          lead_dog_id: FIXTURE_IDS.dog1Id,
+          preferred_dates: [PREFERRED_1],
+          lesson_address: WILSON_PARK,
+        },
+      ],
+      ['a lesson with no setting', lessonBody({ lesson_address: WILSON_PARK })],
+    ];
+    for (const [name, payload] of bodies) {
+      const res = await postRequest({ app, idempotencyKey: `b3-${randomUUID()}`, payload });
+      assert.equal(res.statusCode, 422, `${name}: ${res.body}`);
+      assert.equal((res.json() as { error: { code: string } }).error.code, 'invalid_payload');
+    }
+    assert.equal(await liveRequestCount(), before, 'a refused POST wrote a row');
+  },
+);
+
+test(
+  'B4 #45: PATCH replaces the address while submitted; a null setting clears both; a different setting alone clears the address; the same setting keeps it; no setting anywhere → 422; after the approve → 409',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = requestsApp();
+    const sent = await postRequest({
+      app,
+      idempotencyKey: `b4-${randomUUID()}`,
+      payload: lessonBody({ lesson_setting: 'home', lesson_address: DICKSON_APT_5 }),
+    });
+    assert.equal(sent.statusCode, 201, sent.body);
+    const id = (sent.json() as { id: string }).id;
+    type Wire = { lesson_setting?: string; lesson_address?: unknown };
+    const patch = async (payload: Record<string, unknown>) =>
+      patchRequest({ app, id, payload, idempotencyKey: `b4-${randomUUID()}` });
+
+    // Replace the whole address.
+    const moved = await patch({ lesson_address: WILSON_PARK, lesson_setting: 'public' });
+    assert.equal(moved.statusCode, 200, moved.body);
+    assert.deepEqual((moved.json() as Wire).lesson_address, WILSON_PARK);
+    assert.deepEqual(await addressColumnsOf('pending_requests', id), columnsOf(WILSON_PARK));
+
+    // The same setting again, alone: the address stays.
+    const same = await patch({ lesson_setting: 'public' });
+    assert.equal(same.statusCode, 200, same.body);
+    assert.deepEqual((same.json() as Wire).lesson_address, WILSON_PARK);
+
+    // A different setting, alone: no request carries one setting's place under the other's name.
+    const flipped = await patch({ lesson_setting: 'home' });
+    assert.equal(flipped.statusCode, 200, flipped.body);
+    assert.equal((flipped.json() as Wire).lesson_setting, 'home');
+    assert.equal('lesson_address' in (flipped.json() as Wire), false, flipped.body);
+    assert.deepEqual(await addressColumnsOf('pending_requests', id), {
+      line1: null,
+      line2: null,
+      city: null,
+      state: null,
+      zip: null,
+    });
+
+    // An address again, then a null setting: both go, and a re-read says so.
+    assert.equal((await patch({ lesson_address: DICKSON_APT_5 })).statusCode, 200);
+    const cleared = await patch({ lesson_setting: null });
+    assert.equal(cleared.statusCode, 200, cleared.body);
+    const reread = await app.inject({ method: 'GET', url: `/requests/${id}` });
+    assert.equal(reread.statusCode, 200, reread.body);
+    assert.equal('lesson_setting' in (reread.json() as Wire), false, reread.body);
+    assert.equal('lesson_address' in (reread.json() as Wire), false, reread.body);
+
+    // No setting on the row and none in the body: 422, and nothing written.
+    const orphan = await patch({ lesson_address: WILSON_PARK });
+    assert.equal(orphan.statusCode, 422, orphan.body);
+    const orphanNull = await patch({ lesson_address: WILSON_PARK, lesson_setting: null });
+    assert.equal(orphanNull.statusCode, 422, orphanNull.body);
+    assert.equal((await addressColumnsOf('pending_requests', id)).line1, null);
+
+    // After the approve the request is closed to edits, as today.
+    assert.equal((await patch({ lesson_setting: 'home', lesson_address: DICKSON_APT_5 })).statusCode, 200);
+    const staff = requestsApp(FIXTURE_STAFF_PRINCIPAL);
+    const approved = await approveRequest({
+      app: staff.app,
+      id,
+      idempotencyKey: `b4-approve-${randomUUID()}`,
+      payload: LESSON_APPROVAL,
+    });
+    assert.equal(approved.statusCode, 200, approved.body);
+    const late = await patch({ lesson_address: WILSON_PARK });
+    assert.equal(late.statusCode, 409, late.body);
+  },
+);
+
+test(
+  'B4 #45: the address on a board-and-train or boarding PATCH → 422',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = requestsApp();
+    for (const category of ['board-and-train', 'boarding'] as const) {
+      const id = await seedSubmittedRequest({
+        category,
+        ...(category === 'board-and-train' ? { lengthWeeks: 2 } : {}),
+      });
+      const res = await patchRequest({
+        app,
+        id,
+        payload: { lesson_address: WILSON_PARK },
+        idempotencyKey: `b4-cat-${randomUUID()}`,
+      });
+      assert.equal(res.statusCode, 422, `${category}: ${res.body}`);
+    }
+  },
+);
+
+test(
+  'B9 #45, the additive claim: a private-lesson POST with lesson_setting and no address → 201 with no lesson_address, as on 9.3.0-pre.1',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app } = requestsApp();
+    const res = await postRequest({
+      app,
+      idempotencyKey: `b9-${randomUUID()}`,
+      payload: lessonBody({ lesson_setting: 'home' }),
+    });
+    assert.equal(res.statusCode, 201, res.body);
+    const body = res.json() as { id: string; lesson_setting?: string };
+    assert.equal(body.lesson_setting, 'home');
+    assert.equal('lesson_address' in body, false, res.body);
+  },
+);

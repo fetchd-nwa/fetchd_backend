@@ -95,7 +95,8 @@ export function staffApp(
   const { app, authenticate } = makeContractApp(principal);
   registerStaffRequestsRoute(app, { authenticate, now });
   registerTrainersRoute(app, { authenticate });
-  registerStaffServiceBookingsRoute(app, { authenticate });
+  // 9.3.0-pre.2 (her #45): the read's own clock, which its staff address rule reads.
+  registerStaffServiceBookingsRoute(app, { authenticate, now });
   registerStaffBookingsRoute(app, { authenticate, now, stripe: makeStripeStub() });
   return app;
 }

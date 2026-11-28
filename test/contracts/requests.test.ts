@@ -14,6 +14,12 @@ import {
 } from './_harness.js';
 import { waitForBlockedBackends } from './_poolFixture.js';
 import * as rs from './_requestServices.js';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { db } from '../../src/db/client.js';
+import { withTransaction } from '../../src/db/tx.js';
+import { bookingDogs, bookings, pendingRequests } from '../../src/db/schema/schema.js';
+import { plantFamily, removeFamilies } from './_harness.js';
+import { partsOf, plantAddress, type LessonAddress } from './_lessonAddress.js';
 
 registerFixtureHooks();
 
@@ -349,3 +355,92 @@ describe('P49: what a lesson or a Board & Train request may say', () => {
     assert.equal(res.statusCode, 201, res.body);
   });
 });
+
+// ── Her #45 (wire 9.3.0-pre.2; designs/private-lesson-where.md §4.1 B6a): families apart ──
+
+/** A's lesson place: five strings no other row of the suite holds. */
+const FAMILY_A_PLACE: LessonAddress = {
+  line1: '9 Familia Apart Rd',
+  line2: 'Suite FAMILY-A',
+  city: 'Apartville',
+  state: 'QQ',
+  zip: '00099',
+};
+
+test(
+  "B6a #45: family B reads none of A's lesson address: A's request is 404 to her, her own lists hold none of A's five strings, and an owner token is 403 on both staff reads",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // A (the fixture family): a waiting lesson request and a booked lesson, each with a place.
+    const aRequest = await rs.plantRequest({ category: 'private-lesson' });
+    await plantAddress('pending_requests', aRequest, FAMILY_A_PLACE, 'public');
+    const aBooking = await rs.plantBooking({
+      category: 'private-lesson',
+      dogIds: [FIXTURE_IDS.dog1Id],
+      scheduledAt: rs.LESSON_TIMES[0],
+    });
+    await plantAddress('bookings', aBooking, FAMILY_A_PLACE, 'public');
+
+    // B: one request and one booking of her own, so neither of her lists is empty.
+    const b = await plantFamily('The Apartfamilies');
+    const bRequest = await rs.plantRequest({
+      category: 'private-lesson',
+      ownerId: b.ownerId,
+      dogIds: [b.dogId],
+    });
+    const bBooking = randomUUID();
+    // B's planted family has no card, vaccines or signatures, so the booking gates' triggers
+    // would refuse her row; this test is about reads, so the row is planted past them, in
+    // its own transaction (test seam only; the values are valid, foreign keys included).
+    await withTransaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      await tx.insert(bookings).values({
+        id: bBooking,
+        ownerId: b.ownerId,
+        leadDogId: b.dogId,
+        category: 'private-lesson',
+        status: 'upcoming',
+        scheduledAt: rs.LESSON_TIMES[1],
+        durationMinutes: 60,
+        location: 'bentonville',
+      });
+      await tx.insert(bookingDogs).values({ bookingId: bBooking, dogId: b.dogId, isLead: true });
+    });
+    try {
+      const bApp = rs.ownerApp(undefined, b.principal);
+      const stranger = await bApp.inject({ method: 'GET', url: `/requests/${aRequest}` });
+      assert.equal(stranger.statusCode, 404, stranger.body);
+
+      const lists = [
+        await bApp.inject({ method: 'GET', url: '/requests' }),
+        await bApp.inject({ method: 'GET', url: '/bookings?view=upcoming' }),
+      ];
+      const ownIds = [bRequest, bBooking];
+      lists.forEach((res, i) => {
+        assert.equal(res.statusCode, 200, res.body);
+        assert.ok(res.body.includes(ownIds[i] as string), `B's own row is missing: ${res.body}`);
+        for (const part of partsOf(FAMILY_A_PLACE)) {
+          assert.equal(res.body.includes(part), false, `B read A's '${part}': ${res.body}`);
+        }
+      });
+
+      // A's own reads do carry it: the absence above is B's, not the place's.
+      const aApp = rs.ownerApp();
+      const aRead = await aApp.inject({ method: 'GET', url: `/requests/${aRequest}` });
+      assert.ok(aRead.body.includes(FAMILY_A_PLACE.line1), aRead.body);
+      const aBookings = await aApp.inject({ method: 'GET', url: '/bookings?view=upcoming' });
+      assert.ok(aBookings.body.includes(FAMILY_A_PLACE.line1), aBookings.body);
+
+      const asOwner = rs.staffApp(undefined, FIXTURE_OWNER_PRINCIPAL);
+      for (const url of ['/staff/requests', '/staff/service-bookings']) {
+        const res = await asOwner.inject({ method: 'GET', url });
+        assert.equal(res.statusCode, 403, `${url}: ${res.body}`);
+      }
+    } finally {
+      await db.delete(bookings).where(eq(bookings.id, bBooking));
+      await db.delete(pendingRequests).where(inArray(pendingRequests.id, [bRequest]));
+      await removeFamilies();
+      await rs.clearRequestServiceRows();
+    }
+  },
+);

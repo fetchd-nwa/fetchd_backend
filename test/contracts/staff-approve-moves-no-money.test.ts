@@ -202,6 +202,8 @@ const PENDING_REQUEST_WIRE_KEYS = new Set([
   'status',
   'length_weeks',
   'lesson_setting',
+  // 9.3.0-pre.2 (her #45): where a lesson happens, as she sent it.
+  'lesson_address',
   'approved_at',
   'approved_by_staff_id',
   'converted_booking_id',
@@ -223,6 +225,65 @@ const STAFF_REQUEST_WIRE_KEYS = new Set([
 function strayKeys(rows: Record<string, unknown>[], allowed = PENDING_REQUEST_WIRE_KEYS): string[] {
   return [...new Set(rows.flatMap(Object.keys))].filter((k) => !allowed.has(k));
 }
+
+/** `StaffServiceBookingWire`'s keys (9.0.0, A10), with 9.3.0-pre.2's two (her #45). */
+const STAFF_SERVICE_BOOKING_WIRE_KEYS = new Set([
+  'booking_id',
+  'category',
+  'owner',
+  'dogs',
+  'scheduled_at',
+  'duration_minutes',
+  'dropoff_at',
+  'pickup_at',
+  'trainer',
+  'quoted_price_cents',
+  'location',
+  'lesson_setting',
+  'lesson_address',
+]);
+
+test(
+  'B7 #45: a lesson request with a place carries lesson_address on GET /requests and GET /staff/requests, and its booked row on GET /staff/service-bookings carries lesson_setting and lesson_address, with no key outside each wire',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const sent = await rs.post(rs.ownerApp(), '/requests', {
+      category: 'private-lesson',
+      lead_dog_id: FIXTURE_IDS.dog1Id,
+      preferred_dates: [rs.LESSON_TIMES[0]],
+      lesson_setting: 'public',
+      lesson_address: { line1: 'Wilson Park', city: 'Fayetteville', state: 'AR', zip: '72701' },
+    });
+    assert.equal(sent.statusCode, 201, sent.body);
+    const id = (sent.json() as { id: string }).id;
+    try {
+      const mine = (await rs.ownerApp().inject({ method: 'GET', url: '/requests' })).json() as Record<
+        string,
+        unknown
+      >[];
+      const queue = (
+        await rs.staffApp().inject({ method: 'GET', url: '/staff/requests' })
+      ).json() as Record<string, unknown>[];
+      for (const [rows, allowed] of [
+        [mine, PENDING_REQUEST_WIRE_KEYS],
+        [queue, STAFF_REQUEST_WIRE_KEYS],
+      ] as const) {
+        const row = rows.find((r) => r.id === id);
+        assert.ok(row !== undefined && 'lesson_address' in row, JSON.stringify(row));
+        assert.deepEqual(strayKeys(rows, allowed), []);
+      }
+      assert.equal((await rs.approveLesson(id)).statusCode, 200);
+      const booked = (
+        await rs.staffApp().inject({ method: 'GET', url: '/staff/service-bookings' })
+      ).json() as Record<string, unknown>[];
+      const lesson = booked.find((r) => rs.LESSON_TIMES[0] === r.scheduled_at && 'lesson_address' in r);
+      assert.ok(lesson !== undefined && lesson.lesson_setting === 'public', JSON.stringify(booked));
+      assert.deepEqual(strayKeys(booked, STAFF_SERVICE_BOOKING_WIRE_KEYS), []);
+    } finally {
+      await rs.clearRequestServiceRows();
+    }
+  },
+);
 
 test(
   'GET /requests and GET /staff/requests send no key outside PendingRequestWire, on a surviving day-program row too',
