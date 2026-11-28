@@ -528,6 +528,12 @@ export const bookings = pgTable("bookings", {
 	trainerStaffId: uuid("trainer_staff_id"),
 	notes: text(),
 	lessonSetting: lessonSetting("lesson_setting"),
+	// #45 (9.3.0-pre.2, M5.36): where a private lesson happens. NULL elsewhere; never erased.
+	lessonAddressLine1: text("lesson_address_line1"),
+	lessonAddressLine2: text("lesson_address_line2"),
+	lessonAddressCity: text("lesson_address_city"),
+	lessonAddressState: text("lesson_address_state"),
+	lessonAddressZip: text("lesson_address_zip"),
 	cohortId: uuid("cohort_id"),
 	reportId: uuid("report_id"),
 	sessionReportId: uuid("session_report_id"),
@@ -602,6 +608,8 @@ export const bookings = pgTable("bookings", {
 		bookingsCheck: check("bookings_check", sql`(category = 'group-class'::service_category) = (cohort_id IS NOT NULL)`),
 		bookingsCheck1: check("bookings_check1", sql`(dropoff_at IS NULL) OR (category = ANY (ARRAY['boarding'::service_category, 'board-and-train'::service_category]))`),
 		bookingsQuotedPriceCentsCheck: check("bookings_quoted_price_cents_check", sql`quoted_price_cents > 0`),
+		bookingsLessonAddressWholeCheck: check("bookings_lesson_address_whole_check", sql`(lesson_address_line1 IS NOT NULL) OR ((lesson_address_line2 IS NULL) AND (lesson_address_city IS NULL) AND (lesson_address_state IS NULL) AND (lesson_address_zip IS NULL))`),
+		bookingsLessonAddressLessonCheck: check("bookings_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
 	}
 });
 
@@ -616,6 +624,12 @@ export const pendingRequests = pgTable("pending_requests", {
 	notesJoint: text("notes_joint"),
 	staffPreference: text("staff_preference"),
 	lessonSetting: lessonSetting("lesson_setting"),
+	// #45 (9.3.0-pre.2, M5.36): where a private lesson happens. NULL elsewhere; never erased.
+	lessonAddressLine1: text("lesson_address_line1"),
+	lessonAddressLine2: text("lesson_address_line2"),
+	lessonAddressCity: text("lesson_address_city"),
+	lessonAddressState: text("lesson_address_state"),
+	lessonAddressZip: text("lesson_address_zip"),
 	descriptorKeys: text("descriptor_keys").array().default([]).notNull(),
 	lengthWeeks: integer("length_weeks"),
 	approvedAt: timestamp("approved_at", { withTimezone: true, mode: 'string' }),
@@ -663,6 +677,8 @@ export const pendingRequests = pgTable("pending_requests", {
 		}),
 		pendingRequestsApprovedPriceCentsCheck: check("pending_requests_approved_price_cents_check", sql`approved_price_cents > 0`),
 		pendingRequestsApprovedWindowCheck: check("pending_requests_approved_window_check", sql`approved_pickup_at > approved_dropoff_at`),
+		pendingRequestsLessonAddressWholeCheck: check("pending_requests_lesson_address_whole_check", sql`(lesson_address_line1 IS NOT NULL) OR ((lesson_address_line2 IS NULL) AND (lesson_address_city IS NULL) AND (lesson_address_state IS NULL) AND (lesson_address_zip IS NULL))`),
+		pendingRequestsLessonAddressLessonCheck: check("pending_requests_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
 		pendingRequestsApprovedWindowPairCheck: check("pending_requests_approved_window_pair_check", sql`(approved_dropoff_at IS NULL) = (approved_pickup_at IS NULL)`),
 	}
 });

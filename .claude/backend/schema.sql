@@ -310,7 +310,8 @@ CREATE TABLE owners (
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   -- Account deletion = expire + scrub PII columns (name/email/phone/avatar/
-  -- emergency_*/address_*). supabase_uid is retained for audit linkage; the Supabase
+  -- emergency_*/address_*), and every `lesson_address_*` copy on her `pending_requests`
+  -- and `bookings` (#45). supabase_uid is retained for audit linkage; the Supabase
   -- Auth user is disabled there so it can never re-authenticate.
   expired_at        timestamptz
 );
@@ -773,6 +774,17 @@ CREATE TABLE bookings (
   trainer_staff_id  uuid REFERENCES staff(id),
   notes             text,
   lesson_setting    lesson_setting,                    -- Δ 2026-07-14: private-lesson only ('home'|'public'), copied from the request at approve; NULL otherwise
+  -- #45 (9.3.0-pre.2; DECISIONS 790): where a private lesson happens, as the family typed or
+  -- confirmed it. Copied from the request at the staff approve and never
+  -- read from `owners`. NULL on every other category, and on a lesson sent before this step.
+  -- Never erased: the row keeps it as the record. A staff read omits it once the lesson is cancelled or
+  -- the Chicago day it starts on has passed
+  -- (designs/private-lesson-where.md §7 default 12, `lib/lessonAddress.ts`).
+  lesson_address_line1 text,
+  lesson_address_line2 text,
+  lesson_address_city  text,
+  lesson_address_state text,
+  lesson_address_zip   text,
   cohort_id         uuid REFERENCES cohorts(id),       -- set for group-class rows
   -- Explicit linkage replaces the mock (dogId,category,day) fuzzy join.
   -- report_id: the per-session report for this booking (1:1).
@@ -825,6 +837,16 @@ CREATE TABLE bookings (
   -- the family said yes to. Nothing is charged at booking (P51 bills it after).
   quoted_price_cents integer CONSTRAINT bookings_quoted_price_cents_check
                        CHECK (quoted_price_cents > 0),
+  -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
+  -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
+  -- no migration step. A place is a private lesson's, with its setting. Named, so a database
+  -- born here and one that took M5.36 hold the same names.
+  CONSTRAINT bookings_lesson_address_whole_check CHECK (
+    lesson_address_line1 IS NOT NULL OR (
+          lesson_address_line2 IS NULL AND lesson_address_city IS NULL
+      AND lesson_address_state IS NULL AND lesson_address_zip  IS NULL)),
+  CONSTRAINT bookings_lesson_address_lesson_check CHECK (
+    lesson_address_line1 IS NULL OR (category = 'private-lesson' AND lesson_setting IS NOT NULL)),
   -- #7 cross-column guards: cohort iff group-class; stay window only for stays.
   CHECK ((category = 'group-class') = (cohort_id IS NOT NULL)),
   CHECK (dropoff_at IS NULL OR category IN ('boarding','board-and-train'))
@@ -948,6 +970,17 @@ CREATE TABLE pending_requests (
   notes_joint         text,
   staff_preference    text,                            -- R8: 'any' | a staff id (lesson, B&T; P49) | free text
   lesson_setting      lesson_setting,                  -- Δ 2026-07-14: private-lesson only ('home'|'public'); NULL otherwise
+  -- #45 (9.3.0-pre.2; DECISIONS 790): where a private lesson happens, as the family typed or
+  -- confirmed it. Copied to the booking at the staff approve and never
+  -- read back from `owners`. NULL on every other category, and on a lesson sent before this step.
+  -- Never erased: the row keeps it as the record. A staff read omits it once the request has left
+  -- 'submitted'
+  -- (designs/private-lesson-where.md §7 default 12, `lib/lessonAddress.ts`).
+  lesson_address_line1 text,
+  lesson_address_line2 text,
+  lesson_address_city  text,
+  lesson_address_state text,
+  lesson_address_zip   text,
   -- R8 + Δ 2026-06-17: replaced the single comfort_level enum with a
   -- staff-defined, multi-select trait list (the `descriptor:<key>` wire tags).
   -- Stores keys; the label vocabulary lives in dog_descriptors. Flat text[] to
@@ -974,6 +1007,16 @@ CREATE TABLE pending_requests (
   approved_pickup_at        timestamptz,
   approved_price_cents      integer CONSTRAINT pending_requests_approved_price_cents_check
                               CHECK (approved_price_cents > 0),
+  -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
+  -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
+  -- no migration step. A place is a private lesson's, with its setting. Named, so a database
+  -- born here and one that took M5.36 hold the same names.
+  CONSTRAINT pending_requests_lesson_address_whole_check CHECK (
+    lesson_address_line1 IS NOT NULL OR (
+          lesson_address_line2 IS NULL AND lesson_address_city IS NULL
+      AND lesson_address_state IS NULL AND lesson_address_zip  IS NULL)),
+  CONSTRAINT pending_requests_lesson_address_lesson_check CHECK (
+    lesson_address_line1 IS NULL OR (category = 'private-lesson' AND lesson_setting IS NOT NULL)),
   CONSTRAINT pending_requests_approved_window_check
     CHECK (approved_pickup_at > approved_dropoff_at),
   CONSTRAINT pending_requests_approved_window_pair_check
