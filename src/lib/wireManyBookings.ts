@@ -29,6 +29,7 @@ import {
   isDayProgram,
   statesByDog,
 } from './dayCancel.js';
+import { bookingAddressForReader } from './lessonAddress.js';
 import { pgTimestampToDate } from './pgTimestamp.js';
 
 /**
@@ -103,7 +104,7 @@ export async function wireManyBookings(
       throw new Error(`booking ${row.id}: no booking_dogs rows found`);
     }
     const groupClassName = row.cohortId !== null ? classNamesByCohort.get(row.cohortId) : undefined;
-    return toBookingWire(
+    const wire = toBookingWire(
       row,
       dogIds,
       SERVICE_CATEGORIES.has(row.category) && row.trainerStaffId !== null
@@ -119,6 +120,12 @@ export async function wireManyBookings(
       },
       serviceCanCancel(row, context.now),
     );
+    // 9.3.0-pre.2 (her #45): a lesson's place, through THE staff read rule on this read's
+    // viewer and clock. Only here: `toBookingWire` never emits it, so a booking wired any
+    // other way carries none (the rule fails closed).
+    const lessonAddress = bookingAddressForReader(row, context.viewer, context.now);
+    if (lessonAddress !== undefined) wire.lesson_address = lessonAddress;
+    return wire;
   });
 }
 

@@ -4,6 +4,7 @@ import { bookingDogs, bookings } from '../schema/schema.js';
 import { live } from '../softExpire.js';
 import type { ServiceCategory } from '../../lib/bookingBucket.js';
 import type { BookingStatus, LocationKey } from '../../lib/bookingWire.js';
+import type { LessonAddressColumns } from '../../lib/lessonAddress.js';
 import type { Tx } from '../tx.js';
 
 /**
@@ -28,7 +29,7 @@ import type { Tx } from '../tx.js';
  * `staffRepository`). Drizzle's pg `mode: 'string'` is why timestamptz
  * comes back as `string` not `Date` — the wire helper converts on emit.
  */
-export interface BookingRow {
+export interface BookingRow extends LessonAddressColumns {
   id: string;
   category: ServiceCategory;
   status: BookingStatus;
@@ -110,6 +111,13 @@ const BOOKING_PROJECTION = {
   sessionReportId: bookings.sessionReportId,
   location: bookings.location,
   lessonSetting: bookings.lessonSetting,
+  // 9.3.0-pre.2 (her #45): a lesson's place, copied from its request at the staff approve.
+  // Read by `wireManyBookings` alone, through the staff read rule; no cancel writes it.
+  lessonAddressLine1: bookings.lessonAddressLine1,
+  lessonAddressLine2: bookings.lessonAddressLine2,
+  lessonAddressCity: bookings.lessonAddressCity,
+  lessonAddressState: bookings.lessonAddressState,
+  lessonAddressZip: bookings.lessonAddressZip,
   cancelledAt: bookings.cancelledAt,
   cancelForfeited: bookings.cancelForfeited,
   cancelDeadlineAt: bookings.cancelDeadlineAt,
@@ -684,6 +692,8 @@ export const bookingsRepository = {
       sessionReportId?: string | null;
       // Δ 2026-07-14: private-lesson only — copied from the request at approve.
       lessonSetting?: 'home' | 'public' | null;
+      /** 9.3.0-pre.2 (her #45): a lesson's place, copied from the request at approve. */
+      lessonAddress?: LessonAddressColumns;
       // M3.02: only `createDayProgramBookings` passes it. A walk-in opens no order.
       orderId?: string | null;
       // A top-up's rows wait for Stripe. Every other row is born `upcoming`.
@@ -707,6 +717,7 @@ export const bookingsRepository = {
         cohortId: values.cohortId ?? null,
         sessionReportId: values.sessionReportId ?? null,
         lessonSetting: values.lessonSetting ?? null,
+        ...values.lessonAddress,
         orderId: values.orderId ?? null,
         trainerStaffId: values.trainerStaffId ?? null,
         durationMinutes: values.durationMinutes ?? null,

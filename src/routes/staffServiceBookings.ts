@@ -10,6 +10,7 @@ import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
 import { staffRepository } from '../db/repositories/staffRepository.js';
 import { groupBookingDogs } from '../lib/bookingWire.js';
+import { bookingAddressForReader } from '../lib/lessonAddress.js';
 import { pgTimestampToIso } from '../lib/pgTimestamp.js';
 import { requireStaff } from '../lib/principalNarrows.js';
 
@@ -25,12 +26,22 @@ import { requireStaff } from '../lib/principalNarrows.js';
  * `trainer`, `quoted_price_cents` and `location` are omitted where the column is null: a
  * row booked before 9.0.0 (dev only), or a Board & Train whose family has no home campus
  * (notes mechanic 9). The trainer's name is the staff row's, expired or not.
+ *
+ * A lesson carries `lesson_setting` and, through THE staff read rule, `lesson_address`
+ * (9.3.0-pre.2, her #45): its place only while the lesson's Chicago start day is today or
+ * later on this route's clock (a cancelled one is not listed). A Board & Train carries neither.
  */
+export interface StaffServiceBookingsRouteOptions extends AuthRouteOptions {
+  /** Injectable clock for the staff address rule, as `staffBookings.ts` has. Default: real. */
+  now?: () => Date;
+}
+
 export function registerStaffServiceBookingsRoute(
   app: FastifyInstance,
-  opts: AuthRouteOptions = {},
+  opts: StaffServiceBookingsRouteOptions = {},
 ): void {
   const authHook = resolveAuthHook(opts);
+  const nowFactory = opts.now ?? ((): Date => new Date());
 
   app.get(
     '/staff/service-bookings',
@@ -40,6 +51,7 @@ export function registerStaffServiceBookingsRoute(
       requireStaff(principal, 'read the booked lessons and stays');
       const rows = await bookingsRepository.findServiceBookings();
       if (rows.length === 0) return [];
+      const now = nowFactory();
       // A share cancelled alone is not on the row (`groupBookingDogs` keeps it apart).
       const shares = await bookingsRepository.findSharesByBookingIds(
         db,
@@ -62,6 +74,8 @@ export function registerStaffServiceBookingsRoute(
         }
         const trainerName =
           row.trainerStaffId === null ? undefined : trainerNames.get(row.trainerStaffId);
+        const lesson = row.category === 'private-lesson';
+        const lessonAddress = lesson ? bookingAddressForReader(row, 'staff', now) : undefined;
         return {
           booking_id: row.id,
           category: row.category as StaffServiceBookingWire['category'],
@@ -85,6 +99,8 @@ export function registerStaffServiceBookingsRoute(
             : {}),
           ...(row.quotedPriceCents !== null ? { quoted_price_cents: row.quotedPriceCents } : {}),
           ...(row.location !== null ? { location: row.location } : {}),
+          ...(lesson && row.lessonSetting !== null ? { lesson_setting: row.lessonSetting } : {}),
+          ...(lessonAddress !== undefined ? { lesson_address: lessonAddress } : {}),
         };
       });
     },

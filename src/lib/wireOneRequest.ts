@@ -5,6 +5,7 @@ import {
 import { staffRepository } from '../db/repositories/staffRepository.js';
 import type { Tx } from '../db/tx.js';
 import { pgTimestampToIso } from './pgTimestamp.js';
+import type { LessonAddressViewer } from './lessonAddress.js';
 import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requestWire.js';
 
 /**
@@ -22,6 +23,7 @@ import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requ
 export async function wireOneRequest(
   tx: Tx,
   row: PendingRequestFullRow,
+  viewer: LessonAddressViewer,
 ): Promise<PendingRequestWire> {
   const [dogRows, dateRows, trainerNames] = await Promise.all([
     requestsRepository.findDogsByRequestIds([row.id], tx),
@@ -38,5 +40,5 @@ export async function wireOneRequest(
   const dates = dateRows.map((r) => pgTimestampToIso(r.preferredAt));
   const trainer =
     row.approvedTrainerStaffId === null ? undefined : trainerNames.get(row.approvedTrainerStaffId);
-  return toRequestWire(row, dogIds, dates, trainer);
+  return toRequestWire(row, dogIds, dates, viewer, trainer);
 }

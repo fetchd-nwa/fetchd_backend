@@ -6,6 +6,7 @@ import {
 import { staffRepository } from '../db/repositories/staffRepository.js';
 import type { Tx } from '../db/tx.js';
 import { pgTimestampToDate, pgTimestampToIso } from './pgTimestamp.js';
+import type { LessonAddressViewer } from './lessonAddress.js';
 import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requestWire.js';
 
 /**
@@ -26,6 +27,7 @@ import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requ
  */
 export async function wireManyRequests(
   rows: PendingRequestRow[],
+  viewer: LessonAddressViewer,
   runner: Tx | typeof db = db,
 ): Promise<PendingRequestWire[]> {
   if (rows.length === 0) return [];
@@ -48,7 +50,7 @@ export async function wireManyRequests(
     const dates = datesByRequest.get(row.id) ?? [];
     const trainer =
       row.approvedTrainerStaffId === null ? undefined : trainerNames.get(row.approvedTrainerStaffId);
-    return toRequestWire(row, dogIds, dates, trainer);
+    return toRequestWire(row, dogIds, dates, viewer, trainer);
   });
 }
 

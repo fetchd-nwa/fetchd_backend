@@ -13,6 +13,7 @@ import type {
   RequestStatus,
 } from '../../lib/requestWire.js';
 import type { ServiceCategory } from '../../lib/bookingBucket.js';
+import type { LessonAddressColumns } from '../../lib/lessonAddress.js';
 
 /**
  * Data-access seam for `pending_requests` + the two child tables
@@ -76,6 +77,13 @@ const PENDING_REQUEST_PROJECTION = {
   descriptorKeys: pendingRequests.descriptorKeys,
   lengthWeeks: pendingRequests.lengthWeeks,
   lessonSetting: pendingRequests.lessonSetting,
+  // 9.3.0-pre.2 (her #45): where the lesson happens. Every read carries it; the wire's staff
+  // read rule decides who sees it (`lib/lessonAddress.ts`). No status change writes it.
+  lessonAddressLine1: pendingRequests.lessonAddressLine1,
+  lessonAddressLine2: pendingRequests.lessonAddressLine2,
+  lessonAddressCity: pendingRequests.lessonAddressCity,
+  lessonAddressState: pendingRequests.lessonAddressState,
+  lessonAddressZip: pendingRequests.lessonAddressZip,
   approvedAt: pendingRequests.approvedAt,
   // Wire 1.13.0: on the wire now — the deny-vs-owner-cancel discriminator.
   approvedByStaffId: pendingRequests.approvedByStaffId,
@@ -320,6 +328,8 @@ export const requestsRepository = {
       lengthWeeks: number | null;
       // Δ 2026-07-14: private-lesson only — where the lesson happens.
       lessonSetting?: 'home' | 'public' | null;
+      /** 9.3.0-pre.2 (her #45): its place, all five columns or none. */
+      lessonAddress?: LessonAddressColumns;
     },
   ): Promise<{ id: string }> {
     const [row] = await tx
@@ -334,6 +344,7 @@ export const requestsRepository = {
         descriptorKeys: values.descriptorKeys,
         lengthWeeks: values.lengthWeeks,
         lessonSetting: values.lessonSetting ?? null,
+        ...values.lessonAddress,
         // status defaults to 'submitted' (schema); submittedAt /
         // createdAt / updatedAt default to now(); source defaults to
         // 'app'; expiredAt remains NULL (live).
@@ -398,14 +409,19 @@ export const requestsRepository = {
       descriptorKeys?: string[];
       lengthWeeks?: number | null;
       lessonSetting?: 'home' | 'public' | null;
+      /** 9.3.0-pre.2 (her #45): all five columns or none; `NO_LESSON_ADDRESS` clears it. */
+      lessonAddress?: LessonAddressColumns;
     },
   ): Promise<void> {
     // Drop undefined keys so they don't appear in the SET clause as
     // null overrides. Required because Drizzle's `.set({k: undefined})`
-    // emits `k = NULL` in some adapter versions.
-    const cleaned = Object.fromEntries(
-      Object.entries(set).filter(([, v]) => v !== undefined),
-    ) as Partial<typeof set>;
+    // emits `k = NULL` in some adapter versions. The address is spread whole, so its five
+    // columns are written together, NULLs included.
+    const { lessonAddress, ...scalars } = set;
+    const cleaned = {
+      ...Object.fromEntries(Object.entries(scalars).filter(([, v]) => v !== undefined)),
+      ...lessonAddress,
+    } as Partial<Omit<typeof set, 'lessonAddress'> & LessonAddressColumns>;
     if (Object.keys(cleaned).length === 0) return;
     await tx
       .update(pendingRequests)

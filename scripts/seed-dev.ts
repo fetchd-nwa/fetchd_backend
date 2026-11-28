@@ -786,6 +786,12 @@ async function seed(): Promise<void> {
       notes: 'Leash reactivity — bikes.',
       location: 'fayetteville',
       lessonSetting: 'home',
+      // #45 (9.3.0-pre.2): a copy of Allison's seeded home address, as the approve copies it.
+      lessonAddressLine1: '123 W Dickson St',
+      lessonAddressLine2: 'Apt 4',
+      lessonAddressCity: 'Fayetteville',
+      lessonAddressState: 'AR',
+      lessonAddressZip: '72701',
     },
     {
       id: SEED.bookingBrodieBoardingId,
@@ -1031,6 +1037,12 @@ async function seed(): Promise<void> {
       // P49 (wire 9.0.0, A4): a lesson names a trainer by her staff id, never a slug.
       staffPreference: SEED.staffRachelId,
       lessonSetting: 'public',
+      // #45 (9.3.0-pre.2): the public spot she typed (the Δ 2026-07-14 seed's Wilson Park).
+      lessonAddressLine1: 'Wilson Park',
+      lessonAddressLine2: 'North parking lot',
+      lessonAddressCity: 'Fayetteville',
+      lessonAddressState: 'AR',
+      lessonAddressZip: '72701',
       descriptorKeys: ['high-energy', 'food-motivated'],
     },
     {

@@ -433,6 +433,12 @@ async function seedNotificationSubjects(): Promise<void> {
       durationMinutes: 60,
       location: 'fayetteville',
       lessonSetting: 'home',
+      // #45 (9.3.0-pre.2): its owner's seeded home address, so no QA lesson lacks a place.
+      lessonAddressLine1: '123 W Dickson St',
+      lessonAddressLine2: 'Apt 4',
+      lessonAddressCity: 'Fayetteville',
+      lessonAddressState: 'AR',
+      lessonAddressZip: '72701',
       cancelledAt: hoursAgo(20),
       cancelledBy: 'owner',
     },

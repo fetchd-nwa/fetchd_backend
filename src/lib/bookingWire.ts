@@ -150,6 +150,8 @@ export function toBookingWire(
   if (row.sessionReportId !== null) wire.session_report_id = row.sessionReportId;
   if (row.location !== null) wire.location = row.location;
   if (row.lessonSetting !== null) wire.lesson_setting = row.lessonSetting;
+  // `lesson_address` (9.3.0-pre.2) is never emitted here: only `wireManyBookings` adds it,
+  // through the staff read rule, so a booking wired any other way carries none.
   // 9.0.0 (A8): the price fixed at booking, and a stay's window. Omit-on-null.
   if (SERVICE_CATEGORIES.has(row.category) && row.quotedPriceCents != null) {
     wire.quoted_price_cents = row.quotedPriceCents;

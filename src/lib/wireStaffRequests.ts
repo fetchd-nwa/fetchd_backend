@@ -20,7 +20,8 @@ export type StaffQueueRow = PendingRequestRow & { ownerId: string };
  *     expired; omitted for `'any'`, none, or a value naming no staff row (a slug).
  */
 export async function wireStaffRequests(rows: StaffQueueRow[]): Promise<StaffRequestWire[]> {
-  const wires = await wireManyRequests(rows);
+  // A staff read (her #45): a lesson's address only while the request is 'submitted'.
+  const wires = await wireManyRequests(rows, 'staff');
   const dogIds = wires.flatMap((w) => [w.dog_id, ...(w.additional_dog_ids ?? [])]);
   // Only a uuid-shaped preference can name a staff row; a slug never reaches the cast.
   const preferenceIds = rows

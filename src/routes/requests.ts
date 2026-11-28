@@ -20,6 +20,12 @@ import { lastBookableDate } from '../lib/bookingHorizon.js';
 import { bucketToChicagoDate } from '../lib/chicagoDate.js';
 import { cancelApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { ApiError } from '../lib/errors.js';
+import {
+  NO_LESSON_ADDRESS,
+  lessonAddressBodySchema,
+  normalizeLessonAddress,
+  type LessonAddressColumns,
+} from '../lib/lessonAddress.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import { requireOwner } from '../lib/principalNarrows.js';
 import {
@@ -151,6 +157,8 @@ const postRequestBodySchema = z
     length_weeks: z.number().int().min(1).max(MAX_LENGTH_WEEKS).optional(),
     // Δ 2026-07-14: private-lesson only — where the lesson happens.
     lesson_setting: z.enum(['home', 'public']).optional(),
+    // 9.3.0-pre.2 (her #45): its place, private-lesson only and with lesson_setting.
+    lesson_address: lessonAddressBodySchema.optional(),
   })
   .strict();
 
@@ -169,6 +177,8 @@ const patchRequestBodySchema = z
     focus: focusBodySchema.nullable().optional(),
     length_weeks: z.number().int().min(1).max(MAX_LENGTH_WEEKS).nullable().optional(),
     lesson_setting: z.enum(['home', 'public']).nullable().optional(),
+    // 9.3.0-pre.2 (her #45): replaces the whole place while 'submitted'. No null.
+    lesson_address: lessonAddressBodySchema.optional(),
     // Identity fields explicitly accepted in the schema so Zod's strict
     // mode doesn't catch them with "unrecognized key" before the
     // validator can map them to a clearer 422. The post-parse check
@@ -215,7 +225,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
 
       const rows = await requestsRepository.findLiveByOwner(principal.ownerId, status);
       const sorted = sortRequestsBySubmittedAt(rows, 'desc');
-      return wireManyRequests(sorted);
+      return wireManyRequests(sorted, 'owner');
     },
   );
 
@@ -233,7 +243,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
       if (row === undefined) {
         throw new ApiError('not_found', `pending request ${id} not found`);
       }
-      const [wire] = await wireManyRequests([row]);
+      const [wire] = await wireManyRequests([row], 'owner');
       if (wire === undefined) {
         // pending_request_dogs is empty for this request — structural bug.
         throw new Error(
@@ -375,6 +385,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             descriptorKeys: parsed.descriptorKeys,
             lengthWeeks: parsed.lengthWeeks,
             lessonSetting: parsed.lessonSetting,
+            lessonAddress: parsed.lessonAddress,
           });
 
           // 4. INSERT join rows.
@@ -391,7 +402,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (row === undefined) {
             throw new Error(`POST /requests: row ${id} vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([row], tx);
+          const [wire] = await wireManyRequests([row], 'owner', tx);
           if (wire === undefined) {
             throw new Error(`POST /requests: wire assembly for ${id} returned no row`);
           }
@@ -468,6 +479,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
               `lesson_setting is only valid for private-lesson requests, not ${row.category}`,
             );
           }
+          const lessonAddress = patchedLessonAddress(row, parsed);
 
           // 2c. A B&T's length stays the two-week program (9.0.0, A4): any other value,
           //     null included, would leave it without a price.
@@ -499,6 +511,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             descriptorKeys: parsed.descriptorKeys,
             lengthWeeks: parsed.lengthWeeks,
             lessonSetting: parsed.lessonSetting,
+            lessonAddress,
           });
           if (parsed.preferredDates !== undefined) {
             await requestsRepository.replacePreferredDates(tx, id, parsed.preferredDates);
@@ -510,7 +523,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (updated === undefined) {
             throw new Error(`PATCH /requests/${id}: row vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([updated], tx);
+          const [wire] = await wireManyRequests([updated], 'owner', tx);
           if (wire === undefined) {
             throw new Error(`PATCH /requests/${id}: wire assembly returned no row`);
           }
@@ -568,7 +581,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (updated === undefined) {
             throw new Error(`POST /requests/${id}/cancel: row vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([updated], tx);
+          const [wire] = await wireManyRequests([updated], 'owner', tx);
           if (wire === undefined) {
             throw new Error(`POST /requests/${id}/cancel: wire assembly returned no row`);
           }
@@ -671,6 +684,7 @@ interface ValidatedPostRequestBody {
   descriptorKeys: string[];
   lengthWeeks: number | null;
   lessonSetting: 'home' | 'public' | null;
+  lessonAddress: LessonAddressColumns;
 }
 
 /**
@@ -731,6 +745,20 @@ function validatePostRequestBody(body: PostRequestBody): ValidatedPostRequestBod
     );
   }
 
+  // 9.3.0-pre.2 (her #45): a place is a lesson's, named with its setting, so no request ever
+  // carries a place without one. Each part needs a visible character (422).
+  if (body.lesson_address !== undefined) {
+    if (body.category !== 'private-lesson') {
+      throw new ApiError(
+        'invalid_payload',
+        `lesson_address is only valid for private-lesson requests, not ${body.category}`,
+      );
+    }
+    if (body.lesson_setting === undefined) {
+      throw new ApiError('invalid_payload', 'lesson_address needs lesson_setting in the same body');
+    }
+  }
+
   assertPreferredDatesDistinct(body.preferred_dates);
 
   return {
@@ -745,6 +773,10 @@ function validatePostRequestBody(body: PostRequestBody): ValidatedPostRequestBod
     descriptorKeys: body.focus?.descriptor_keys ?? [],
     lengthWeeks: body.length_weeks ?? null,
     lessonSetting: body.lesson_setting ?? null,
+    lessonAddress:
+      body.lesson_address === undefined
+        ? NO_LESSON_ADDRESS
+        : normalizeLessonAddress(body.lesson_address),
   };
 }
 
@@ -761,6 +793,8 @@ interface ValidatedPatchRequestBody {
   descriptorKeys: string[] | undefined;
   lengthWeeks: number | null | undefined;
   lessonSetting: 'home' | 'public' | null | undefined;
+  /** 9.3.0-pre.2 (her #45): the place she sent, normalized; undefined = leave unchanged. */
+  lessonAddress: LessonAddressColumns | undefined;
   preferredDates: string[] | undefined;
 }
 
@@ -791,8 +825,46 @@ function validatePatchRequestBody(body: PatchRequestBody): ValidatedPatchRequest
     descriptorKeys: extractPatchDescriptorKeys(body.focus),
     lengthWeeks: body.length_weeks === undefined ? undefined : (body.length_weeks ?? null),
     lessonSetting: body.lesson_setting,
+    lessonAddress:
+      body.lesson_address === undefined ? undefined : normalizeLessonAddress(body.lesson_address),
     preferredDates: body.preferred_dates,
   };
+}
+
+/**
+ * What a PATCH writes to the place (9.3.0-pre.2, her #45), read against the locked row.
+ *   - An address sent: it replaces the whole place. A lesson's only (422), and it needs a
+ *     setting after the edit, on the row or in the same body (422): there is no place
+ *     without a setting.
+ *   - No address sent, and the setting changed (to the other value, or to `null`): the place
+ *     is cleared in the same update, so no request carries one setting's place under the
+ *     other's name. The same setting again changes nothing.
+ * `undefined` leaves the five columns as they are.
+ */
+function patchedLessonAddress(
+  row: { category: string; lessonSetting: 'home' | 'public' | null },
+  parsed: Pick<ValidatedPatchRequestBody, 'lessonSetting' | 'lessonAddress'>,
+): LessonAddressColumns | undefined {
+  if (parsed.lessonAddress !== undefined) {
+    if (row.category !== 'private-lesson') {
+      throw new ApiError(
+        'invalid_payload',
+        `lesson_address is only valid for private-lesson requests, not ${row.category}`,
+      );
+    }
+    const settingAfter = parsed.lessonSetting === undefined ? row.lessonSetting : parsed.lessonSetting;
+    if (settingAfter === null) {
+      throw new ApiError(
+        'invalid_payload',
+        'lesson_address needs a lesson_setting, on the request or in the same body',
+      );
+    }
+    return parsed.lessonAddress;
+  }
+  if (parsed.lessonSetting !== undefined && parsed.lessonSetting !== row.lessonSetting) {
+    return NO_LESSON_ADDRESS;
+  }
+  return undefined;
 }
 
 /**

@@ -1,5 +1,10 @@
 import { pgTimestampToIso } from './pgTimestamp.js';
 import type { ServiceCategory } from './bookingBucket.js';
+import {
+  requestAddressForReader,
+  type LessonAddressColumns,
+  type LessonAddressViewer,
+} from './lessonAddress.js';
 import { requestStatus } from '../db/schema/schema.js';
 import type {
   PendingRequestNotesWire,
@@ -33,6 +38,11 @@ import type {
  *     Board & Train cancelled after approval keeps it (A6, Fable r2 M5).
  *   - `approved_trainer?`, `approved_dropoff_at?`, `approved_pickup_at?`,
  *     `approved_price_cents?` (9.0.0, A6) — a Board & Train's approval, omit-on-null.
+ *   - `lesson_address?` (9.3.0-pre.2, her #45) — where a lesson happens, as she sent it,
+ *     through THE staff read rule (`requestAddressForReader`): her own reads always carry it,
+ *     a staff read only while the request is `'submitted'`. The viewer is a required
+ *     argument all the way up (`wireManyRequests`, `wireOneRequest`), so `typecheck` names
+ *     every caller.
  */
 export type RequestStatus = (typeof requestStatus.enumValues)[number];
 
@@ -44,7 +54,7 @@ export type { PendingRequestNotesWire, PendingRequestFocusWire, PendingRequestWi
  * Structural type — keeps the helper decoupled from full Drizzle row
  * inference. Matches the projection the repo emits.
  */
-export interface PendingRequestRowForWire {
+export interface PendingRequestRowForWire extends LessonAddressColumns {
   id: string;
   category: ServiceCategory;
   status: RequestStatus;
@@ -96,6 +106,7 @@ export function toRequestWire(
   row: PendingRequestRowForWire,
   dogIds: PendingRequestDogIds,
   preferredDates: string[],
+  viewer: LessonAddressViewer,
   approvedTrainerName?: string,
 ): PendingRequestWire {
   const wire: PendingRequestWire = {
@@ -112,6 +123,8 @@ export function toRequestWire(
   if (notes !== undefined) wire.notes = notes;
   if (row.lengthWeeks !== null) wire.length_weeks = row.lengthWeeks;
   if (row.lessonSetting !== null) wire.lesson_setting = row.lessonSetting;
+  const lessonAddress = requestAddressForReader(row, viewer);
+  if (lessonAddress !== undefined) wire.lesson_address = lessonAddress;
   if (row.approvedAt !== null) wire.approved_at = pgTimestampToIso(row.approvedAt);
   // Wire 1.13.0 — the staff actor, omit-on-null. Present ⇒ a staffer approved
   // or denied; absent ⇒ the owner self-cancelled, or nobody has acted yet.

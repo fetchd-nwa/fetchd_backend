@@ -20,6 +20,7 @@ import { LOCATION_SLUGS, requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
+import { NO_LESSON_ADDRESS, lessonAddressColumnsOf } from '../lib/lessonAddress.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
 import { cancelApprovalNotice, enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
@@ -331,7 +332,8 @@ export function registerStaffRequestsRoute(
           if (updated === undefined) {
             throw new Error(`approve ${id}: row vanished before re-fetch`);
           }
-          const wire = await wireOneRequest(tx, updated);
+          // A staff read (her #45): a closed request's place is not in it.
+          const wire = await wireOneRequest(tx, updated, 'staff');
           return { status: 200, body: wire };
         },
       );
@@ -390,7 +392,8 @@ export function registerStaffRequestsRoute(
           if (updated === undefined) {
             throw new Error(`deny ${id}: row vanished before re-fetch`);
           }
-          const wire = await wireOneRequest(tx, updated);
+          // A staff read (her #45): a closed request's place is not in it.
+          const wire = await wireOneRequest(tx, updated, 'staff');
           return { status: 200, body: wire };
         },
       );
@@ -653,6 +656,10 @@ async function bookOnApproval(
     // Δ 2026-07-14: the private lesson's home/public setting rides
     // the conversion so the owner's bookings card can label it.
     lessonSetting: row.lessonSetting,
+    // 9.3.0-pre.2 (her #45): and its place, COPIED from the locked request. The booking
+    // never reads her profile afterwards. A boarding request holds none (its CHECK).
+    lessonAddress:
+      category === 'private-lesson' ? lessonAddressColumnsOf(row) : NO_LESSON_ADDRESS,
     // 9.0.0 (A3, A8): a lesson's trainer, length and quote.
     trainerStaffId: args.trainerStaffId ?? null,
     durationMinutes: args.durationMinutes ?? null,

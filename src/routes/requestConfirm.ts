@@ -224,7 +224,7 @@ export function registerRequestConfirmRoute(
           }
           return {
             status: 200,
-            body: { request: await wireOneRequest(tx, updated), booking },
+            body: { request: await wireOneRequest(tx, updated, 'owner'), booking },
           };
         },
       );
