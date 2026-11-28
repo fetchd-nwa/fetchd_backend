@@ -1204,7 +1204,7 @@ test(
 );
 
 test(
-  'B2 #45: an address part with no visible character → 422; a missing key or a part over 200 characters as sent → 400; nothing written',
+  'B2 #45: an address part with no visible character → 422; a missing key, a key it does not know (a map pin) or a part over 200 characters as sent → 400; nothing written',
   SKIP_WHEN_NO_DB,
   async () => {
     const { app } = requestsApp();
@@ -1213,6 +1213,8 @@ test(
       ['a blank city', { ...WILSON_PARK, city: '   ' }, 422],
       ['a zero-width zip', { ...WILSON_PARK, zip: '\u200b' }, 422],
       ['no state key', { line1: 'Wilson Park', city: 'Fayetteville', zip: '72701' }, 400],
+      // The strict parse (wire: "no map"), the Fable seat's r1 L3: extras are refused, never dropped.
+      ['a map pin inside it', { ...WILSON_PARK, lat: 36.0627, lng: -94.1606, place_id: 'b2-pin' }, 400],
       ['a 201-character line1', { ...WILSON_PARK, line1: 'x'.repeat(201) }, 400],
       ['200 characters and a trailing space', { ...WILSON_PARK, line1: `${'x'.repeat(200)} ` }, 400],
     ];

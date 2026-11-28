@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, afterEach, test } from 'node:test';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { LOCATIONS, SETTINGS_DOMAINS } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
+import { charges, creditLedger, creditPackages, invoices } from '../../src/db/schema/schema.js';
 import { bucketToChicagoDate } from '../../src/lib/chicagoDate.js';
 import { buildApp } from '../../src/server.js';
 import { at } from './_checkinFixture.js';
@@ -211,6 +213,11 @@ type Ids = {
   openBooking: string;
   pastBooking: string;
   from: string;
+  /** A's own pack charge, invoice and thread, so the three routes that take one are reached
+   *  (the Opus seat's r1 L3: filled with her owner id they could only 404). */
+  charge: string;
+  invoice: string;
+  thread: string;
 };
 const STAFF_FILL: Record<string, (ids: Ids) => string> = {
   '/staff/reports': (ids) => `/staff/reports?dog_id=${ids.dog}`,
@@ -225,9 +232,9 @@ const STAFF_FILL: Record<string, (ids: Ids) => string> = {
   '/staff/owners/:id/invoices': (ids) => `/staff/owners/${ids.owner}/invoices`,
   '/staff/owners/:id/payments': (ids) => `/staff/owners/${ids.owner}/payments`,
   '/staff/owners/:id/payment-methods': (ids) => `/staff/owners/${ids.owner}/payment-methods`,
-  '/staff/payments/:id/refund-proposal': (ids) => `/staff/payments/${ids.owner}/refund-proposal`,
-  '/staff/invoices/:id': (ids) => `/staff/invoices/${ids.owner}`,
-  '/staff/threads/:id/messages': (ids) => `/staff/threads/${ids.owner}/messages`,
+  '/staff/payments/:id/refund-proposal': (ids) => `/staff/payments/${ids.charge}/refund-proposal`,
+  '/staff/invoices/:id': (ids) => `/staff/invoices/${ids.invoice}`,
+  '/staff/threads/:id/messages': (ids) => `/staff/threads/${ids.thread}/messages`,
 };
 
 /**
@@ -243,12 +250,9 @@ const WRITTEN_OFF: Record<string, string> = {
   '/staff/notifications/summary': 'counts only, no row',
   '/staff/checkin-board': "today's day sessions: A has none today",
   '/staff/payments/pending': 'orders waiting on a card: A has none (a lesson names no order)',
-  '/staff/payments/:id/refund-proposal': "one charge's refund proposal: no charge of A's is planted",
-  '/staff/invoices/:id': "one invoice: no invoice of A's is planted",
-  '/staff/threads': "the inbox: no thread of A's is planted",
-  '/staff/threads/:id/messages': "one thread's messages: no thread of A's is planted",
-  '/staff/owners/:id/invoices': "her invoices: none planted, and money reads are role-listed",
-  '/staff/owners/:id/payments': "her payments: none planted, and money reads are role-listed",
+  '/staff/payments/:id/refund-proposal':
+    "her pack charge's refund proposal: the trainer is refused by its handler (403 refund_role_required, asserted below); the owner role's read of it answers 200 and is searched below",
+  '/staff/owners/:id/payments': 'her payments: money reads are role-listed',
   '/staff/owners/:id/payment-methods': 'her cards: money reads are role-listed',
   '/staff/dogs/:dogId/completed-programs': "a dog's levels: rows of dog_programs, keyed by the path's dog",
   '/staff/dogs/:dogId/session-count': "a dog's count: a number, keyed by the path's dog",
@@ -321,6 +325,52 @@ test(
     }
     assert.ok(staffCancel.body.includes(cancelled.bookingId), "the cancel's answer names its booking");
 
+    // A's own pack charge (with the lot it bought), an open invoice, and her fixture thread
+    // with Donavan, for the three routes that read one by id (the Opus seat's r1 L3).
+    const [pack] = await db
+      .select({ id: creditPackages.id })
+      .from(creditPackages)
+      .where(and(eq(creditPackages.key, 'school-2x-weekly-fayetteville'), eq(creditPackages.effectiveFrom, '2026-01-01')));
+    assert.ok(pack, 'the catalog row');
+    const chargeId = randomUUID();
+    const lotId = randomUUID();
+    const invoiceId = randomUUID();
+    t.after(async () => {
+      await db.execute(sql`DELETE FROM credit_ledger WHERE lot_id = ${lotId}`);
+      await db.delete(creditLedger).where(eq(creditLedger.id, lotId));
+      await db.delete(invoices).where(eq(invoices.id, invoiceId));
+      await db.delete(charges).where(eq(charges.id, chargeId));
+    });
+    await db.insert(charges).values({
+      id: chargeId,
+      ownerId: FIXTURE_IDS.ownerId,
+      amountCents: 45_600,
+      status: 'succeeded',
+      purpose: 'package',
+      packageId: pack.id,
+      stripePaymentIntentId: `pi_test_b6c_${chargeId.replace(/-/g, '')}`,
+    });
+    await db.insert(creditLedger).values({
+      id: lotId,
+      ownerId: FIXTURE_IDS.ownerId,
+      location: 'fayetteville',
+      mode: 'school',
+      tier: 'regular',
+      delta: 8,
+      reason: 'purchase',
+      chargeId,
+      packageId: pack.id,
+      expiresAt: at(chicagoDay(40), '09:10').toISOString(),
+    });
+    await db.insert(invoices).values({
+      id: invoiceId,
+      ownerId: FIXTURE_IDS.ownerId,
+      amountCents: 6_000,
+      status: 'open',
+      purpose: 'board-train',
+      dueAt: at(chicagoDay(14), '09:00').toISOString(),
+    });
+
     const ids: Ids = {
       owner: FIXTURE_IDS.ownerId,
       dog: FIXTURE_IDS.dog1Id,
@@ -329,6 +379,9 @@ test(
       openBooking: open.bookingId,
       pastBooking: past.bookingId,
       from: chicagoDay(-3),
+      charge: chargeId,
+      invoice: invoiceId,
+      thread: FIXTURE_IDS.thread1Id,
     };
     const familyIds = [
       FIXTURE_IDS.ownerId,
@@ -342,6 +395,9 @@ test(
       open.bookingId,
       past.bookingId,
       cancelled.bookingId,
+      chargeId,
+      invoiceId,
+      FIXTURE_IDS.thread1Id,
     ];
     const mustAppear = new Map([
       ['the waiting request', waitingRequest],
@@ -354,6 +410,7 @@ test(
     const staffPaths = routes.map((r) => r.path).filter((p) => p.startsWith('/staff'));
     const failures: string[] = [];
     const appeared = new Set<string>();
+    const answered = new Map<string, { status: number; body: string }>();
     for (const path of staffPaths) {
       const fill = STAFF_FILL[path];
       if (fill === undefined && paramsOf(path).length > 0) {
@@ -362,6 +419,7 @@ test(
       }
       const url = fill === undefined ? path : fill(ids);
       const res = await call(TRAINER, 'GET', url);
+      answered.set(path, { status: res.statusCode, body: res.body });
       const leaks = leaksIn(res.body, everySentinel);
       if (leaks.length > 0) failures.push(`${url}: holds ${leaks.join(', ')}`);
       for (const [name, id] of mustAppear) if (res.body.includes(id)) appeared.add(name);
@@ -379,9 +437,34 @@ test(
     for (const name of mustAppear.keys()) {
       if (!appeared.has(name)) failures.push(`${name}: no staff read showed it, so its absence proves nothing`);
     }
+    // The three routes that read one row by id answer what their own handlers answer, never
+    // the 404 an id of the wrong kind gets (the Opus seat's r1 L3).
+    const byId = (path: string) => answered.get(path) ?? { status: 0, body: '' };
+    const proposal = byId('/staff/payments/:id/refund-proposal');
+    if (proposal.status !== 403 || !proposal.body.includes('refund_role_required')) {
+      failures.push(`the trainer's refund proposal of A's pack: ${proposal.status} ${proposal.body.slice(0, 200)}, not its role gate's 403`);
+    }
+    const invoice = byId('/staff/invoices/:id');
+    if (invoice.status !== 200 || (JSON.parse(invoice.body) as { id?: string }).id !== invoiceId) {
+      failures.push(`A's invoice: ${invoice.status} ${invoice.body.slice(0, 200)}, not 200 naming it`);
+    }
+    const messages = byId('/staff/threads/:id/messages');
+    const messageRows = messages.status === 200 ? (JSON.parse(messages.body) as { thread_id?: string }[]) : [];
+    if (messageRows.length === 0 || messageRows.some((m) => m.thread_id !== FIXTURE_IDS.thread1Id)) {
+      failures.push(`A's thread's messages: ${messages.status} ${messages.body.slice(0, 200)}, not 200 with her thread's messages`);
+    }
+    const ownerProposal = await call(SHANTHI, 'GET', `/staff/payments/${chargeId}/refund-proposal`);
+    const proposalLeaks = leaksIn(ownerProposal.body, everySentinel);
+    if (proposalLeaks.length > 0) failures.push(`the owner role's refund proposal: holds ${proposalLeaks.join(', ')}`);
+    if (
+      ownerProposal.statusCode !== 200 ||
+      (ownerProposal.json() as { unbooked_unspent_credits?: number }).unbooked_unspent_credits !== 8
+    ) {
+      failures.push(`the owner role's refund proposal of A's pack: ${ownerProposal.statusCode} ${ownerProposal.body.slice(0, 200)}`);
+    }
     t.diagnostic(
       `${staffPaths.length} staff GETs walked; written off: ${Object.entries(WRITTEN_OFF)
-        .map(([p, why]) => `${p} (${why})`)
+        .map(([p, why]) => `${p} (${why}; answered ${byId(p).status})`)
         .join('; ')}`,
     );
 

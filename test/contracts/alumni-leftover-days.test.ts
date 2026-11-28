@@ -17,6 +17,7 @@ import {
   scheduledNotifications,
 } from '../../src/db/schema/schema.js';
 import { withTransaction } from '../../src/db/tx.js';
+import { redis } from '../../src/redis.js';
 import { CURRICULUM_PROGRAMS } from '../../src/lib/alumni.js';
 import { bucketToChicagoDate } from '../../src/lib/chicagoDate.js';
 import { enqueueBookingReminders } from '../../src/lib/enqueueBookingReminders.js';
@@ -52,7 +53,8 @@ import { SAT, appOf, lotP, postRefund, world } from './_refundWorld.js';
  * back as on any cancel. No money moves.
  *
  * Fix 1 (both round-1 seats' M1; DECISIONS 1182): B15 and B16, a staff-owned dog has her
- * courses recorded and becomes alumni, and nothing of hers is cancelled.
+ * courses recorded and becomes alumni, and nothing of hers is cancelled. B17 (the Fable seat's
+ * L1, its C1): the save's cache wipe (§2.4 step 7).
  *
  * `lot_is_live` reads Postgres `now()`, so every lot here expires after the REAL clock, and the
  * route's injected clock sits inside that window (§4's note). Sessions are planted on weekdays
@@ -627,5 +629,41 @@ test(
     );
     assert.equal(await lotRemaining(lotId), 0);
     assert.deepEqual(await cancelNotices([mon.bookingId]), []);
+  },
+);
+
+test(
+  "B17 #43 fix 1 (the Fable seat's L1, its C1): the save that cancels a Fayetteville day wipes her credits cache and Fayetteville's availability cache, and keeps Bentonville's; a save that cancels nothing wipes none of them",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const app = alumniApp(makeClock(at(TODAY, '15:12')));
+    const keys = [
+      `credits:${FIXTURE_IDS.ownerId}:b17`,
+      'avail:fayetteville:b17',
+      'avail:bentonville:b17',
+    ];
+    const plant = async () => {
+      for (const key of keys) await redis.set(key, '"stale"', 'EX', 300);
+    };
+    const present = async () => Promise.all(keys.map((key) => redis.exists(key)));
+    try {
+      const quiet = await fourCourses('Quiet');
+      await plant();
+      const nothing = await record(app, quiet);
+      assert.equal(nothing.statusCode, 201, nothing.body);
+      assert.equal((nothing.json() as { is_alumni: boolean }).is_alumni, true);
+      assert.deepEqual(await present(), [1, 1, 1], 'a save that cancels nothing wipes nothing');
+
+      const dogId = await fourCourses('Juniper');
+      const lotId = await plantLot({ credits: 1, expiresAt: PACK_EXPIRES, location: 'fayetteville' });
+      const mon = await createSession({ dogIds: [dogId], date: MON, lotId, location: 'fayetteville', ledger: sessions });
+      await plant();
+      const res = await record(app, dogId);
+      assert.equal(res.statusCode, 201, res.body);
+      assert.equal(await statusOf(mon.bookingId), 'cancelled');
+      assert.deepEqual(await present(), [0, 0, 1], 'her credits and Fayetteville wiped, Bentonville kept');
+    } finally {
+      await redis.del(...keys);
+    }
   },
 );
