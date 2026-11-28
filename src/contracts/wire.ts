@@ -4567,7 +4567,14 @@ export interface RequiredVaccineWire {
  * an alumni lot takes the ordinary expiry (ALUM-U16). From 9.3.0-pre.2 (her #43)
  * recording that moment also cancels the dog's day-school days still to come
  * (`AlumniNoDaySchoolDetails` says which), and each cancel returns its credit as any
- * cancel does. This response's shape is unchanged.
+ * cancel does. This response's shape is unchanged. A staff-owned dog
+ * (`owner_id` NULL) has none of its days cancelled: no family pool takes a credit
+ * back, and no booking road books such a dog today (build DECISIONS 1182).
+ * The same `POST` is refused with 409 `conflict` while any of those days is
+ * `payment-pending` (a card payment not yet settled): "<dog name> has a
+ * day-school day waiting on a card payment. Save this again in a few minutes."
+ * (`lib/alumniLeftoverDays.ts:48-50`). The refusal writes nothing and leaves the
+ * `Idempotency-Key` free to retry.
  *
  * `completed_programs[].program` is typed `CurriculumProgram` — the DB CHECK
  * (`schema.sql:475-476`) constrains the column to exactly those five, and the
@@ -4813,7 +4820,9 @@ export interface PatchVetsRequest {
  * two levels: the `Idempotency-Key` replay AND the partial-unique no-op —
  * re-recording an already-live `(dog, program)` succeeds without a second row
  * (`schema.sql:483-484`). Recording the FIFTH distinct program is the
- * became-alumni moment (R21 @ :76).
+ * became-alumni moment (R21 @ :76). From 9.3.0-pre.2 that moment cancels the
+ * dog's day-school days still to come, and is refused with 409 `conflict` while
+ * one of them waits on a card payment (see `CompletedProgramsWire`).
  */
 export interface PostStaffDogsCompletedProgramsRequest {
   program: CurriculumProgram;

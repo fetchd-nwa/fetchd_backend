@@ -43,6 +43,10 @@ and folds this in, and 9.4.0 for P31 (DECISIONS 1045, 1099).
 - Forced at drafting: `PostRequestsBodyConformance` and `PatchRequestsBodyConformance`
   (`src/routes/requests.ts`) are red in the backend's `typecheck` until #45's backend Zod lands; the
   contract and the backend land in one push (the 9.2.0 precedent).
+- Doc only, before landing (B45-43 r1 Opus L1; pace 12.27 action (b); build DECISIONS 1182): `CompletedProgramsWire`
+  and `PostStaffDogsCompletedProgramsRequest` say the course save is refused with 409 `conflict`, writing nothing and
+  leaving the key retryable, while a day it would cancel is `payment-pending`; and that a staff-owned dog has no days
+  cancelled. Both behaviours are the reviewed code's (`lib/alumniLeftoverDays.ts:48-50`, `:108`; fix 1).
 - No new error code. Resync both clients.
 
 ## [9.3.0-pre.1] — 2026-11-20
