@@ -51,6 +51,9 @@ import { SAT, appOf, lotP, postRefund, world } from './_refundWorld.js';
  * each through the staff one-dog cancel inside the record's transaction, and each credit comes
  * back as on any cancel. No money moves.
  *
+ * Fix 1 (both round-1 seats' M1; DECISIONS 1182): B15 and B16, a staff-owned dog has her
+ * courses recorded and becomes alumni, and nothing of hers is cancelled.
+ *
  * `lot_is_live` reads Postgres `now()`, so every lot here expires after the REAL clock, and the
  * route's injected clock sits inside that window (§4's note). Sessions are planted on weekdays
  * after the real today.
@@ -542,5 +545,87 @@ test(
     assert.equal((undone.json() as { is_alumni: boolean }).is_alumni, true);
     assert.equal(await statusOf(mon.bookingId), 'cancelled');
     assert.equal(await lotRemaining(lotId), 1);
+  },
+);
+
+/**
+ * A staff-owned dog (`owner_id` NULL, `staff_owner_id` set: the dogs CHECK, exactly one of the
+ * two). Back to the family after the test, so the fixture's teardown and this file's removal
+ * take her as they take every other dog here.
+ */
+async function staffDog(name: string, courses: number): Promise<string> {
+  const dogId = await createBookableDog(dogs);
+  await db
+    .update(dogsTable)
+    .set({ name, ownerId: null, staffOwnerId: FIXTURE_IDS.staffDonavanId })
+    .where(eq(dogsTable.id, dogId));
+  restorers.push(async () => {
+    await db
+      .update(dogsTable)
+      .set({ ownerId: FIXTURE_IDS.ownerId, staffOwnerId: null })
+      .where(eq(dogsTable.id, dogId));
+  });
+  if (courses > 0) {
+    await db.insert(dogCompletedPrograms).values(
+      CURRICULUM_PROGRAMS.slice(0, courses).map((program) => ({
+        dogId,
+        program,
+        completedByStaffId: FIXTURE_IDS.staffRachelId,
+      })),
+    );
+  }
+  return dogId;
+}
+
+test(
+  'B15 #43 fix 1 (M1, the Fable seat\'s S1): a staff-owned dog has her five courses recorded one by one: the GET and every POST answer, and the fifth makes her alumni',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await staffDog('Staff Pup', 0);
+    const app = alumniApp(makeClock(at(TODAY, '15:12')));
+    const read = await app.inject({ method: 'GET', url: `/staff/dogs/${dogId}/completed-programs` });
+    assert.equal(read.statusCode, 200, read.body);
+    const statuses: number[] = [];
+    let last = '';
+    for (const program of CURRICULUM_PROGRAMS) {
+      const res = await record(app, dogId, program);
+      statuses.push(res.statusCode);
+      last = res.body;
+    }
+    assert.deepEqual(statuses, CURRICULUM_PROGRAMS.map(() => 201), last);
+    assert.equal((JSON.parse(last) as { is_alumni: boolean }).is_alumni, true);
+    const [dog] = await db.select({ isAlumni: dogsTable.isAlumni }).from(dogsTable).where(eq(dogsTable.id, dogId));
+    assert.equal(dog?.isAlumni, true);
+  },
+);
+
+test(
+  'B16 #43 fix 1 (M1, the Opus seat\'s P5): a staff-owned dog with four courses has her fifth recorded → 201 and alumni; a day-school day she holds (planted by SQL: no booking road books one) is not cancelled, and no credit moves',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await staffDog('Staff Pup', 4);
+    const lotId = await plantLot({ credits: 1, expiresAt: PACK_EXPIRES, location: 'fayetteville' });
+    const mon = await createSession({ dogIds: [dogId], date: MON, lotId, location: 'fayetteville', ledger: sessions });
+    assert.equal(await lotRemaining(lotId), 0);
+    const app = alumniApp(makeClock(at(TODAY, '15:12')));
+    const read = await app.inject({ method: 'GET', url: `/staff/dogs/${dogId}/completed-programs` });
+    assert.equal(read.statusCode, 200, read.body);
+
+    const res = await record(app, dogId);
+    assert.equal(res.statusCode, 201, res.body);
+    const body = res.json() as Record<string, unknown>;
+    assert.deepEqual(Object.keys(body).sort(), ['completed_programs', 'dog_id', 'is_alumni']);
+    assert.equal(body.is_alumni, true);
+    assert.equal((body.completed_programs as unknown[]).length, CURRICULUM_PROGRAMS.length);
+
+    // The ruling (DECISIONS 1182): no owner, so no pool a credit could go back to; nothing cancels.
+    assert.equal(await statusOf(mon.bookingId), 'upcoming');
+    assert.equal(await shareLive(mon.bookingId, dogId), true);
+    assert.deepEqual(
+      (await ledgerRowsOf([mon.bookingId])).map((r) => r.reason),
+      ['booking-debit'],
+    );
+    assert.equal(await lotRemaining(lotId), 0);
+    assert.deepEqual(await cancelNotices([mon.bookingId]), []);
   },
 );
