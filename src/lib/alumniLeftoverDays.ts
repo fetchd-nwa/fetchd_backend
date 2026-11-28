@@ -61,13 +61,18 @@ export function alumniCancelReason(dogName: string, anotherDogCanUseThem: boolea
  * §2.4 steps 3 and 6 around the caller's step 4-5 (`recordAndFlip`: the dog row lock, the
  * level, and `markAlumni`'s flip). `willFlip` is the caller's plain read under `dog:`: she is
  * not alumni and this save completes her five courses.
+ *
+ * `ownerId` is `null` for a staff-owned dog (fix 1, DECISIONS 1182). She has no family, so no
+ * pool a credit could go back to, and no booking road books her (both booking routes require
+ * an owner): her level is recorded and she flips like any dog, nothing of hers is read for a
+ * cancel, and nothing is cancelled.
  */
 export async function cancelAlumniLeftoverDaysInTx(
   tx: Tx,
   args: {
     dogId: string;
     dogName: string;
-    ownerId: string;
+    ownerId: string | null;
     willFlip: boolean;
     now: Date;
     log: EngineLog;
@@ -76,10 +81,12 @@ export async function cancelAlumniLeftoverDaysInTx(
 ): Promise<AlumniLeftoverResult> {
   const { dogId, dogName, ownerId, willFlip, now, log } = args;
   const today = bucketChicagoToday(now);
+  // Her days cancel only when she will flip and has a family to return their credits to.
+  const sweep = willFlip && ownerId !== null;
 
   // Step 3: her candidate days' charges, then their rows, each family ascending.
   const locked: BookingFullRow[] = [];
-  if (willFlip) {
+  if (sweep) {
     const candidates = await bookingsRepository.findDaySchoolSharesFrom(tx, {
       dogId,
       fromDate: today,
@@ -108,8 +115,9 @@ export async function cancelAlumniLeftoverDaysInTx(
     // Only a POST adds a level, and POSTs serialise on `dog:`: the plain read cannot miss one.
     throw new Error(`alumni record: dog ${dogId} became alumni on a save that read she would not`);
   }
-  // A concurrent un-record won the race: nothing flipped, nothing cancels.
-  if (!flipped) return NOTHING;
+  // A concurrent un-record won the race: nothing flipped, nothing cancels. A staff-owned dog
+  // flipped, and nothing of hers cancels.
+  if (!flipped || !sweep) return NOTHING;
 
   // Step 6: §2.2's filter, on reads made under the locks.
   const ids = locked.map((row) => row.id);

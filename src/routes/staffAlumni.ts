@@ -161,7 +161,8 @@ export function registerStaffAlumniRoute(
         async (tx) =>
           // `dogId` is lowercased by `uuidId`, as the lock's string key needs.
           withDogLocks(tx, [dogId], async () => {
-            // Plain reads under `dog:`: the dog, her flag, her live levels.
+            // Plain reads under `dog:`: the dog, her flag, her live levels. A staff-owned dog
+            // (no owner) is recorded too, and nothing of hers cancels (fix 1, DECISIONS 1182).
             const dog = await dogsRepository.findAlumniFactsInTx(tx, dogId);
             if (dog === undefined) {
               throw new ApiError('not_found', `dog ${dogId} not found`);
@@ -204,7 +205,8 @@ export function registerStaffAlumniRoute(
                 );
               },
             );
-            freed = { ...result, ownerId: dog.ownerId };
+            // A staff-owned dog has no family: nothing of hers cancelled, so nothing is wiped.
+            if (dog.ownerId !== null) freed = { ...result, ownerId: dog.ownerId };
             const wire = await loadCompletedProgramsWire(dogId, tx);
             if (wire === undefined) {
               throw new Error(`staffAlumni: dog ${dogId} vanished mid-mutation`);

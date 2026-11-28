@@ -412,19 +412,21 @@ async function markAlumni(tx: Tx, dogId: string): Promise<boolean> {
 
 /**
  * A live dog's owner, name and stored alumni flag, on a plain read (her #43: the alumni record
- * reads them under the advisory `dog:` key, before it locks anything else). `undefined` when
- * the dog is missing or expired (the route's 404).
+ * reads them under the advisory `dog:` key, before it locks anything else). `ownerId` is
+ * `null` for a staff-owned dog (the dogs CHECK: exactly one of `owner_id` and
+ * `staff_owner_id`), who has her courses recorded like any dog (fix 1, DECISIONS 1182).
+ * `undefined` only when the dog is missing or expired (the route's 404).
  */
 async function findAlumniFactsInTx(
   tx: Tx,
   dogId: string,
-): Promise<{ ownerId: string; name: string; isAlumni: boolean } | undefined> {
+): Promise<{ ownerId: string | null; name: string; isAlumni: boolean } | undefined> {
   const [row] = await tx
     .select({ ownerId: dogs.ownerId, name: dogs.name, isAlumni: dogs.isAlumni })
     .from(dogs)
     .where(and(eq(dogs.id, dogId), live(dogs)))
     .limit(1);
-  if (row === undefined || row.ownerId === null) return undefined;
+  if (row === undefined) return undefined;
   return { ownerId: row.ownerId, name: row.name, isAlumni: row.isAlumni };
 }
 
