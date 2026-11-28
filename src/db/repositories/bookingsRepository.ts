@@ -759,6 +759,33 @@ export const bookingsRepository = {
   // -------------------------------------------------------------------
 
   /**
+   * Her #43 (designs/alumni-leftover-days.md §2.2, §2.4 step 3): one dog's live shares on live
+   * `day-school` rows still `upcoming` or `payment-pending` whose Chicago session date is
+   * `fromDate` or later, at either campus, ordered by booking id (the order they lock in), with
+   * the row's order. A plain read: the alumni record locks what it returns, then filters.
+   */
+  async findDaySchoolSharesFrom(
+    tx: Tx,
+    args: { dogId: string; fromDate: string },
+  ): Promise<{ bookingId: string; orderId: string | null }[]> {
+    return tx
+      .select({ bookingId: bookings.id, orderId: bookings.orderId })
+      .from(bookings)
+      .innerJoin(bookingDogs, eq(bookingDogs.bookingId, bookings.id))
+      .where(
+        and(
+          eq(bookingDogs.dogId, args.dogId),
+          live(bookingDogs),
+          eq(bookings.category, 'day-school'),
+          inArray(bookings.status, ['upcoming', 'payment-pending']),
+          live(bookings),
+          sql`(${bookings.scheduledAt} AT TIME ZONE 'America/Chicago')::date >= ${args.fromDate}::date`,
+        ),
+      )
+      .orderBy(asc(bookings.id));
+  },
+
+  /**
    * `GET /staff/service-bookings` (wire 9.0.0, A10): every live, uncancelled private
    * lesson and Board & Train of every family at both campuses, past ones included (no age
    * bound), ordered by `scheduled_at`, ties by id. Read only.

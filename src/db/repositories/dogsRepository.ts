@@ -395,9 +395,37 @@ async function ownerHasAlumniDog(runner: Runner, ownerId: string): Promise<boole
   return row !== undefined;
 }
 
-/** The fifth level is recorded. Under `lockForAlumniUpdate`; nothing clears this. */
-async function markAlumni(tx: Tx, dogId: string): Promise<void> {
-  await tx.update(dogs).set({ isAlumni: true }).where(eq(dogs.id, dogId));
+/**
+ * The fifth level is recorded: THE FLIP (her #43, designs/alumni-leftover-days.md §2.1). Under
+ * `lockForAlumniUpdate`; nothing clears it. True only when this call turned `is_alumni` from
+ * false to true, so ticking an imported alumni dog's levels, or re-recording a level after an
+ * un-record, flips nothing, and nothing keyed on the flip runs twice.
+ */
+async function markAlumni(tx: Tx, dogId: string): Promise<boolean> {
+  const rows = await tx
+    .update(dogs)
+    .set({ isAlumni: true })
+    .where(and(eq(dogs.id, dogId), eq(dogs.isAlumni, false)))
+    .returning({ id: dogs.id });
+  return rows.length > 0;
+}
+
+/**
+ * A live dog's owner, name and stored alumni flag, on a plain read (her #43: the alumni record
+ * reads them under the advisory `dog:` key, before it locks anything else). `undefined` when
+ * the dog is missing or expired (the route's 404).
+ */
+async function findAlumniFactsInTx(
+  tx: Tx,
+  dogId: string,
+): Promise<{ ownerId: string; name: string; isAlumni: boolean } | undefined> {
+  const [row] = await tx
+    .select({ ownerId: dogs.ownerId, name: dogs.name, isAlumni: dogs.isAlumni })
+    .from(dogs)
+    .where(and(eq(dogs.id, dogId), live(dogs)))
+    .limit(1);
+  if (row === undefined || row.ownerId === null) return undefined;
+  return { ownerId: row.ownerId, name: row.name, isAlumni: row.isAlumni };
 }
 
 /**
@@ -591,6 +619,7 @@ export const dogsRepository = {
   alumniAmong,
   ownerHasAlumniDog,
   markAlumni,
+  findAlumniFactsInTx,
   findAllLiveForStaff,
   create,
   update,

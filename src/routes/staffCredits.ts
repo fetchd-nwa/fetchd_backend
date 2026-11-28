@@ -30,6 +30,7 @@ import { refundsRepository } from '../db/repositories/refundsRepository.js';
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { LOCATION_SLUGS } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
+import { daySchoolUnusable } from '../lib/alumniLeftoverDays.js';
 import { bucketChicagoToday } from '../lib/chicagoDate.js';
 import { addChicagoMonths } from '../lib/creditExpiry.js';
 import { ApiError } from '../lib/errors.js';
@@ -297,10 +298,13 @@ export function registerStaffCreditsRoute(
         throw new ApiError('not_found', `owner ${ownerId} not found`);
       }
       const { expiry_enforced_enabled: enforced } = await settingsRepository.credit();
+      // 9.3.0-pre.2 (her #43): day-school credits no dog of the family can spend, read live.
+      const unusable = await daySchoolUnusable(db, { ownerId });
       return {
         owner_id: ownerId,
         expiry_enforced: enforced,
         pools: await poolsOf(db, { ownerId, today: bucketChicagoToday(nowFactory()) }),
+        ...(unusable !== undefined ? { day_school_unusable: unusable } : {}),
       };
     },
   );

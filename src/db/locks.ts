@@ -6,7 +6,7 @@ import type { Tx } from './tx.js';
  * **THE ONE GLOBAL LOCK ORDER** (design §2.7:3975, written once, here):
  *
  *   request-key claim
- *     → dog, every dog ascending (`withDogLocks`)
+ *     → dog, every dog ascending (`withDogLocks`; the alumni record takes its one dog's, her #43)
  *       → `(campus, date)` capacity locks, every key ascending (or the run lock)
  *         → dog rows, `FOR SHARE`, ascending id (the order's alumni read,
  *           `dogsRepository.alumniAmong`; it takes nothing below but the pools)
@@ -15,7 +15,8 @@ import type { Tx } from './tx.js';
  *             → the invoice the charge settles
  *               → bookings, in id order
  *                 → dog row, `FOR NO KEY UPDATE` (the check-in's `last_seen_on` and its
- *                   undo's recompute, `checkinEventsRepository.lockDogClock`)
+ *                   undo's recompute, `checkinEventsRepository.lockDogClock`; the alumni
+ *                   record's `lockForAlumniUpdate`)
  *                   → pool `(owner, location, mode, tier)`, the credit-lot slot, the alumni
  *                     pool before the regular one (`lockPools`)
  *                     → refunds
@@ -42,8 +43,16 @@ import type { Tx } from './tx.js';
  * the dog's clock after locking her booking, and an undo recomputes it there. It is safe
  * for the reason the alumni record's lock is (below): `no key update` conflicts with no
  * FK re-check's `KEY SHARE`, and no holder of a dog row lock reaches for a booking row
- * after it (`staffAlumni` takes the dog and wants nothing after). Pinned on real
- * connections by `checkin-lock-order.test.ts`.
+ * after it. Pinned on real connections by `checkin-lock-order.test.ts`.
+ *
+ * The alumni record (`POST /staff/dogs/:dogId/completed-programs`; her #43,
+ * designs/alumni-leftover-days.md §2.4) takes claim → advisory `dog:` → the engine charges of
+ * her candidate day-school days' orders, ascending → their booking rows, ascending → her dog
+ * row (`lockForAlumniUpdate`) → the pools of the debits it returns, once, sorted
+ * (`lib/alumniLeftoverDays.ts`). It cancels each day through the one-dog cancel, whose every
+ * lock it already holds. Against a check-in of her today day (booking row → dog row) the two
+ * queue on the booking row and never cross; against `POST /booking-orders` they queue on
+ * `dog:`. Pinned on real connections by `checkin-lock-order.test.ts` (B10).
  *
  * What P15 uses is claim → charge → bookings: a pending row cancels through
  * {@link lockCharge} before it locks any row, which is what stops two cancels of one order
@@ -78,7 +87,7 @@ import type { Tx } from './tx.js';
  * `dogs` and `bookings` are parents the same re-check reaches. A settle asks `KEY SHARE`
  * of the dog twice, on the charge insert and on the second `UPDATE` of its invoice, and
  * the row locks on a dog are two kinds, neither in conflict with `KEY SHARE`:
- * `FOR NO KEY UPDATE` (`dogsRepository.lockForAlumniUpdate`, which wants nothing after
+ * `FOR NO KEY UPDATE` (`dogsRepository.lockForAlumniUpdate`, which wants only the pools after
  * it, and the board's `checkinEventsRepository.lockDogClock`) and the order's `FOR SHARE`
  * (`dogsRepository.alumniAmong`, which wants only the pools after it), so there is no wait. A class invoice's charge names
  * `booking_id` too, which is safe only because the withdraw writes those rows with a

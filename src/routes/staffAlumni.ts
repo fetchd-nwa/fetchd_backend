@@ -7,11 +7,17 @@ import type {
   CurriculumProgram,
   PostStaffDogsCompletedProgramsRequest,
 } from '../contracts/wire.js';
+import { withDogLocks } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
+import { creditsInvalidationPattern } from '../db/repositories/creditsRepository.js';
 import { dogProgramsRepository } from '../db/repositories/dogProgramsRepository.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import type { Tx } from '../db/tx.js';
 import { CURRICULUM_PROGRAMS } from '../lib/alumni.js';
+import {
+  cancelAlumniLeftoverDaysInTx,
+  type AlumniLeftoverResult,
+} from '../lib/alumniLeftoverDays.js';
 import { ApiError } from '../lib/errors.js';
 import { pgTimestampToIso } from '../lib/pgTimestamp.js';
 import { requireStaff } from '../lib/principalNarrows.js';
@@ -28,8 +34,12 @@ import { formatZodIssues, parseOrThrow } from '../lib/zodIssues.js';
  *   POST   /staff/dogs/:dogId/completed-programs {program} record a completion
  *   DELETE /staff/dogs/:dogId/completed-programs/:program  soft-expire a mistake
  *
- * Alumni is DERIVED (all 5 live rows). Becoming alumni touches no credit: alumni
- * lots take the ordinary expiry (ALUM-U16).
+ * Alumni is STORED (M4.11): the save of her fifth live course sets `is_alumni`, and nothing
+ * clears it. That save is the became-alumni moment, keyed on the FLIP, never on "five live
+ * levels" (her #43; designs/alumni-leftover-days.md §2.1): at it, her leftover day-school days
+ * cancel in the same transaction, each as the staff one-dog cancel, and each credit comes back
+ * as on any cancel (`lib/alumniLeftoverDays.ts`). No money moves, and no lot's expiry changes:
+ * alumni lots take the ordinary expiry (ALUM-U16). The POST's lock order is that helper's.
  */
 
 const dogIdParamSchema = z.object({ dogId: uuidId('dogId must be a UUID') });
@@ -117,7 +127,10 @@ export function registerStaffAlumniRoute(
   // --- POST /staff/dogs/:dogId/completed-programs -----------------------
   // Record one course completion. Idempotent at two levels: the
   // Idempotency-Key replay AND the partial-unique no-op (re-recording an
-  // already-live (dog, program) succeeds without a second row).
+  // already-live (dog, program) succeeds without a second row). The save that
+  // makes her alumni cancels her leftover day-school days (her #43), in the global
+  // lock order (`db/locks.ts`): claim → `dog:` → her days' charges → their booking
+  // rows → her dog row → the pools.
   app.post(
     '/staff/dogs/:dogId/completed-programs',
     { preHandler: [authHook] },
@@ -127,6 +140,7 @@ export function registerStaffAlumniRoute(
       const { dogId } = parseDogIdParam(request.params);
       const body = parseOrThrow(recordBodySchema, request.body, 'body');
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      let freed: (AlumniLeftoverResult & { ownerId: string }) | undefined;
 
       const outcome = await withMutation<CompletedProgramsWire>(
         {
@@ -134,33 +148,69 @@ export function registerStaffAlumniRoute(
           idempotencyKey,
           endpoint: 'POST /staff/dogs/:dogId/completed-programs',
           requestHash: hashRequestBody({ dogId, body }),
-          keysToInvalidate: () => [],
+          // The freed seats and her credits, once the cancels commit (as the staff one-dog
+          // cancel wipes them, `staffBookings.ts`). A record that cancels nothing wipes nothing.
+          patternsToInvalidate: () =>
+            freed === undefined || freed.cancelled.length === 0
+              ? []
+              : [
+                  ...freed.locations.map((location) => `avail:${location}:*`),
+                  creditsInvalidationPattern(freed.ownerId),
+                ],
         },
-        async (tx) => {
-          // Row-lock the dog first: serializes concurrent program records, so the
-          // count that sets `is_alumni` below sees them all (see lockForAlumniUpdate).
-          const dogExists = await dogsRepository.lockForAlumniUpdate(tx, dogId);
-          if (!dogExists) {
-            throw new ApiError('not_found', `dog ${dogId} not found`);
-          }
-
-          await dogProgramsRepository.recordCompletion(tx, {
-            dogId,
-            program: body.program,
-            staffId: principal.staffId,
-          });
-          // Stored, set here under the dog's lock, and never cleared: a level un-recorded
-          // later does not take it back (M4.11, ALUM-U02).
-          const live = await dogProgramsRepository.findLiveByDog(dogId, tx);
-          if (live.length === CURRICULUM_PROGRAMS.length) {
-            await dogsRepository.markAlumni(tx, dogId);
-          }
-          const wire = await loadCompletedProgramsWire(dogId, tx);
-          if (wire === undefined) {
-            throw new Error(`staffAlumni: dog ${dogId} vanished mid-mutation`);
-          }
-          return { status: 201, body: wire };
-        },
+        async (tx) =>
+          // `dogId` is lowercased by `uuidId`, as the lock's string key needs.
+          withDogLocks(tx, [dogId], async () => {
+            // Plain reads under `dog:`: the dog, her flag, her live levels.
+            const dog = await dogsRepository.findAlumniFactsInTx(tx, dogId);
+            if (dog === undefined) {
+              throw new ApiError('not_found', `dog ${dogId} not found`);
+            }
+            const before = await dogProgramsRepository.findLiveByDog(dogId, tx);
+            const willFlip =
+              !dog.isAlumni &&
+              CURRICULUM_PROGRAMS.every(
+                (program) => program === body.program || before.some((p) => p.program === program),
+              );
+            const result = await cancelAlumniLeftoverDaysInTx(
+              tx,
+              {
+                dogId,
+                dogName: dog.name,
+                ownerId: dog.ownerId,
+                willFlip,
+                now: nowFactory(),
+                log: request.log,
+              },
+              async () => {
+                // The dog row, after her days' rows: serializes concurrent program records,
+                // so the count that sets `is_alumni` below sees them all.
+                const dogExists = await dogsRepository.lockForAlumniUpdate(tx, dogId);
+                if (!dogExists) {
+                  throw new ApiError('not_found', `dog ${dogId} not found`);
+                }
+                await dogProgramsRepository.recordCompletion(tx, {
+                  dogId,
+                  program: body.program,
+                  staffId: principal.staffId,
+                });
+                // Stored, set here under the dog's lock, and never cleared: a level
+                // un-recorded later does not take it back (M4.11, ALUM-U02). The flip, not
+                // the count, is the moment.
+                const live = await dogProgramsRepository.findLiveByDog(dogId, tx);
+                return (
+                  live.length === CURRICULUM_PROGRAMS.length &&
+                  (await dogsRepository.markAlumni(tx, dogId))
+                );
+              },
+            );
+            freed = { ...result, ownerId: dog.ownerId };
+            const wire = await loadCompletedProgramsWire(dogId, tx);
+            if (wire === undefined) {
+              throw new Error(`staffAlumni: dog ${dogId} vanished mid-mutation`);
+            }
+            return { status: 201 as const, body: wire };
+          }),
       );
 
       reply.code(outcome.status);
