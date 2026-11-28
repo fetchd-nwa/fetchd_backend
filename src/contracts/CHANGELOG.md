@@ -19,6 +19,10 @@ ADDITIVE. Her #45, where a private lesson happens (build DECISIONS 790, 1045, 10
 becomes alumni (DECISIONS 788, 789, 1061, 1067; `designs/alumni-leftover-days.md` §1.1). Label by
 DECISIONS 723's rule, the next free pre-release at the contract step: 9.3.0 stays reserved for P51
 and folds this in, and 9.4.0 for P31 (DECISIONS 1045, 1099).
+- Doc only, after #50 and #73 landed (build DECISIONS 1102, 1156): `pool_not_bookable`'s third case no longer
+  says "today Fayetteville day care" (since #73's M5.35 each campus sells an alumni day care pack; L73-W), and the
+  push-preferences note names `booking-confirmations` among the keys that gate server-side (since #50; its r1 N1),
+  with the `lib/pushPreferences.ts` and `routes/staffCredits.ts` line citations moved to `31edace`.
 - Added `LESSON_ADDRESS_MAX_CHARS` (200) and `LessonAddressWire` (five parts, omit-on-null `line2`).
 - Added `PostRequestsRequest.lesson_address?` and `PatchRequestsRequest.lesson_address?`: private-lesson
   only, with a setting (in the body, or on the row for the edit); otherwise 422 `invalid_payload`. A

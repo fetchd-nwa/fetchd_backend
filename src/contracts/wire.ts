@@ -1794,7 +1794,7 @@ export interface MeWire {
    *  `jsonb NOT NULL DEFAULT '{}'` with no CHECK (`schema.sql:248`), so it can
    *  hold any JSON value, and the server's own enforcement code says so and
    *  narrows defensively at the point of use: "the jsonb is untyped at the DB
-   *  seam, so we narrow rather than trust its shape" (`lib/pushPreferences.ts:76-95`;
+   *  seam, so we narrow rather than trust its shape" (`lib/pushPreferences.ts:82-101`;
    *  `OwnerPushPrefs.pushNotificationCategories: unknown` @ :81). Typing it
    *  `Record<string, unknown>` here does not compile against the real emission
    *  (proof: patch Evidence E4). The TIGHTENING IS FILED, NOT ENACTED (§14.1):
@@ -1806,8 +1806,9 @@ export interface MeWire {
    *  toggles — `booking-confirmations`, `booking-reminders`, `report-cards`,
    *  `session-photos`, `urgent-updates`, `announcements`
    *  (`lib/pushPreferences.ts:17-25`; mobile `types/user.ts:26-32`). Only
+   *  `booking-confirmations` (since her #50: a staff approval's notice),
    *  `booking-reminders` and `urgent-updates` gate anything server-side
-   *  (`PUSH_TYPE_CATEGORY`, `lib/pushPreferences.ts:53-67`). Semantics are
+   *  (`PUSH_TYPE_CATEGORY`, `lib/pushPreferences.ts:60-72`). Semantics are
    *  opt-OUT: a missing key, a non-boolean, or `true` all mean SEND; only an
    *  explicit `false` mutes. The contract fixture emits a DIFFERENT vocabulary
    *  entirely (`{ booking: true, message: true }`,
@@ -4214,9 +4215,10 @@ export interface PostCreditPackagesPurchaseRequest {
  * row live today (`:212-214`); the alumni tier in a day-school pool at either campus,
  * "alumni credits pay for day care only" (`:215-217`; from O-CREDITS fix 1, build
  * DECISIONS 617, 624); the alumni tier where no alumni package sells that program at
- * that campus, today Fayetteville day care (`:218-223`; from O-BUGS3 #40, build
- * DECISIONS 704, 725); and the alumni tier on an account with no alumni dog
- * (`:224-226`).
+ * that campus (`:219-224`; from O-BUGS3 #40, build DECISIONS 704, 725 — since her #73,
+ * M5.35, each campus sells an alumni day care pack, so as seeded this case refuses no
+ * pool until one of those packs is closed; build DECISIONS 871, 1155); and the alumni
+ * tier on an account with no alumni dog (`:225-227`).
  *
  * `'remove'` debits one lot, the pool and owner read from the lot, whether or not
  * it is live. 422 `lot_insufficient` above the lot's unspent; a lot that is not
