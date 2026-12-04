@@ -68,9 +68,8 @@ import { uuidId } from '../lib/uuidId.js';
 import { parseOrThrow } from '../lib/zodIssues.js';
 
 /**
- * `POST /staff/requests/:id/approve` `[staff]` and
- * `POST /staff/requests/:id/deny` `[staff]` — the Day-19 staff-portal
- * verb 1 family. The owner-side request CRUD lives in
+ * `POST /staff/requests/:id/approve`, `/counter` and `/deny` `[staff]` — the Day-19
+ * staff-portal verb 1 family: what the school answers a request with. The owner-side request CRUD lives in
  * `routes/requests.ts`; the URL surface here is structurally distinct
  * (`/staff/requests/*`) and the principal narrows differently
  * (`requireStaff` instead of `requireOwner`). Same shape decision Day-11
@@ -79,8 +78,10 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * From 9.0.0 (plan unit P49; design request-services-v1 §2.2 A3, A7, A13; her 413,
  * 414): nothing is booked until staff approve. A private lesson is booked when staff
  * confirm one of her times; a Board & Train when staff approve dates and a trainer and
- * the family says yes (`routes/requestConfirm.ts`). No arm moves money: the bill after
- * the service is plan unit P51's.
+ * the family says yes (`routes/requestConfirm.ts`). From 9.3.0-pre.3 (her #55, #98, #103)
+ * staff may suggest their own time, place or dates instead (the counter), and her yes books
+ * that. No arm moves money: the bill after the service is plan unit P51's. Every answer is
+ * told to her once, in `lib/requestNotices.ts`' words.
  *
  * Approve transaction (DATA-CONTRACT §C.1 Model 3, schema.sql ~line 1307):
  *
@@ -98,9 +99,10 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  *            (waiting for her yes; nothing is paid), her `request-approved` notice queued.
  *            NO booking: her yes inserts it.
  *          private-lesson: one of her times, in the future, a live priced trainer (the
- *            one she named unless "anyone") → no dog removed → gate pre-check → INSERT
- *            booking with the trainer, length and quote (that trainer's price now) →
- *            markConverted → 'booking-confirmed' naming time, trainer and price, paid after.
+ *            one she named unless "anyone") → no dog removed → the trainer's lock (it refuses
+ *            nothing: staff may book over her lesson) → gate pre-check → INSERT booking with
+ *            the trainer, length and quote (that trainer's price now) → markConverted →
+ *            'booking-confirmed' naming time, trainer and price, paid after.
  *          boarding: unchanged but for A1 — the dog locks (so a Board & Train's yes cannot
  *            read past this stay) → no dog removed → gate pre-check → INSERT booking (+
  *            booking_dogs) + stay window → markConverted → 'booking-confirmed'.
@@ -119,12 +121,16 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * The approve and the yes do not read `offerings`: the switch stops new requests only,
  * so an approval in flight stands when a service is switched off (DECISIONS 463(3)).
  *
- * Deny transaction: lockById → assert status='submitted', or a Board & Train at
- * 'approved-awaiting-payment' (the portal's **Take back**, 9.0.0, A13) → markCancelled
- * with `approvedByStaffId` set (the discriminator that distinguishes staff deny from
- * owner self-cancel in the absence of a 'denied' enum value). A taken-back row keeps its
- * approved fields. The `request_status` enum has no 'denied' state — see the HANDOFF for
- * the documented semantic gap.
+ * Counter transaction: lockById → assert 'submitted' or 'approved-awaiting-payment' → a
+ * lesson: not one of her times at her own place, ahead and inside the horizon, the trainer per
+ * the approve's rule, her lock, and she teaches nothing then (409 `trainer_unavailable`); a
+ * Board & Train: not one of her starts, and the approve's other rules → every term stored over
+ * the last ones, with a later `countered_at` → her notice queued. NO booking.
+ *
+ * Deny transaction: lockById → assert 'submitted', or 'approved-awaiting-payment' (the portal's
+ * **Take back**, 9.0.0, A13) → markCancelled with `closed_by: 'school'`, the reason as the
+ * school's note, and `approvedByStaffId` (what an older app infers a decline from) → her notice
+ * queued. A taken-back row keeps its approved terms.
  */
 
 const LOCATION_KEYS = LOCATION_SLUGS;
@@ -403,7 +409,7 @@ export function registerStaffRequestsRoute(
             );
           }
           if (!isRequestService(row.category)) {
-            refuse(`a ${row.category} request takes no suggestion: approve it or deny it`);
+            refuse(`a ${row.category} request takes no suggestion`);
           }
           const now = nowFactory();
           const dogIds = await readRequestDogIds(tx, id);
@@ -479,8 +485,7 @@ export function registerStaffRequestsRoute(
   // --- POST /staff/requests/:id/deny --------------------------------------
   //
   // Staff portal denial. Sets status='cancelled' (the enum has no
-  // 'denied' state — see HANDOFF) + stamps approved_by_staff_id so the
-  // wire-shape distinguishes staff-deny from owner self-cancel. From 9.0.0 it also takes
+  // 'denied' state) with `closed_by: 'school'`. From 9.0.0 it also takes
   // back an answer waiting on her yes (A13; a suggestion too, 9.3.0-pre.3), under the lock
   // her yes takes. The reason is kept as the school's note, and she is told (#103).
   app.post(
@@ -976,9 +981,12 @@ async function namesInOrder(tx: Tx, dogs: RequestDogIds): Promise<string[]> {
   return dogs.allDogIds.map((id) => names.get(id)).filter((name): name is string => name !== undefined);
 }
 
-/** The school's note as it is kept: trimmed, and an empty one is none. */
+/**
+ * The school's note as it is kept: trimmed, and an empty one is none. Without NULs, which Postgres
+ * text cannot hold: a decline whose reason has one was 200 while the reason was dropped.
+ */
 function noteOrNone(note: string | undefined): string | null {
-  return note?.trim() || null;
+  return note?.replaceAll('\0', '').trim() || null;
 }
 
 // ---- helpers ---------------------------------------------------------

@@ -10,6 +10,7 @@ import {
   pendingRequestDogs,
   pendingRequestPreferredDates,
   pendingRequests,
+  scheduledNotifications,
 } from '../../src/db/schema/schema.js';
 import type { ExpoPushMessage } from '../../src/lib/expoPush.js';
 import { runSchedulerTickOnce } from '../../src/workers/scheduler.js';
@@ -422,6 +423,43 @@ describe('every answer reaches her (R3.1)', () => {
     rs.answered(await rs.editRequest(id, { preferred_dates: [rs.LESSON_TIMES[2]] }));
     assert.deepEqual(await tick(token), []);
     assert.deepEqual(await keysAndStatuses(id), [['1', 'cancelled']]);
+  });
+
+  // A request answered before 9.3.0-pre.3 holds a key with no number: the tick still reads its
+  // dogs from it, and its next answer still takes the place of one that was waiting.
+  test('a notice queued before this change: told with both dogs, or cancelled by the next answer', SKIP_WHEN_NO_DB, async () => {
+    const dogIds = [FIXTURE_IDS.dog1Id, FIXTURE_IDS.dog2Id];
+    const token = await herPhone();
+    const queueOld = async (): Promise<string> => {
+      const id = await rs.plantRequest({ category: 'board-and-train', dogIds });
+      await db.insert(scheduledNotifications).values({
+        ownerId: FIXTURE_IDS.ownerId,
+        type: 'request-approved',
+        trigger: 'staff-approve',
+        dedupeKey: `staff-approve:${id}`,
+        scheduledFor: FIXTURE_TODAY.toISOString(),
+        title: 'Board & Train approved',
+        body: 'Tap to confirm.',
+        dogId: FIXTURE_IDS.dog1Id,
+      });
+      return id;
+    };
+    const sent = await queueOld();
+    assert.equal((await tick(token)).length, 1);
+    const [row] = await rs.answersTold(sent);
+    const named = await db
+      .select({ dogId: notificationDogs.dogId })
+      .from(notificationDogs)
+      .where(eq(notificationDogs.notificationId, row?.feedId as string));
+    assert.deepEqual(named.map((n) => n.dogId).sort(), [...dogIds].sort());
+
+    const waiting = await queueOld();
+    rs.answered(await rs.counterBoardTrain(waiting));
+    assert.deepEqual((await tick(token)).map((p) => p.title), ['New dates suggested']);
+    assert.deepEqual(await keysAndStatuses(waiting), [
+      ['', 'cancelled'],
+      ['1', 'sent'],
+    ]);
   });
 
   // R4.4 L1: her own tap never buzzes her; staff's accept does (row 1).

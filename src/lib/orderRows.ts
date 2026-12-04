@@ -92,7 +92,7 @@ export function noLiveDebit(log: NoticeLog, share: { bookingId: string; dogId: s
 
 /**
  * D4: a cancelled booking must never push "reminder tomorrow". Every cancel of a row
- * runs this, a pending row included (design §2.7:4036). Nor "Booking confirmed!" (#50 fix 1):
+ * runs this, a pending row included (design §2.7:4036). Nor "You're booked!" (#50 fix 1):
  * an approval's notice still waiting on the tick is cancelled with the booking it made.
  */
 export async function tearDownBookingReminders(tx: Tx, bookingId: string): Promise<void> {

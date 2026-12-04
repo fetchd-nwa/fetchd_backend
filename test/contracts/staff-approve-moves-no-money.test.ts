@@ -212,6 +212,14 @@ const PENDING_REQUEST_WIRE_KEYS = new Set([
   'approved_dropoff_at',
   'approved_pickup_at',
   'approved_price_cents',
+  // 9.3.0-pre.3 (her #55, #98, #103): the school's answer, and who closed the request.
+  'countered_at',
+  'approved_scheduled_at',
+  'approved_duration_minutes',
+  'approved_location',
+  'approved_lesson_address',
+  'staff_note',
+  'closed_by',
 ]);
 
 /** 9.0.0 (A7): the staff queue's row is `PendingRequestWire` plus three keys. */
@@ -226,7 +234,7 @@ function strayKeys(rows: Record<string, unknown>[], allowed = PENDING_REQUEST_WI
   return [...new Set(rows.flatMap(Object.keys))].filter((k) => !allowed.has(k));
 }
 
-/** `StaffServiceBookingWire`'s keys (9.0.0, A10), with 9.3.0-pre.2's two (her #45). */
+/** `StaffServiceBookingWire`'s keys (9.0.0, A10), with 9.3.0-pre.2's two (her #45) and `notes`. */
 const STAFF_SERVICE_BOOKING_WIRE_KEYS = new Set([
   'booking_id',
   'category',
@@ -241,6 +249,8 @@ const STAFF_SERVICE_BOOKING_WIRE_KEYS = new Set([
   'location',
   'lesson_setting',
   'lesson_address',
+  // 9.3.0-pre.3 (#55 B8).
+  'notes',
 ]);
 
 test(
@@ -387,7 +397,7 @@ describe('the lesson arm: staff confirm one of her times, and that books it', ()
       const notices = await noticesFor(booking.id);
       assert.deepEqual(
         notices.map((n) => [n.type, n.body]),
-        [['booking-confirmed', 'Booked: Sat 6 Jun 10:00 with Rachel, $150, paid after.']],
+        [['booking-confirmed', 'Sat Jun 6, 10:00 AM with Rachel · $150, paid after.']],
       );
     },
   );
@@ -505,7 +515,7 @@ describe('the lesson arm: staff confirm one of her times, and that books it', ()
         assert.equal(booking?.quotedPriceCents, 20000);
         assert.equal(booking?.trainerStaffId, FIXTURE_IDS.staffShanthiId);
         const [notice] = await noticesFor(booking?.id as string);
-        assert.equal(notice?.body, 'Booked: Sat 6 Jun 10:00 with Shanthi, $200, paid after.');
+        assert.equal(notice?.body, 'Sat Jun 6, 10:00 AM with Shanthi · $200, paid after.');
       },
     );
   }
@@ -630,7 +640,7 @@ describe('the Board & Train arm: staff approve dates and a trainer; nothing is b
         {
           type: 'request-approved',
           title: 'Board & Train approved',
-          body: 'Rachel can take Waffles Mon 1 Jun – Sun 14 Jun. Tap to confirm.',
+          body: 'Rachel can take Waffles Mon Jun 1 – Sun Jun 14. Would you like to book?',
           deepLinkPath: `/request-detail/boardtrain?id=${id}`,
           deepLinkKind: 'request',
           deepLinkId: id,
@@ -686,7 +696,8 @@ describe('the Board & Train arm: staff approve dates and a trainer; nothing is b
     await refusedInvalid(await rs.approveBoardTrain(id, { trainer_staff_id: undefined }), id);
   });
 
-  for (const key of ['scheduled_at', 'location', 'duration_minutes', 'notes'] as const) {
+  // `notes` left this list at 9.3.0-pre.3 (#55 B3): the test above keeps them.
+  for (const key of ['scheduled_at', 'location', 'duration_minutes'] as const) {
     test(`a Board & Train approve refuses ${key} → 422`, SKIP_WHEN_NO_DB, async () => {
       const id = await rs.plantRequest({ category: 'board-and-train' });
       const value =
@@ -694,9 +705,7 @@ describe('the Board & Train arm: staff approve dates and a trainer; nothing is b
           ? rs.BT_STARTS[0]
           : key === 'location'
             ? 'fayetteville'
-            : key === 'duration_minutes'
-              ? 60
-              : 'bring the crate';
+            : 60;
       await refusedInvalid(await rs.approveBoardTrain(id, { [key]: value }), id);
     });
   }

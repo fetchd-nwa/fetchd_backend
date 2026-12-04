@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
-import { and, desc, eq, inArray, like } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like } from 'drizzle-orm';
 import { db } from '../_poolBoundDb.js';
 import { deepLinkToPath } from '../../src/contracts/wire.js';
 import {
@@ -86,7 +86,7 @@ async function feedFor(deepLinkId: string) {
 
 type Road = 'board-and-train' | 'private-lesson' | 'boarding';
 
-/** Each approve road, with the notice it has always written (titles and bodies unchanged). */
+/** Each approve road, with its notice in her #103's words (R4.3 rows 1 to 3). */
 const ROADS: Record<
   Road,
   {
@@ -102,14 +102,14 @@ const ROADS: Record<
     approve: (id, key) => rs.approveBoardTrain(id, {}, key === undefined ? {} : { key }),
     type: 'request-approved',
     title: 'Board & Train approved',
-    body: 'Rachel can take Waffles Mon 1 Jun – Sun 14 Jun. Tap to confirm.',
+    body: 'Rachel can take Waffles Mon Jun 1 – Sun Jun 14. Would you like to book?',
   },
   'private-lesson': {
     plant: () => rs.plantRequest({ category: 'private-lesson' }),
     approve: (id, key) => rs.approveLesson(id, {}, key === undefined ? {} : { key }),
     type: 'booking-confirmed',
-    title: 'Booking confirmed!',
-    body: 'Booked: Sat 6 Jun 10:00 with Rachel, $150, paid after.',
+    title: "You're booked!",
+    body: 'Sat Jun 6, 10:00 AM with Rachel · $150, paid after.',
   },
   boarding: {
     plant: () => rs.plantRequest({ category: 'boarding', preferredDates: [rs.BT_STARTS[0]] }),
@@ -120,7 +120,7 @@ const ROADS: Record<
         key === undefined ? {} : { key },
       ),
     type: 'booking-confirmed',
-    title: 'Booking confirmed!',
+    title: "You're booked!",
     body: 'Your boarding stay starting Jun 1 is confirmed.',
   },
 };
@@ -183,11 +183,10 @@ describe('#50: an approval buzzes her phone, once, and leaves one notice in her 
   }
 });
 
-describe('#50: one notice per request, held at the queue itself', () => {
-  // The route never runs its enqueue twice for one request (the row lock, the `submitted`
-  // guard, the Idempotency-Key replay: the double-tap tests above), so only a direct call can
-  // pin the queue's own key. Written with the change, not before it: the helper is new.
-  test('the approval notice queued twice for one request → one queue row, one push, one feed row', SKIP_WHEN_NO_DB, async () => {
+describe('#50, #103: one notice per answer, held at the queue itself', () => {
+  // One answer runs its enqueue once (the row lock, the state guard, the Idempotency-Key replay:
+  // the double-tap tests above). Two answers before one tick are two calls: the first is cancelled.
+  test('two answers before the tick → the first is cancelled, the second is told: one push, one feed row', SKIP_WHEN_NO_DB, async () => {
     const token = await herPhone();
     const id = await ROADS['board-and-train'].plant();
     const notice = {
@@ -206,10 +205,21 @@ describe('#50: one notice per request, held at the queue itself', () => {
     await db.transaction((tx) => enqueueApprovalNotice(tx, notice));
 
     const queued = await db
-      .select({ dedupeKey: scheduledNotifications.dedupeKey })
+      .select({
+        dedupeKey: scheduledNotifications.dedupeKey,
+        status: scheduledNotifications.status,
+      })
       .from(scheduledNotifications)
-      .where(eq(scheduledNotifications.deepLinkId, id));
-    assert.deepEqual(queued, [{ dedupeKey: `staff-approve:${id}` }], 'one queue row per request');
+      .where(eq(scheduledNotifications.deepLinkId, id))
+      .orderBy(asc(scheduledNotifications.dedupeKey));
+    assert.deepEqual(
+      queued,
+      [
+        { dedupeKey: `staff-approve:${id}:1`, status: 'cancelled' },
+        { dedupeKey: `staff-approve:${id}:2`, status: 'pending' },
+      ],
+      'one queue row per answer',
+    );
 
     const expoPush = makeExpoPushStub();
     await tick(expoPush);
@@ -306,13 +316,13 @@ async function feedNewestFirst(deepLinkId: string) {
   }));
 }
 
-/** The approval's queue row: one per request, kept as history when it is cancelled. */
+/** The approval's queue row, the request's first answer: kept as history when it is cancelled. */
 async function approvalQueueRow(requestId: string) {
   const rows = await db
     .select({ status: scheduledNotifications.status })
     .from(scheduledNotifications)
-    .where(eq(scheduledNotifications.dedupeKey, `staff-approve:${requestId}`));
-  assert.equal(rows.length, 1, 'one queue row for the request');
+    .where(eq(scheduledNotifications.dedupeKey, `staff-approve:${requestId}:1`));
+  assert.equal(rows.length, 1, 'one queue row for the approval');
   return rows[0];
 }
 
@@ -326,8 +336,9 @@ function bookedId(res: { statusCode: number; body: string; json: () => unknown }
 
 describe('#50 fix 1 (F1 / M2): an approval undone before the tick does not buzz her phone', () => {
   // Fable F1a + Opus M2 (1): Amber approves Waffles' Board & Train at 10:15:05 and takes it back
-  // at 10:15:40; the 10:16 tick must not buzz "Board & Train approved … Tap to confirm."
-  test('Board & Train approved, then staff take it back, then the tick: no push; the queued notice is cancelled, not sent', SKIP_WHEN_NO_DB, async () => {
+  // at 10:15:40; the 10:16 tick must not buzz "Board & Train approved …". From #103 a take-back is
+  // an answer of its own, so she is told that one (R4.3 row 8).
+  test('Board & Train approved, then staff take it back, then the tick: the approval is cancelled, and one push says the dates are not open', SKIP_WHEN_NO_DB, async () => {
     const token = await herPhone();
     const id = await ROADS['board-and-train'].plant();
     assert.equal((await rs.approveBoardTrain(id)).statusCode, 200);
@@ -339,9 +350,9 @@ describe('#50 fix 1 (F1 / M2): an approval undone before the tick does not buzz 
     await tick(expoPush);
 
     assert.deepEqual(
-      pushesTo(expoPush, token).map((m) => m.title),
-      [],
-      'no "Board & Train approved … Tap to confirm." for a request staff took back',
+      pushesTo(expoPush, token).map((m) => [m.title, m.body]),
+      [["Those dates aren't open anymore", 'Waffles, Mon Jun 1 – Sun Jun 14']],
+      'the take-back, and no "Board & Train approved" for a request staff took back',
     );
     assert.equal((await approvalQueueRow(id))?.status, 'cancelled');
   });

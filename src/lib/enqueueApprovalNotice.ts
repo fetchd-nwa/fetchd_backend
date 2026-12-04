@@ -84,7 +84,7 @@ export async function cancelApprovalNotice(tx: Tx, requestId: string): Promise<v
 /**
  * The same, for a booking being cancelled: the notice of each request that became this booking
  * (`converted_booking_id`): a lesson's or a stay's approve, or her yes to a Board & Train whose
- * "Tap to confirm" had not gone out yet. Called by `tearDownBookingReminders`, which every
+ * notice had not gone out yet. Called by `tearDownBookingReminders`, which every
  * cancel of a row runs.
  */
 export async function cancelApprovalNoticeOfBooking(tx: Tx, bookingId: string): Promise<void> {

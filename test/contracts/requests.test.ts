@@ -260,6 +260,16 @@ describe('#103 S1: her edit of a suggestion, and who closed a request', () => {
         'Fully booked then',
       ],
       [
+        'a decline whose reason holds a NUL, which Postgres text cannot',
+        async () => {
+          const id = await rs.plantRequest({ category: 'private-lesson' });
+          rs.answered(await rs.deny(id, undefined, 'Full\0y booked'));
+          return id;
+        },
+        'school',
+        'Fully booked',
+      ],
+      [
         "a take-back with no reason: the suggestion's note is not its answer",
         async () => {
           const id = await rs.plantRequest({ category: 'private-lesson' });
