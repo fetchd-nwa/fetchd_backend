@@ -12,6 +12,17 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.4] — 2026-12-03
+
+ADDITIVE. Her #110, a running group class week by week, Slice 1 (`designs/group-class-weeks-110.md` §1.1; build DECISIONS 1264,
+1265). Label: the next free pre-release after 9.3.0-pre.3 (DECISIONS 723), which lands first. Built ahead of P27/P28, on P28's own
+`class_meetings` table, so P28 extends these types rather than replacing them.
+- Added `BookingWire.place_label?` (group-class only: this week's own place).
+- Added `CLASS_PLACE_MAX_CHARS`, `CLASS_WEEK_TEXT_MAX_CHARS`, `CLASS_WEEK_MAX_TUTORIALS`, `CLASS_TUTORIAL_LABEL_MAX_CHARS`,
+  `CLASS_TUTORIAL_URL_MAX_CHARS`, `ClassMeetingWire`, `ClassTutorialWire`, `ClassWeekWire`, `StaffCohortWire`.
+- Added `GET /staff/cohorts/:id` and `PATCH /staff/class-meetings/:id` (`PatchStaffClassMeetingsRequest`; a stale `revision` is the
+  existing 409 `conflict`). No new error code. No route or row moves money. Resync both clients.
+
 ## [9.3.0-pre.3] — 2026-12-03
 
 ADDITIVE BY TYPE; CHANGES MEANING. Both clients need code, not only a resync.

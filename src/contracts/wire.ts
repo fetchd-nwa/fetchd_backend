@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.3';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.4';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -2338,6 +2338,9 @@ export interface BookingWire {
   // stable key the FE groups weekly sessions by; `group_class_name` titles the card.
   cohort_id?: string;
   group_class_name?: string;
+  // Group-class only (9.3.0-pre.4, her #110): this week's own place, when staff gave it one. Omitted when
+  // the class meets at its usual campus (`location`). A client that names a class's place reads this first.
+  place_label?: string;
   // Private-lesson only (Δ 2026-07-14): where the lesson happens — 'home'
   // (client's home) or 'public' (public spot). Owner-picked at request time,
   // copied onto the booking at approve; omitted on every other category.
@@ -5182,6 +5185,51 @@ export interface CohortWire {
   filled: number;
 }
 
+/** Limits on a class week (9.3.0-pre.4, her #110), enforced by `PATCH /staff/class-meetings/:id` and read by the portal. */
+export const CLASS_PLACE_MAX_CHARS = 200;
+export const CLASS_WEEK_TEXT_MAX_CHARS = 5000;
+export const CLASS_WEEK_MAX_TUTORIALS = 10;
+export const CLASS_TUTORIAL_LABEL_MAX_CHARS = 120;
+export const CLASS_TUTORIAL_URL_MAX_CHARS = 2048;
+
+/**
+ * One weekly meeting of a run (9.3.0-pre.4, her #110; design §1.1 7.0.0, CLS-U11). Weeks are numbered by `starts_at`.
+ * `location` is the campus. `place_label` is this week's own place; omitted when it meets at that campus.
+ */
+export interface ClassMeetingWire {
+  id: string;
+  cohort_id: string;
+  class_key: GroupClassKey;
+  starts_at: string;
+  duration_minutes: number;
+  location: LocationKey;
+  place_label?: string;
+}
+
+/** A pasted link on a class week. `url` is `http` or `https`. Anyone who has the address can open it. */
+export interface ClassTutorialWire {
+  label: string;
+  url: string;
+}
+
+/**
+ * A meeting with what staff posted for it: one set for the whole class (9.3.0-pre.4, her #110). `learned` and `homework`
+ * are `''` when nothing is posted, never omitted. `revision` goes up by one on every save. Staff reads only, until Slice 2.
+ */
+export interface ClassWeekWire extends ClassMeetingWire {
+  learned: string;
+  homework: string;
+  tutorials: ClassTutorialWire[];
+  revision: number;
+}
+
+/** `GET /staff/cohorts/:id`: a run and its live weeks, by `starts_at` (9.3.0-pre.4, her #110). Any staff role; an
+ *  unknown or expired run is 404. P28 adds `roster`. */
+export interface StaffCohortWire {
+  cohort: CohortWire;
+  meetings: ClassWeekWire[];
+}
+
 /** `GET /dogs/:id/group-eligibility?class=` — the server-derived prereq answer.
  *  Promoted 1.13.0 from `lib/groupClassWire.ts:47` (digest enrollments/L).
  *
@@ -5416,6 +5464,22 @@ export type PostEnrollmentsErrorDetails =
 // R4 makes eligibility SERVER-derived — shipping the derivation to clients
 // invites exactly the client-side gating R4 forbids, and it needs
 // `class_prereq_options` rows no client can see. It stays in the lib file.
+
+/**
+ * `PATCH /staff/class-meetings/:id` (9.3.0-pre.4, her #110): saves ONE week, answers `ClassWeekWire`. Any staff role.
+ * An omitted key is unchanged. `revision` is the one she read: any other is 409 `conflict` with no `details`, and nothing
+ * is written. `place_label`: `null`, or text with no visible character, is the usual campus again. `tutorials` replaces the
+ * list. Text is trimmed. Over a limit, an unknown key, a link that is not `http(s)`, an empty `label`, or `revision` alone:
+ * 400 `bad_request`, and so is a NUL character in any text. An unknown or expired meeting, or one whose run is expired: 404.
+ * `Idempotency-Key` is required (§0): the same key again answers the stored week; a new key from the same `revision` is the 409. P28 adds `starts_at`, `duration_minutes`, `location`, `place_address`.
+ */
+export interface PatchStaffClassMeetingsRequest {
+  revision: number;
+  place_label?: string | null;
+  learned?: string;
+  homework?: string;
+  tutorials?: ClassTutorialWire[];
+}
 
 // <<< domain:enrollments ======================================================
 
