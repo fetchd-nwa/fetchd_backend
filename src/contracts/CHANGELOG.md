@@ -28,6 +28,8 @@ What changes meaning:
   lesson suggestion;
 - the deny keeps its `reason` and queues `'request-declined'`;
 - staff may suggest a place, not only a time.
+- a Board & Train approved again after the request was answered once also carries `countered_at` (her own
+  terms), so her yes must echo it; she may edit it, which returns it to the school.
 
 Added:
 - `ApiErrorCode` `'trainer_unavailable'` (409), `TrainerUnavailableDetails` in `ApiErrorDetailWire`.

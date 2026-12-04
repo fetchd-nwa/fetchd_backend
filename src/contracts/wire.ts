@@ -1338,7 +1338,8 @@ export type BookingStatus = 'upcoming' | 'past' | 'cancelled' | 'payment-pending
  * staff approve dates and a trainer (`POST /staff/requests/:id/approve`). From
  * 9.3.0-pre.3 a Board & Train **or a private lesson** also reaches it when staff
  * suggest other terms (`POST /staff/requests/:id/counter`; the row then carries
- * `countered_at`). Her yes (`POST /requests/:id/confirm`) books it at $0 and makes it
+ * `countered_at`), and a Board & Train approved again after it was answered once also carries
+ * `countered_at`, though its terms are her own. Her yes (`POST /requests/:id/confirm`) books it at $0 and makes it
  * `'converted'`; a stay is billed after the cue transfer session, a lesson after it. Renaming the value would be
  * a breaking enum change across the database, the wire and both clients for a label,
  * so the doc and the copy change instead.
@@ -3305,7 +3306,8 @@ export interface PostRequestsRequest {
  * `'submitted'`), or the approve with its 422 (the time it chose is no longer
  * one of hers).
  *
- * From 9.3.0-pre.3 a request the school suggested other terms for (`'approved-awaiting-payment'`
+ * From 9.3.0-pre.3 a request waiting for her yes that carries `countered_at` (`'approved-awaiting-payment'`;
+ * a suggestion, or a Board & Train approved again)
  * with `countered_at`) takes the edit too: it is saved, the suggestion and every `approved_*` field
  * are cleared, and the request is `'submitted'` again. A body that names nothing (`{}`) changes nothing and
  * answers 200 with the request as it was. An approval with no `countered_at` is still 409.
@@ -3339,7 +3341,8 @@ export interface PatchRequestsRequest {
  * charged $2,000.00 at confirm, or wrote an invoice due on a date the owner chose
  * (BUG-6, `BUSINESS-LOGIC/DISCREPANCIES.md:59`), and now answers 404.
  *
- * **From 9.3.0-pre.3** it also takes her yes to a suggestion (`countered_at`), on a Board & Train
+ * **From 9.3.0-pre.3** it also takes her yes to a request carrying `countered_at` (a suggestion, or a
+ * Board & Train approved again), on a Board & Train
  * or a private lesson. The body is then `PostRequestsConfirmRequest`, checked first, under the row
  * lock. A lesson suggestion is refused 409 when its time has passed, its trainer is no longer live or
  * priced, or the trainer now teaches then (`trainer_unavailable`, no `details`); the booking gates run
