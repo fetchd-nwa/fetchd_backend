@@ -2,8 +2,7 @@ import { pgTimestampToIso } from './pgTimestamp.js';
 import type { ServiceCategory } from './bookingBucket.js';
 import {
   requestAddressForReader,
-  suggestedAddressOf,
-  toLessonAddressWire,
+  suggestedAddressForReader,
   type LessonAddressColumns,
   type LessonAddressViewer,
 } from './lessonAddress.js';
@@ -46,7 +45,8 @@ import type {
  *     viewer is a required argument all the way up (`wireManyRequests`, `wireOneRequest`), so
  *     `typecheck` names every caller.
  *   - `countered_at?`, the four lesson terms, `staff_note?`, `closed_by?` (9.3.0-pre.3, her #55,
- *     #98 and #103): the school's answer, omit-on-null. `notice_seq` is never on the wire.
+ *     #98 and #103): the school's answer, omit-on-null; the suggested place through its own staff
+ *     read rule (`suggestedAddressForReader`). `notice_seq` is never on the wire.
  */
 export type RequestStatus = (typeof requestStatus.enumValues)[number];
 
@@ -162,7 +162,7 @@ export function toRequestWire(
     wire.approved_duration_minutes = row.approvedDurationMinutes;
   }
   if (row.approvedLocation !== null) wire.approved_location = row.approvedLocation;
-  const suggestedAddress = toLessonAddressWire(suggestedAddressOf(row));
+  const suggestedAddress = suggestedAddressForReader(row, viewer);
   if (suggestedAddress !== undefined) wire.approved_lesson_address = suggestedAddress;
   if (row.staffNote !== null) wire.staff_note = row.staffNote;
   if (row.closedBy !== null) wire.closed_by = row.closedBy;

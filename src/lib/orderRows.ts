@@ -15,6 +15,7 @@ import type { Tx } from '../db/tx.js';
 import type { ServiceCategory } from './bookingBucket.js';
 import { cancelApprovalNoticeOfBooking } from './enqueueApprovalNotice.js';
 import { noticeInSavepoint, type NoticeLog } from './noticeInSavepoint.js';
+import { namesOf } from './requestBasics.js';
 
 /**
  * Every live debit on these rows (one no return names yet), with the row it paid. Each
@@ -232,12 +233,6 @@ const PROGRAM: Record<ServiceCategory, string> = {
   'board-and-train': 'board & train',
   evaluation: 'evaluation',
 };
-
-/** "Pepper", "Bao and Luna", "Bao, Luna and Pepper". */
-export function namesOf(dogNames: readonly string[]): string {
-  if (dogNames.length <= 1) return dogNames[0] ?? 'your dog';
-  return `${dogNames.slice(0, -1).join(', ')} and ${dogNames[dogNames.length - 1]}`;
-}
 
 /** What the door decided, as the staff-return who-line says it. */
 function atTheDoor(notice: Extract<CancellationNotice, { kind: 'staff-return' }>): string {

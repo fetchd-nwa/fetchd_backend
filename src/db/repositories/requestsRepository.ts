@@ -55,7 +55,8 @@ export type PendingRequestRow = PendingRequestRowForWire;
 /**
  * Full row projection — the columns the ROUTES need and the wire helper does
  * not: `ownerId` for the cross-owner defense (404, the same response as
- * not-found), `leadDogId`, and `expiredAt` for the live check.
+ * not-found), `leadDogId`, `expiredAt` for the live check, and `noticeSeq`, how many answers
+ * the school has given.
  * `approvedByStaffId` used to live here; wire 1.13.0 promoted it into the base
  * projection because it is emitted now, so it arrives through
  * `PendingRequestRow` and is deliberately NOT re-declared.
@@ -64,6 +65,7 @@ export interface PendingRequestFullRow extends PendingRequestRow {
   ownerId: string;
   leadDogId: string;
   expiredAt: string | null;
+  noticeSeq: number;
 }
 
 const PENDING_REQUEST_PROJECTION = {
@@ -112,6 +114,7 @@ const PENDING_REQUEST_FULL_PROJECTION = {
   ownerId: pendingRequests.ownerId,
   leadDogId: pendingRequests.leadDogId,
   expiredAt: pendingRequests.expiredAt,
+  noticeSeq: pendingRequests.noticeSeq,
 } as const;
 
 // A request is "open" (still in flight) in these states — the Day-19d
@@ -519,7 +522,8 @@ export const requestsRepository = {
    * (from 9.0.0 "waiting for the family's yes"; nothing is paid there). It stores what
    * staff approved (M5.21): the trainer, the stay and the flat price, which is exactly what
    * her yes books. NO booking is created at this step; her yes
-   * (`routes/requestConfirm.ts`) inserts it and flips the state to 'converted'.
+   * (`routes/requestConfirm.ts`) inserts it and flips the state to 'converted'. `counteredAt` is
+   * set only on a request the school has answered before: her yes must then name this approval.
    */
   async markApprovedAwaitingPayment(
     tx: Tx,
@@ -531,12 +535,14 @@ export const requestsRepository = {
       pickupAt: Date;
       priceCents: number;
       staffNote: string | null;
+      counteredAt: Date | null;
     },
   ): Promise<void> {
     await tx
       .update(pendingRequests)
       .set({
         status: 'approved-awaiting-payment',
+        counteredAt: args.counteredAt?.toISOString() ?? null,
         approvedAt: sql`now()`,
         approvedByStaffId: args.approvedByStaffId,
         approvedTrainerStaffId: args.trainerStaffId,

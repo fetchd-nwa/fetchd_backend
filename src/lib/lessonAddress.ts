@@ -14,15 +14,16 @@ import { isNonBlank } from './signupFields.js';
  *   - `lessonAddressBodySchema`: the request body's shape. Each part is capped at
  *     `LESSON_ADDRESS_MAX_CHARS` on the string AS SENT, before any trim, so 200 characters and
  *     a trailing space is the strict parse's 400 (the wire's rule).
- *   - `normalizeLessonAddress`: the parts trimmed; 422 unless line 1, city, state and ZIP each
- *     hold a visible character (`isNonBlank`, the profile's own "filled" test); a `line2` with
- *     none is stored as none.
+ *   - `normalizeLessonAddress`: the parts trimmed, NULs dropped; 422 unless line 1, city, state
+ *     and ZIP each hold a visible character (`isNonBlank`, the profile's own "filled" test); a
+ *     `line2` with none is stored as none.
  *   - `requestAddressForReader`, `bookingAddressForReader`: THE staff read rule (§7 default 12),
  *     one function per table so neither can be handed the other's row (Fable r2 L4). Her own
  *     reads always carry her address. A staff read carries a request's only while it is
- *     `'submitted'` or while a suggestion waits for her (9.3.0-pre.3), and a booking's only
- *     while it is not `'cancelled'` and the Chicago day its
- *     `scheduled_at` starts on is today or later. Nothing is erased: the rows keep it.
+ *     `'submitted'` or while a suggestion waits for her (9.3.0-pre.3), the place staff suggested
+ *     only while it waits (`suggestedAddressForReader`), and a booking's only while it is not
+ *     `'cancelled'` and the Chicago day its `scheduled_at` starts on is today or later. Nothing
+ *     is erased: the rows keep it.
  */
 
 const addressPart = z.string().max(LESSON_ADDRESS_MAX_CHARS);
@@ -66,7 +67,7 @@ export function lessonAddressColumnsOf(row: LessonAddressColumns): LessonAddress
   };
 }
 
-/** The place staff suggested (M5.37), as the same five parts. Staff typed it: no read rule. */
+/** The place staff suggested (M5.37), as the same five parts. */
 export function suggestedAddressOf(row: {
   approvedLessonAddressLine1: string | null;
   approvedLessonAddressLine2: string | null;
@@ -83,31 +84,40 @@ export function suggestedAddressOf(row: {
   };
 }
 
-/** The same place, part for part. */
+/**
+ * The same place, however it was typed: case, punctuation and repeated spaces aside, so "12 oak st."
+ * is her "12 Oak St". A dot or an apostrophe goes; any other mark parts two words ("12-14" is not
+ * "1214").
+ */
 export function sameLessonAddress(a: LessonAddressColumns, b: LessonAddressColumns): boolean {
-  return (
-    a.lessonAddressLine1 === b.lessonAddressLine1 &&
-    a.lessonAddressLine2 === b.lessonAddressLine2 &&
-    a.lessonAddressCity === b.lessonAddressCity &&
-    a.lessonAddressState === b.lessonAddressState &&
-    a.lessonAddressZip === b.lessonAddressZip
+  const bare = (part: string | null): string =>
+    (part ?? '')
+      .toLowerCase()
+      .replace(/[.'’]/g, '')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+      .trim();
+  return (Object.keys(NO_LESSON_ADDRESS) as (keyof LessonAddressColumns)[]).every(
+    (part) => bare(a[part]) === bare(b[part]),
   );
 }
 
 export const LESSON_ADDRESS_INCOMPLETE = 'lesson_address needs a street, city, state and ZIP';
 
+/** A part as it is kept: trimmed, and without NULs, which Postgres text cannot hold. */
+const kept = (part: string): string => part.replaceAll('\0', '').trim();
+
 /** The body's place as the columns store it, or 422 `invalid_payload`. */
 export function normalizeLessonAddress(
   body: z.infer<typeof lessonAddressBodySchema>,
 ): LessonAddressColumns {
-  const line1 = body.line1.trim();
-  const city = body.city.trim();
-  const state = body.state.trim();
-  const zip = body.zip.trim();
+  const line1 = kept(body.line1);
+  const city = kept(body.city);
+  const state = kept(body.state);
+  const zip = kept(body.zip);
   if (!isNonBlank(line1) || !isNonBlank(city) || !isNonBlank(state) || !isNonBlank(zip)) {
     throw new ApiError('invalid_payload', LESSON_ADDRESS_INCOMPLETE);
   }
-  const line2 = body.line2?.trim() ?? null;
+  const line2 = body.line2 === undefined ? null : kept(body.line2);
   return {
     lessonAddressLine1: line1,
     lessonAddressLine2: isNonBlank(line2) ? line2 : null,
@@ -137,6 +147,11 @@ export function toLessonAddressWire(row: LessonAddressColumns): LessonAddressWir
 /** Who reads a lesson's address: the family it belongs to, or any staff role. */
 export type LessonAddressViewer = 'owner' | 'staff';
 
+/** A suggestion waits for her answer. */
+function suggestionWaits(row: { status: string; counteredAt: string | null }): boolean {
+  return row.status === 'approved-awaiting-payment' && row.counteredAt !== null;
+}
+
 /**
  * A request's address for this reader: staff read it only while the request waits, for the school
  * or (9.3.0-pre.3) for her answer to a suggestion.
@@ -145,11 +160,20 @@ export function requestAddressForReader(
   row: LessonAddressColumns & { status: string; counteredAt: string | null },
   viewer: LessonAddressViewer,
 ): LessonAddressWire | undefined {
-  const waits =
-    row.status === 'submitted' ||
-    (row.status === 'approved-awaiting-payment' && row.counteredAt !== null);
-  if (viewer === 'staff' && !waits) return undefined;
+  if (viewer === 'staff' && row.status !== 'submitted' && !suggestionWaits(row)) return undefined;
   return toLessonAddressWire(row);
+}
+
+/**
+ * The place staff suggested, for this reader: staff read it only while the suggestion waits. It may
+ * be her home, typed in a way {@link sameLessonAddress} cannot match (its "Apt 2" left out).
+ */
+export function suggestedAddressForReader(
+  row: Parameters<typeof suggestedAddressOf>[0] & { status: string; counteredAt: string | null },
+  viewer: LessonAddressViewer,
+): LessonAddressWire | undefined {
+  if (viewer === 'staff' && !suggestionWaits(row)) return undefined;
+  return toLessonAddressWire(suggestedAddressOf(row));
 }
 
 /**

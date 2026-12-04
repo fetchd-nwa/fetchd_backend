@@ -6109,18 +6109,21 @@ moves money: each road makes 0 Stripe calls and writes no charge, invoice or led
 - **The suggestion** (`POST /staff/requests/:id/counter`, any staff role). Staff answer a lesson or a
   Board & Train with their own time, place or dates. The request waits for her
   (`'approved-awaiting-payment'` with `countered_at`), and each new suggestion replaces every term of
-  the last and is strictly later. A trainer who already teaches then is 409 `trainer_unavailable`
-  (`lib/trainerSchedule.ts`). **The approve refuses nothing new.**
+  the last and is strictly later. One of her own times is refused while the request is `'submitted'` (that
+  is an approve) and taken once an answer waits for her, so staff can correct one. A trainer who already
+  teaches then is 409 `trainer_unavailable` (`lib/trainerSchedule.ts`). **The approve refuses nothing new.**
 - **Her yes** (`POST /requests/:id/confirm`) sends `countered_at` back, checked first under the row lock,
-  so it cannot book terms she did not see. A lesson books at the suggested place, a public spot, or else
-  at hers. Her refusal carries no `details`: another family's lesson is not hers to read.
+  so it cannot book terms she did not see. A first Board & Train approval has none; approving a request
+  the school has already answered stamps one, because a yes to the earlier approval names nothing. A
+  lesson books at the suggested place, a public spot, or else at hers. Her refusal carries no `details`:
+  another family's lesson is not hers to read.
 - **Her edit** of a suggestion drops all of it and returns the request to `'submitted'`.
 - **`closed_by`** says who closed a cancelled request, and is the declined rule. A row closed before
   M5.37 has none and keeps the old inference (`approved_by_staff_id`). The deny's `reason` is kept as
   `staff_note` and told to her (DISCREPANCIES NOTE-5, closed).
 - **Every answer is told once** (`lib/enqueueApprovalNotice.ts`), keyed `staff-approve:<requestId>:<n>`,
   in the words `lib/requestNotices.ts` holds. `notice_seq`, the `n`, never reaches the wire.
-- **Staff read her lesson address** while the request is `'submitted'` or a suggestion waits for her. A
-  place staff suggested is theirs: both readers keep it.
+- **Staff read her lesson address** while the request is `'submitted'` or a suggestion waits for her, and a
+  place staff suggested only while it waits. Her own place retyped (case, punctuation, spaces) is no new one.
 - **The lock:** the lesson approve, the lesson suggestion and her yes to one take `trainer:<staffId>`
   (`db/locks.ts`), pinned by `trainer-lock-order.test.ts`.

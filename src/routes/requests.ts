@@ -452,8 +452,8 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           }
 
           // 2. State-machine guard — editable while 'submitted', or while the school's
-          //    suggestion waits for her (9.3.0-pre.3, #55 B7). The other states, an approval
-          //    of her own dates among them, are observable but immutable from her side.
+          //    suggestion waits for her (9.3.0-pre.3, #55 B7). The other states, a first
+          //    approval of her own dates among them, are observable but immutable from her side.
           const suggested = row.status === 'approved-awaiting-payment' && row.counteredAt !== null;
           if (row.status !== 'submitted' && !suggested) {
             throw new ApiError(

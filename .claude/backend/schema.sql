@@ -1010,12 +1010,12 @@ CREATE TABLE pending_requests (
   approved_price_cents      integer CONSTRAINT pending_requests_approved_price_cents_check
                               CHECK (approved_price_cents > 0),
   -- M5.37 (her #55, #98 and #103; wire 9.3.0-pre.3): the school's answer.
-  -- `countered_at` set: the school suggested its own terms and the family answers; her yes must
-  -- name it, so it is strictly later on each new suggestion. `approved_scheduled_at`,
-  -- `_duration_minutes`, `_location` and `_lesson_address_*` are a lesson suggestion's terms (the
-  -- place is always a public spot; none: hers stands). `staff_note` is the school's note on its
-  -- latest answer. `closed_by` says who closed a cancelled request, and is NULL on one closed
-  -- before this step. `notice_seq` counts the answers she was told of: server-only, and
+  -- `countered_at` set: the school suggested its own terms, or approved a request it had already
+  -- answered; her yes must name it, so it is strictly later on each new suggestion.
+  -- `approved_scheduled_at`, `_duration_minutes`, `_location` and `_lesson_address_*` are a lesson
+  -- suggestion's terms (the place is always a public spot; none: hers stands). `staff_note` is the
+  -- school's note on its latest answer. `closed_by` says who closed a cancelled request, and is NULL
+  -- on one closed before this step. `notice_seq` counts the answers she was told of: server-only, and
   -- `lib/enqueueApprovalNotice.ts` is its one writer.
   countered_at              timestamptz,
   approved_scheduled_at     timestamptz,

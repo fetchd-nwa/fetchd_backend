@@ -122,10 +122,10 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * so an approval in flight stands when a service is switched off (DECISIONS 463(3)).
  *
  * Counter transaction: lockById → assert 'submitted' or 'approved-awaiting-payment' → a
- * lesson: not one of her times at her own place, ahead and inside the horizon, the trainer per
- * the approve's rule, her lock, and she teaches nothing then (409 `trainer_unavailable`); a
- * Board & Train: not one of her starts, and the approve's other rules → every term stored over
- * the last ones, with a later `countered_at` → her notice queued. NO booking.
+ * lesson: ahead and inside the horizon, the trainer per the approve's rule, her lock, and she
+ * teaches nothing then (409 `trainer_unavailable`); a Board & Train: the approve's other rules; on a
+ * 'submitted' request, not one of her own times (a lesson's, unless it names another place) →
+ * every term stored over the last ones, with a later `countered_at` → her notice queued. NO booking.
  *
  * Deny transaction: lockById → assert 'submitted', or 'approved-awaiting-payment' (the portal's
  * **Take back**, 9.0.0, A13) → markCancelled with `closed_by: 'school'`, the reason as the
@@ -295,6 +295,10 @@ export function registerStaffRequestsRoute(
               pickupAt: approval.pickupAt,
               priceCents: approval.priceCents,
               staffNote: noteOrNone(body.notes),
+              // She may still have an earlier approval open, and its yes names nothing: this one
+              // must be named, or that yes would book these dates. A lesson has no such gap: its
+              // approve books it, and nothing waits for a yes.
+              counteredAt: row.noticeSeq > 0 ? nextCounteredAt(row, now) : null,
             });
             const notice = boardTrainApprovedNotice({
               requestId: id,
@@ -423,7 +427,7 @@ export function registerStaffRequestsRoute(
           let notice: RequestNotice;
           if (row.category === 'private-lesson') {
             const lesson = await validateLessonSuggestion(tx, body, row, now);
-            await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
+            await assertNoRemovedDog(tx, dogIds.allDogIds, 'suggest');
             await lockTrainer(tx, lesson.trainer.id);
             await assertTrainerFree(tx, {
               trainer: lesson.trainer,
@@ -448,12 +452,12 @@ export function registerStaffRequestsRoute(
           } else {
             const stay = await validateBoardTrainTerms(tx, body, row, now, 'suggest');
             await lockRequestDogs(tx, dogIds.allDogIds);
-            await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
+            await assertNoRemovedDog(tx, dogIds.allDogIds, 'suggest');
             await assertNoStayOverlap(tx, {
               dogIds: dogIds.allDogIds,
               dropoffAt: stay.dropoffAt,
               pickupAt: stay.pickupAt,
-              at: 'approve',
+              at: 'suggest',
             });
             await requestsRepository.markCountered(tx, id, {
               ...stored,
@@ -526,7 +530,7 @@ export function registerStaffRequestsRoute(
             staffNote: reason,
           });
           const dogNames = await namesInOrder(tx, await readRequestDogIds(tx, id));
-          await tell(tx, row, nowFactory(), closedNotice(row, dogNames, reason));
+          await tell(tx, row, nowFactory(), closedNotice(row, takeBack, dogNames, reason));
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {
@@ -693,9 +697,10 @@ interface LessonSuggestion {
 
 /**
  * A private lesson on the school's own terms (9.3.0-pre.3; her #55, #98): `scheduled_at` ahead and
- * inside the horizon, `location` required, a priced trainer per `assertTrainer`. One of her own
- * times needs a place with it: her own time at her own place is an approve. Her own place, sent
- * back part for part, is no place (r6 L3), so her home is never relabelled a public spot.
+ * inside the horizon, `location` required, a priced trainer per `assertTrainer`. While nobody has
+ * answered, one of her own times needs a place with it: her own time at her own place is an approve.
+ * Once an answer waits for her the approve is closed, so the correction is taken here. Her own
+ * place, sent back, is no place (r6 L3), so her home is never relabelled a public spot.
  */
 async function validateLessonSuggestion(
   tx: Tx,
@@ -719,7 +724,7 @@ async function validateLessonSuggestion(
   const scheduledAt = new Date(body.scheduled_at);
   await assertDatesWithinWindow(tx, 'scheduled_at', [body.scheduled_at], now);
   const herTime = await isOneOfHerTimes(tx, row.id, scheduledAt);
-  if (herTime && address.lessonAddressLine1 === null) {
+  if (row.status === 'submitted' && herTime && address.lessonAddressLine1 === null) {
     refuse(
       "scheduled_at is one of the family's own times: confirm it instead, or suggest another place with it",
     );
@@ -738,8 +743,8 @@ async function validateLessonSuggestion(
 }
 
 /**
- * When this suggestion was made: now, or a millisecond after the last one, so two never carry one
- * instant whatever the clock does, and her yes can name exactly one (#55 r2 L5). Under the row lock.
+ * When this answer was given: now, or a millisecond after the one it replaces, so her yes can name
+ * exactly one (#55 r2 L5). Under the row lock.
  */
 function nextCounteredAt(row: PendingRequestFullRow, now: Date): Date {
   if (row.counteredAt === null) return now;
@@ -754,11 +759,12 @@ interface BoardTrainTerms {
 }
 
 /**
- * Board & Train (9.0.0, A3): `dropoff_at` ahead, and one of her starts when approved or none of
- * them when suggested (9.3.0-pre.3); `pickup_at` after it and on a later Chicago day (at least one
- * night, design § 14 A1 item 3; the cue transfer session), an eligible `trainer_staff_id` per
- * `assertTrainer`, and the two-week program. A lesson's keys are refused: nothing stores them,
- * because the stay starts at `dropoff_at`, at her home campus, from her yes.
+ * Board & Train (9.0.0, A3): `dropoff_at` ahead, and one of her starts when approved, or when
+ * suggested none of them unless an answer already waits for her (9.3.0-pre.3); `pickup_at` after it
+ * and on a later Chicago day (at least one night, design § 14 A1 item 3; the cue transfer session),
+ * an eligible `trainer_staff_id` per `assertTrainer`, and the two-week program. A lesson's keys are
+ * refused: nothing stores them, because the stay starts at `dropoff_at`, at her home campus, from
+ * her yes.
  */
 async function validateBoardTrainTerms(
   tx: Tx,
@@ -789,7 +795,7 @@ async function validateBoardTrainTerms(
     await assertOneOfHerTimes(tx, row.id, 'dropoff_at', dropoffAt, now);
   } else {
     await assertDatesWithinWindow(tx, 'dropoff_at', [body.dropoff_at], now);
-    if (await isOneOfHerTimes(tx, row.id, dropoffAt)) {
+    if (row.status === 'submitted' && (await isOneOfHerTimes(tx, row.id, dropoffAt))) {
       refuse("dropoff_at is one of the family's own starts: approve it instead");
     }
   }
@@ -954,18 +960,19 @@ async function tell(
 /** A decline, or the taking back of the lesson time or the dates that waited for her yes. */
 function closedNotice(
   row: PendingRequestFullRow,
+  takeBack: boolean,
   dogNames: readonly string[],
   reason: string | null,
 ): RequestNotice {
   const told = { requestId: row.id, dogNames, reason };
-  if (row.approvedScheduledAt !== null) {
+  if (takeBack && row.approvedScheduledAt !== null) {
     return lessonTakenBackNotice({
       ...told,
       at: pgTimestampToDate(row.approvedScheduledAt),
       place: row.approvedLessonAddressLine1,
     });
   }
-  if (row.approvedDropoffAt !== null && row.approvedPickupAt !== null) {
+  if (takeBack && row.approvedDropoffAt !== null && row.approvedPickupAt !== null) {
     return boardTrainTakenBackNotice({
       ...told,
       dropoffAt: pgTimestampToDate(row.approvedDropoffAt),

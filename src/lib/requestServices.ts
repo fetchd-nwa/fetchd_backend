@@ -6,6 +6,7 @@ import type { Tx } from '../db/tx.js';
 import { bucketToChicagoDate } from './chicagoDate.js';
 import { ApiError } from './errors.js';
 import { pgTimestampToDate } from './pgTimestamp.js';
+import { isRequestService, type RequestServiceCategory } from './requestBasics.js';
 
 /**
  * The two services staff approve before anything is booked (plan unit P49, wire 9.0.0;
@@ -16,11 +17,7 @@ import { pgTimestampToDate } from './pgTimestamp.js';
  * `routes/requests.ts` (A4), `routes/staffRequests.ts` (A3) and `routes/requestConfirm.ts`
  * (A2).
  */
-export type RequestServiceCategory = 'private-lesson' | 'board-and-train';
-
-export function isRequestService(category: string): category is RequestServiceCategory {
-  return category === 'private-lesson' || category === 'board-and-train';
-}
+export { isRequestService, type RequestServiceCategory };
 
 /** The one Board & Train program with a price (`lib/boardTrainPricing.ts`). */
 export const BOARD_TRAIN_WEEKS = 2;
@@ -100,23 +97,14 @@ export function chicagoDayTime(at: Date): string {
   return `${chicagoDay(at)} ${p.hour}:${p.minute}`;
 }
 
-/** "$150", "$2,000", "$150.50": whole dollars when there are no cents. */
-export function dollars(cents: number): string {
-  const whole = cents % 100 === 0;
-  return `$${(cents / 100).toLocaleString('en-US', {
-    minimumFractionDigits: whole ? 0 : 2,
-    maximumFractionDigits: whole ? 0 : 2,
-  })}`;
-}
-
 // ---- the dogs on a request (design request-services-v1 § 14, Amendment A1) ----------------
 
 /**
- * Where a request's dogs are checked: staff's approve (422 `invalid_payload`, words to the
- * approver) or the family's yes (409 `conflict` with `RequestStayConflictDetails`, words to
+ * Where a request's dogs are checked: staff's approve or their suggestion (422 `invalid_payload`,
+ * words to staff) or the family's yes (409 `conflict` with `RequestStayConflictDetails`, words to
  * her; wire 9.0.0).
  */
-export type RequestDogsCheckpoint = 'approve' | 'yes';
+export type RequestDogsCheckpoint = 'approve' | 'suggest' | 'yes';
 
 /** The first by name (`en` collation), ties by id: the dog a refusal names (A1). */
 function firstByName<T extends { id: string; name: string }>(rows: readonly T[]): T | undefined {
@@ -204,7 +192,10 @@ export async function assertNoStayOverlap(
       : `${start} – ${chicagoDay(pgTimestampToDate(dog.stay.pickupAt))}`;
   throw new ApiError(
     'invalid_payload',
-    `${dog.name} already has a stay booked ${booked}, so this one can't be approved over it. ` +
-      'Pick another of their starts or another hand-back, or deny it.',
+    `${dog.name} already has a stay booked ${booked}` +
+      (args.at === 'suggest'
+        ? '. Suggest other dates.'
+        : ", so this one can't be approved over it. " +
+          'Pick another of their starts or another hand-back, or deny it.'),
   );
 }

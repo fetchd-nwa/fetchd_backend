@@ -1,7 +1,6 @@
 import { deepLinkToPath, type NotificationDeepLinkKind } from '../contracts/wire.js';
 import type { ServiceCategory } from './bookingBucket.js';
-import { namesOf } from './orderRows.js';
-import { dollars, isRequestService } from './requestServices.js';
+import { dollars, isRequestService, namesOf } from './requestBasics.js';
 
 /**
  * Every answer the school gives on a request, word for word (her #55, #98 and #103;

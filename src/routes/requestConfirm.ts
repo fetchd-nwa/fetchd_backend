@@ -49,9 +49,9 @@ import { formatZodIssues, parseOrThrow } from '../lib/zodIssues.js';
  * (Shanthi #6.4, `12-shanthi-answers-10-01.md:40-41`, `:146`; plan unit P51).
  *
  * Body: `{countered_at}` when the request has one, else none or `{}`; `.strict()`. It names the
- * suggestion she read, and nothing else she sends can change what she says yes to: the terms are
- * the request's approved fields as staff stored them. `Idempotency-Key` required; a same-key
- * replay returns the stored 200.
+ * answer she read (a first approval has none), and nothing else she sends can change what she says
+ * yes to: the terms are the request's approved fields as staff stored them. `Idempotency-Key`
+ * required; a same-key replay returns the stored 200.
  *
  * One transaction under the request's row lock, the lock every staff answer, her Withdraw and her
  * edit take, so a yes racing any of them has exactly one winner (Fable r2 M1). Refusals, in order:
@@ -71,7 +71,7 @@ import { formatZodIssues, parseOrThrow } from '../lib/zodIssues.js';
 
 const uuidParamSchema = z.object({ id: uuidId() });
 
-/** No body, `{}`, or the suggestion's `countered_at`; any other key is 400 `bad_request`. */
+/** No body, `{}`, or the request's `countered_at`; any other key is 400 `bad_request`. */
 const confirmBodySchema = z
   .object({ countered_at: z.string().datetime({ offset: true }).optional() })
   .strict();
@@ -119,7 +119,7 @@ export function registerRequestConfirmRoute(
           if (row === undefined || row.expiredAt !== null || row.ownerId !== principal.ownerId) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
-          // 2. She says yes to exactly the suggestion she read, or to an approval that has none.
+          // 2. She says yes to exactly the answer she read, or to a first approval, which has none.
           if (instantOf(body.countered_at) !== instantOf(row.counteredAt)) {
             throw new ApiError(
               'conflict',
