@@ -2338,7 +2338,7 @@ export interface BookingWire {
   // stable key the FE groups weekly sessions by; `group_class_name` titles the card.
   cohort_id?: string;
   group_class_name?: string;
-  // Group-class only (9.3.0-pre.4, her #110): this week's own place, when staff gave it one. Omitted when
+  // Group-class only (9.3.0-pre.4, her item 110): this week's own place, when staff gave it one. Omitted when
   // the class meets at its usual campus (`location`). A client that names a class's place reads this first.
   place_label?: string;
   // Private-lesson only (Δ 2026-07-14): where the lesson happens — 'home'
@@ -5185,7 +5185,7 @@ export interface CohortWire {
   filled: number;
 }
 
-/** Limits on a class week (9.3.0-pre.4, her #110), enforced by `PATCH /staff/class-meetings/:id` and read by the portal. */
+/** Limits on a class week (9.3.0-pre.4, her item 110), enforced by `PATCH /staff/class-meetings/:id` and read by the portal. */
 export const CLASS_PLACE_MAX_CHARS = 200;
 export const CLASS_WEEK_TEXT_MAX_CHARS = 5000;
 export const CLASS_WEEK_MAX_TUTORIALS = 10;
@@ -5193,7 +5193,7 @@ export const CLASS_TUTORIAL_LABEL_MAX_CHARS = 120;
 export const CLASS_TUTORIAL_URL_MAX_CHARS = 2048;
 
 /**
- * One weekly meeting of a run (9.3.0-pre.4, her #110; design §1.1 7.0.0, CLS-U11). Weeks are numbered by `starts_at`.
+ * One weekly meeting of a run (9.3.0-pre.4, her item 110; design §1.1 7.0.0, CLS-U11). Weeks are numbered by `starts_at`.
  * `location` is the campus. `place_label` is this week's own place; omitted when it meets at that campus.
  */
 export interface ClassMeetingWire {
@@ -5213,7 +5213,7 @@ export interface ClassTutorialWire {
 }
 
 /**
- * A meeting with what staff posted for it: one set for the whole class (9.3.0-pre.4, her #110). `learned` and `homework`
+ * A meeting with what staff posted for it: one set for the whole class (9.3.0-pre.4, her item 110). `learned` and `homework`
  * are `''` when nothing is posted, never omitted. `revision` goes up by one on every save. Staff reads only, until Slice 2.
  */
 export interface ClassWeekWire extends ClassMeetingWire {
@@ -5223,7 +5223,7 @@ export interface ClassWeekWire extends ClassMeetingWire {
   revision: number;
 }
 
-/** `GET /staff/cohorts/:id`: a run and its live weeks, by `starts_at` (9.3.0-pre.4, her #110). Any staff role; an
+/** `GET /staff/cohorts/:id`: a run and its live weeks, by `starts_at` (9.3.0-pre.4, her item 110). Any staff role; an
  *  unknown or expired run is 404. P28 adds `roster`. */
 export interface StaffCohortWire {
   cohort: CohortWire;
@@ -5466,7 +5466,7 @@ export type PostEnrollmentsErrorDetails =
 // `class_prereq_options` rows no client can see. It stays in the lib file.
 
 /**
- * `PATCH /staff/class-meetings/:id` (9.3.0-pre.4, her #110): saves ONE week, answers `ClassWeekWire`. Any staff role.
+ * `PATCH /staff/class-meetings/:id` (9.3.0-pre.4, her item 110): saves ONE week, answers `ClassWeekWire`. Any staff role.
  * An omitted key is unchanged. `revision` is the one she read: any other is 409 `conflict` with no `details`, and nothing
  * is written. `place_label`: `null`, or text with no visible character, is the usual campus again. `tutorials` replaces the
  * list. Text is trimmed. Over a limit, an unknown key, a link that is not `http(s)`, an empty `label`, or `revision` alone:
