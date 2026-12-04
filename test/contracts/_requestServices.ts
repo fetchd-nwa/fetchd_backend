@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import type { Principal } from '../../src/auth/principal.js';
+import type { LessonAddressWire, PendingRequestWire } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
 import {
   bookingDogs,
@@ -111,6 +112,9 @@ export async function plantRequest(args: {
   staffPreference?: string | null;
   lengthWeeks?: number | null;
   ownerId?: string;
+  /** A lesson's setting and place, as she sent them (her #45). */
+  lessonSetting?: 'home' | 'public';
+  lessonAddress?: LessonAddressWire;
 }): Promise<string> {
   const id = randomUUID();
   const dogIds = args.dogIds ?? [FIXTURE_IDS.dog1Id];
@@ -126,6 +130,12 @@ export async function plantRequest(args: {
     staffPreference: args.staffPreference ?? null,
     lengthWeeks:
       args.lengthWeeks !== undefined ? args.lengthWeeks : args.category === 'board-and-train' ? 2 : null,
+    lessonSetting: args.lessonSetting ?? null,
+    lessonAddressLine1: args.lessonAddress?.line1 ?? null,
+    lessonAddressLine2: args.lessonAddress?.line2 ?? null,
+    lessonAddressCity: args.lessonAddress?.city ?? null,
+    lessonAddressState: args.lessonAddress?.state ?? null,
+    lessonAddressZip: args.lessonAddress?.zip ?? null,
   });
   await db
     .insert(pendingRequestDogs)
@@ -158,8 +168,127 @@ export function approve(
   return post(opts.app ?? staffApp(), `/staff/requests/${id}/approve`, payload, opts.key);
 }
 
-export function deny(id: string, app: AnyApp = staffApp()) {
-  return post(app, `/staff/requests/${id}/deny`, {});
+export function deny(id: string, app: AnyApp = staffApp(), reason?: string) {
+  return post(app, `/staff/requests/${id}/deny`, reason === undefined ? {} : { reason });
+}
+
+/** `POST /staff/requests/:id/counter`: staff suggest their own terms (9.3.0-pre.3). */
+export function counter(
+  id: string,
+  payload: Record<string, unknown>,
+  opts: { app?: AnyApp; key?: string } = {},
+) {
+  return post(opts.app ?? staffApp(), `/staff/requests/${id}/counter`, payload, opts.key);
+}
+
+/** Fri 5 Jun 16:00 Chicago: a lesson time that is not one of hers. */
+export const SUGGESTED_TIME = '2026-06-05T21:00:00.000Z';
+/** Wed 3 Jun 08:00 Chicago: a Board & Train start that is not one of hers. */
+export const SUGGESTED_START = '2026-06-03T13:00:00.000Z';
+/** Sun 14 Jun 15:00 Chicago: clear of the fixture's boarding stay from Mon 15 Jun. */
+export const SUGGESTED_PICKUP = BT_PICKUP;
+
+export const WILSON_PARK: LessonAddressWire = {
+  line1: '1 Wilson Park Dr',
+  city: 'Fayetteville',
+  state: 'AR',
+  zip: '72701',
+};
+
+/** Rachel suggests Fri 5 Jun 16:00 at Fayetteville, unless `over` says otherwise. */
+export function counterLesson(
+  id: string,
+  over: Record<string, unknown> = {},
+  opts: { app?: AnyApp; key?: string } = {},
+) {
+  return counter(
+    id,
+    {
+      scheduled_at: SUGGESTED_TIME,
+      location: 'fayetteville',
+      trainer_staff_id: FIXTURE_IDS.staffRachelId,
+      ...over,
+    },
+    opts,
+  );
+}
+
+/** Rachel suggests Wed 3 Jun – Sun 14 Jun, unless `over` says otherwise. */
+export function counterBoardTrain(
+  id: string,
+  over: Record<string, unknown> = {},
+  opts: { app?: AnyApp; key?: string } = {},
+) {
+  return counter(
+    id,
+    {
+      dropoff_at: SUGGESTED_START,
+      pickup_at: SUGGESTED_PICKUP,
+      trainer_staff_id: FIXTURE_IDS.staffRachelId,
+      ...over,
+    },
+    opts,
+  );
+}
+
+/** Her `PATCH /requests/:id`. */
+export function editRequest(
+  id: string,
+  payload: Record<string, unknown>,
+  app: AnyApp = ownerApp(),
+) {
+  return app.inject({
+    method: 'PATCH',
+    url: `/requests/${id}`,
+    headers: { 'idempotency-key': `s1-edit-${randomUUID()}` },
+    payload,
+  });
+}
+
+/** The request a 200 answered with; anything else fails the caller with the body. */
+export function answered(res: { statusCode: number; body: string }): PendingRequestWire {
+  if (res.statusCode !== 200) throw new Error(`expected 200, got ${res.statusCode}: ${res.body}`);
+  return JSON.parse(res.body) as PendingRequestWire;
+}
+
+/**
+ * Run `road` with the real Stripe client trapped, and fail unless it made no call and wrote no
+ * charge, invoice or ledger row: every road of #103's Slice 1 moves $0.
+ */
+export async function movesNothing<T>(road: () => Promise<T>): Promise<T> {
+  const before = JSON.stringify(await moneyRows());
+  const trap = trapDefaultStripe();
+  let out: T;
+  try {
+    out = await road();
+  } finally {
+    trap.restore();
+  }
+  if (trap.calls.length > 0) throw new Error(`Stripe was called: ${trap.calls.join(', ')}`);
+  const after = JSON.stringify(await moneyRows());
+  if (after !== before) throw new Error(`money moved: ${before} became ${after}`);
+  return out;
+}
+
+/** Every answer she was told of on this request, oldest first: its queue row, and its feed row once sent. */
+export async function answersTold(requestId: string) {
+  return db
+    .select({
+      key: scheduledNotifications.dedupeKey,
+      status: scheduledNotifications.status,
+      attempts: scheduledNotifications.attempts,
+      feedId: notifications.id,
+      type: notifications.type,
+      title: notifications.title,
+      body: notifications.body,
+      deepLinkPath: notifications.deepLinkPath,
+      deepLinkKind: notifications.deepLinkKind,
+      deepLinkId: notifications.deepLinkId,
+    })
+    .from(scheduledNotifications)
+    .leftJoin(notifications, eq(notifications.id, scheduledNotifications.emittedNotificationId))
+    .where(like(scheduledNotifications.dedupeKey, `staff-approve:${requestId}%`))
+    .orderBy(asc(scheduledNotifications.dedupeKey));
 }
 
 export function confirm(
@@ -539,6 +668,16 @@ export async function clearRequestServiceRows(): Promise<void> {
     await db
       .delete(scheduledNotifications)
       .where(inArray(scheduledNotifications.bookingId, bookingIds));
+  }
+  // Her #103 (design r6 L1): an answer with no link (a declined boarding request) is found by
+  // its key alone. Its feed row is read before the queue row that points at it goes.
+  if (requestIds.length > 0) {
+    const gone = await db
+      .delete(scheduledNotifications)
+      .where(or(...requestIds.map((id) => like(scheduledNotifications.dedupeKey, `staff-approve:${id}%`))))
+      .returning({ feedId: scheduledNotifications.emittedNotificationId });
+    const feedIds = gone.map((r) => r.feedId).filter((id): id is string => id !== null);
+    if (feedIds.length > 0) await db.delete(notifications).where(inArray(notifications.id, feedIds));
   }
   if (linked.length > 0) {
     // #50: an approval's notice is queued (`staff-approve:<requestId>`), and a Board & Train's
