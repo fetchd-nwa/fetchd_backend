@@ -3307,7 +3307,8 @@ export interface PostRequestsRequest {
  *
  * From 9.3.0-pre.3 a request the school suggested other terms for (`'approved-awaiting-payment'`
  * with `countered_at`) takes the edit too: it is saved, the suggestion and every `approved_*` field
- * are cleared, and the request is `'submitted'` again. An approval with no `countered_at` is still 409.
+ * are cleared, and the request is `'submitted'` again. A body that names nothing (`{}`) changes nothing and
+ * answers 200 with the request as it was. An approval with no `countered_at` is still 409.
  */
 export interface PatchRequestsRequest {
   preferred_dates?: string[];
@@ -3426,7 +3427,8 @@ export interface PostRequestsConfirmRequest {
  *     also names a place: her own time at her own place is an approve. On a request already waiting for
  *     her it is taken, so staff can correct an answer. `trainer_staff_id` as on the approve; the trainer must be free
  *     (409 `trainer_unavailable`, `TrainerUnavailableDetails`).
- *   - board-and-train: `dropoff_at` (not one of her starts, ahead, inside the horizon), `pickup_at` and
+ *   - board-and-train: `dropoff_at` (ahead, inside the horizon, and, while the request is `'submitted'`, not
+ *     one of her starts), `pickup_at` and
  *     `trainer_staff_id` as on the approve; the stay-overlap rule as on the approve.
  *   - boarding: 422.
  * Any other state, or a request already closed, is 409 `conflict`. `notes` is the school's note to the
