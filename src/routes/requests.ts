@@ -505,8 +505,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
               : parsed.staffPreference;
 
           // 2e. Her edit answers the suggestion: it goes, with its notice if the tick has not
-          //     sent it, and the request waits for the school again.
-          if (suggested) {
+          //     sent it, and the request waits for the school again. `{}` names nothing (her app's
+          //     Resubmit with nothing changed, #45), so it answers nothing: the suggestion waits.
+          if (suggested && Object.keys(body).length > 0) {
             await requestsRepository.clearCounter(tx, id);
             await cancelApprovalNotice(tx, id);
           }

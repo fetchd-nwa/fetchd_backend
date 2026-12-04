@@ -6117,7 +6117,8 @@ moves money: each road makes 0 Stripe calls and writes no charge, invoice or led
   the school has already answered stamps one, because a yes to the earlier approval names nothing. A
   lesson books at the suggested place, a public spot, or else at hers. Her refusal carries no `details`:
   another family's lesson is not hers to read.
-- **Her edit** of a suggestion drops all of it and returns the request to `'submitted'`.
+- **Her edit** of a suggestion drops all of it and returns the request to `'submitted'`. `{}` names nothing and
+  changes nothing.
 - **`closed_by`** says who closed a cancelled request, and is the declined rule. A row closed before
   M5.37 has none and keeps the old inference (`approved_by_staff_id`). The deny's `reason` is kept as
   `staff_note` and told to her (DISCREPANCIES NOTE-5, closed).
