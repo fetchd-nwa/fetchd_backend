@@ -115,6 +115,7 @@ export function registerStaffGroupClassesRoute(
       const body = parseOrThrow(patchBodySchema, request.body, 'body');
       const { revision, ...edit } = body;
 
+      // cache-noop: of a class only its catalog row is cached, and a save changes none of it.
       const outcome = await withMutation<ClassWeekWire>(
         {
           principal,
