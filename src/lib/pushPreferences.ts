@@ -55,7 +55,12 @@ type PushCapableType =
   | 'card-expiring'
   // 9.0.0 (plan unit P49; design request-services-v1 §5.2): staff approved a Board & Train
   // and it waits on the family's yes. Only she can act on it, so it is urgent.
-  | 'request-approved';
+  | 'request-approved'
+  // 9.3.0-pre.3 (her #103; designs/approval-system-103.md R4.3): the school declined a request
+  // or took an answer back, and nobody answered one in time. An unmapped type would push past
+  // her own switch.
+  | 'request-declined'
+  | 'request-expired';
 
 const PUSH_TYPE_CATEGORY: Record<PushCapableType, PushCategoryKey> = {
   'booking-confirmed': 'booking-confirmations',
@@ -74,6 +79,8 @@ const PUSH_TYPE_CATEGORY: Record<PushCapableType, PushCategoryKey> = {
   'invoice-overdue': 'urgent-updates',
   'card-expiring': 'urgent-updates',
   'request-approved': 'urgent-updates',
+  'request-declined': 'urgent-updates',
+  'request-expired': 'booking-confirmations',
 };
 
 const PUSH_CAPABLE_TYPES: ReadonlySet<string> = new Set(Object.keys(PUSH_TYPE_CATEGORY));

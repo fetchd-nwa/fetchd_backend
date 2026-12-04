@@ -1,82 +1,78 @@
 import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import { scheduledNotificationsRepository } from '../db/repositories/scheduledNotificationsRepository.js';
 import type { Tx } from '../db/tx.js';
-import type { NotificationDeepLinkKind } from './notificationWire.js';
+import type { RequestNotice } from './requestNotices.js';
 
-/** The queue's trigger for her approval notice; the tick reads it to name every dog. */
+/** The queue's trigger for every answer on a request; the tick reads it to name every dog. */
 export const APPROVAL_NOTICE_TRIGGER = 'staff-approve';
 
-/** The approval notice's one key per request: `staff-approve:<requestId>`. */
+/** The prefix every answer on one request is keyed under: `staff-approve:<requestId>`. */
 export function approvalNoticeKey(requestId: string): string {
   return `${APPROVAL_NOTICE_TRIGGER}:${requestId}`;
 }
 
+/** The request a key names: its text up to the next `:` (a row queued before 9.3.0-pre.3 has none). */
+export function requestIdOfNoticeKey(dedupeKey: string | null): string | undefined {
+  const prefix = approvalNoticeKey('');
+  if (dedupeKey === null || !dedupeKey.startsWith(prefix)) return undefined;
+  return dedupeKey.slice(prefix.length).split(':', 1)[0];
+}
+
 /**
- * Her notice that staff approved her request (her #50; PLAYGROUND-BUGS row 50, DECISIONS
- * 834 (2), default 713): `request-approved` for a Board & Train waiting on her yes,
- * `booking-confirmed` for the lesson or boarding stay the approve booked. Queued on
- * `scheduled_notifications`, due now, the road the credit receipt takes
- * (`confirmCharge.ts`, `receipt:<chargeId>`): the next minute tick writes her feed row and
- * pushes it to her phone under her push settings (`scheduler.ts` `deliverOne`,
- * `pushPreferences.ts`). Before #50 the approve wrote the feed row directly, so her phone
- * never buzzed. The tick writes the feed row, so the approve no longer does: one notice,
- * not two.
+ * Tell her one answer the school gave on her request (her #50 and #103;
+ * designs/approval-system-103.md R3.1): an accept, an approval, a suggestion, a decline or a
+ * take-back, in `requestNotices.ts`' words. Queued on `scheduled_notifications`, due now: the next
+ * minute tick writes her feed row and pushes it to her phone under her push settings
+ * (`scheduler.ts` `deliverOne`, `pushPreferences.ts`). Inside the answer's transaction, so an
+ * answer that rolls back tells nothing.
  *
- * **One per request.** The key names the request (`staff-approve:<requestId>`), not the
- * booking: a request is approved once (the approve's row lock and its `submitted` guard,
- * the Idempotency-Key replay), and the queue's UNIQUE `dedupe_key` holds that even if the
- * enqueue runs twice. Inside the approve's transaction, like the booking's reminders: an
- * approve that rolls back queues nothing.
+ * **One per answer.** The key is `staff-approve:<requestId>:<n>`, `n` the answer's number on that
+ * request (`pending_requests.notice_seq`; this function is its one writer, under the caller's row
+ * lock). One key per request would drop the second answer: a suggestion, her edit, then an accept.
+ * An answer still waiting for the tick is cancelled first, so she is told the latest one only.
+ * One answer runs this once: the row lock, the state guard and the Idempotency-Key replay hold it.
  *
- * **Every dog** (fix 1, F2 / Opus M1): the queue row carries the lead dog, but the tick's feed
- * row names every dog, as the approve's own feed row did before #50 (`scheduler.ts`
- * `feedRowDogIds`, keyed on {@link APPROVAL_NOTICE_TRIGGER}).
+ * **Every dog:** the queue row carries the lead dog, as the booking's reminders do; the tick's feed
+ * row names every dog on the booking, or on the request when there is none (`feedRowDogIds`).
  */
 export async function enqueueApprovalNotice(
   tx: Tx,
-  args: {
+  args: RequestNotice & {
     requestId: string;
     ownerId: string;
-    type: 'request-approved' | 'booking-confirmed';
-    title: string;
-    body: string;
-    deepLinkPath: string;
-    deepLinkKind: NotificationDeepLinkKind;
-    deepLinkId: string;
-    /**
-     * The lead dog: the queue carries one dog per notice, as the booking's reminders do. The
-     * tick names every dog on the booking (or, for a Board & Train, on the request).
-     */
+    /** The lead dog. */
     dogId: string;
-    /** The booking a lesson's or a boarding stay's approve made; none for a Board & Train. */
+    /** The booking the answer made, if it made one. */
     bookingId?: string | null;
-    /** The approve's clock: due at once, so the next tick carries it. */
+    /** The answer's clock: due at once, so the next tick carries it. */
     now: Date;
   },
 ): Promise<void> {
+  const n = await requestsRepository.bumpNoticeSeq(tx, args.requestId);
+  await cancelApprovalNotice(tx, args.requestId);
   await scheduledNotificationsRepository.enqueueIdempotent(tx, {
     ownerId: args.ownerId,
     type: args.type,
     trigger: APPROVAL_NOTICE_TRIGGER,
-    dedupeKey: approvalNoticeKey(args.requestId),
+    dedupeKey: `${approvalNoticeKey(args.requestId)}:${n}`,
     scheduledFor: args.now,
     title: args.title,
     body: args.body,
-    deepLinkPath: args.deepLinkPath,
-    deepLinkKind: args.deepLinkKind,
-    deepLinkId: args.deepLinkId,
+    deepLinkPath: args.deepLinkPath ?? null,
+    deepLinkKind: args.deepLinkKind ?? null,
+    deepLinkId: args.deepLinkId ?? null,
     bookingId: args.bookingId ?? null,
     dogId: args.dogId,
   });
 }
 
 /**
- * An approval undone before the tick must not buzz her phone (fix 1, F1 / Opus M2): cancel her
- * still-pending approval notice, in the caller's transaction, through the queue's own
+ * An answer undone before the tick must not buzz her phone (#50 fix 1, F1 / Opus M2): cancel the
+ * request's still-pending notice, in the caller's transaction, through the queue's own
  * supersession verb. A notice already sent is history and stays; the cancelled row stays too
- * (the queue is append-only). Staff deny / take back, her withdraw and her yes to a Board &
- * Train (which answers the approval: no "Tap to confirm" after it) call this with the request;
- * every booking cancel calls {@link cancelApprovalNoticeOfBooking}.
+ * (the queue is append-only). Her yes, her withdraw and her edit of a suggestion call this: each
+ * answers the school, and none tells her anything. Every booking cancel calls
+ * {@link cancelApprovalNoticeOfBooking}.
  */
 export async function cancelApprovalNotice(tx: Tx, requestId: string): Promise<void> {
   await scheduledNotificationsRepository.cancelPendingByDedupePrefix(

@@ -234,7 +234,7 @@ const PROGRAM: Record<ServiceCategory, string> = {
 };
 
 /** "Pepper", "Bao and Luna", "Bao, Luna and Pepper". */
-function namesOf(dogNames: readonly string[]): string {
+export function namesOf(dogNames: readonly string[]): string {
   if (dogNames.length <= 1) return dogNames[0] ?? 'your dog';
   return `${dogNames.slice(0, -1).join(', ')} and ${dogNames[dogNames.length - 1]}`;
 }

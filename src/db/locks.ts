@@ -7,6 +7,7 @@ import type { Tx } from './tx.js';
  *
  *   request-key claim
  *     → dog, every dog ascending (`withDogLocks`; the alumni record takes its one dog's, her #43)
+ *      → the trainer a lesson is with (`lockTrainer`, her #103)
  *       → `(campus, date)` capacity locks, every key ascending (or the run lock)
  *         → dog rows, `FOR SHARE`, ascending id (the order's alumni read,
  *           `dogsRepository.alumniAmong`; it takes nothing below but the pools)
@@ -116,6 +117,12 @@ import type { Tx } from './tx.js';
  * reaches for a request row: the day-program create, the after-school removal, her dog's
  * removal (`DELETE /dogs/:id`: claim → the dog → its row) and the cancels touch none, and
  * her edit, her Withdraw and the deny take the request row alone.
+ *
+ * A lesson takes {@link lockTrainer} in the dogs' place (9.3.0-pre.3; her #103): the staff
+ * approve, the staff suggestion and the family's yes to one take claim → the request row → the
+ * trainer's staff row, `FOR SHARE` → the trainer. They take no dog and no capacity lock, and no
+ * holder of `trainer:` reaches for an earlier lock, so nothing crosses. A suggested Board & Train
+ * takes the dogs, as its approve does. Pinned on real connections by `trainer-lock-order.test.ts`.
  */
 
 /**
@@ -387,4 +394,14 @@ export async function withDogLocks<T>(
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`dog:${dogId}`}))`);
   }
   return fn();
+}
+
+/**
+ * Serialise every road that puts a lesson on one trainer's calendar, or judges her free: the staff
+ * approve, the staff suggestion, and the family's yes to one. Without it two of them read her
+ * calendar before either has written. Key: `trainer:<staffId>`, the staff row's own spelling, so
+ * one trainer is one key. Taken before the overlap read and the insert; held to COMMIT.
+ */
+export async function lockTrainer(tx: Tx, staffId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`trainer:${staffId}`}))`);
 }

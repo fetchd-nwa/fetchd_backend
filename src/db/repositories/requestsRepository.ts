@@ -6,6 +6,7 @@ import {
   pendingRequests,
 } from '../schema/schema.js';
 import { live } from '../softExpire.js';
+import type { LocationKey } from '../schema/schema.js';
 import type { Tx } from '../tx.js';
 import type {
   PendingRequestDogRow,
@@ -45,9 +46,8 @@ import type { LessonAddressColumns } from '../../lib/lessonAddress.js';
  *   - `replacePreferredDates(tx, requestId, dates)` — soft-expire the
  *     existing preferred-date rows and re-INSERT in the new order.
  *   - `markConverted(tx, id, ...)`, `markApprovedAwaitingPayment`,
- *     `markCancelled` — state-machine transitions. `approvedByStaffId`
- *     is set even on `cancelled` when the actor was staff (deny verb);
- *     NULL when an owner cancelled their own request.
+ *     `markCountered`, `clearCounter`, `markCancelled` — state-machine
+ *     transitions. `closed_by` says who cancelled (9.3.0-pre.3).
  */
 
 export type PendingRequestRow = PendingRequestRowForWire;
@@ -93,6 +93,18 @@ const PENDING_REQUEST_PROJECTION = {
   approvedDropoffAt: pendingRequests.approvedDropoffAt,
   approvedPickupAt: pendingRequests.approvedPickupAt,
   approvedPriceCents: pendingRequests.approvedPriceCents,
+  // M5.37 (wire 9.3.0-pre.3): the school's suggestion, its note, and who closed the request.
+  counteredAt: pendingRequests.counteredAt,
+  approvedScheduledAt: pendingRequests.approvedScheduledAt,
+  approvedDurationMinutes: pendingRequests.approvedDurationMinutes,
+  approvedLocation: pendingRequests.approvedLocation,
+  approvedLessonAddressLine1: pendingRequests.approvedLessonAddressLine1,
+  approvedLessonAddressLine2: pendingRequests.approvedLessonAddressLine2,
+  approvedLessonAddressCity: pendingRequests.approvedLessonAddressCity,
+  approvedLessonAddressState: pendingRequests.approvedLessonAddressState,
+  approvedLessonAddressZip: pendingRequests.approvedLessonAddressZip,
+  staffNote: pendingRequests.staffNote,
+  closedBy: pendingRequests.closedBy,
 } as const;
 
 const PENDING_REQUEST_FULL_PROJECTION = {
@@ -518,6 +530,7 @@ export const requestsRepository = {
       dropoffAt: Date;
       pickupAt: Date;
       priceCents: number;
+      staffNote: string | null;
     },
   ): Promise<void> {
     await tx
@@ -530,30 +543,134 @@ export const requestsRepository = {
         approvedDropoffAt: args.dropoffAt.toISOString(),
         approvedPickupAt: args.pickupAt.toISOString(),
         approvedPriceCents: args.priceCents,
+        staffNote: args.staffNote,
       })
       .where(eq(pendingRequests.id, id));
   },
 
   /**
-   * State-machine transition: → 'cancelled'. Covers BOTH owner self-
-   * cancel (approvedByStaffId omitted) and staff deny (approvedByStaffId
-   * set). The schema's `request_status` enum has no 'denied' state, so
-   * the API distinguishes the two actors by `approvedByStaffId`'s
-   * presence — owner self-cancel leaves it NULL, staff deny stamps it.
-   * Surface in HANDOFF as a known semantic gap pending a future §A
-   * amendment that adds 'denied' to the enum. The approved columns (M5.21) are never
-   * touched here: a Board & Train taken back or withdrawn after approval keeps them (A13).
+   * The school suggests its own terms (9.3.0-pre.3; her #55 and #98): the request waits for her
+   * answer to them. Every term is written, the absent ones as NULL, so a new suggestion leaves
+   * nothing of the one before, or of an approval it replaces. `counteredAt` is the caller's:
+   * strictly later than the last one, which is what makes a stale yes detectable.
+   */
+  async markCountered(
+    tx: Tx,
+    id: string,
+    args: {
+      counteredAt: Date;
+      approvedByStaffId: string;
+      trainerStaffId: string;
+      priceCents: number;
+      staffNote: string | null;
+      terms:
+        | {
+            kind: 'lesson';
+            scheduledAt: Date;
+            durationMinutes: number;
+            location: LocationKey;
+            address: LessonAddressColumns;
+          }
+        | { kind: 'stay'; dropoffAt: Date; pickupAt: Date };
+    },
+  ): Promise<void> {
+    const { terms } = args;
+    const lesson = terms.kind === 'lesson' ? terms : undefined;
+    const stay = terms.kind === 'stay' ? terms : undefined;
+    await tx
+      .update(pendingRequests)
+      .set({
+        status: 'approved-awaiting-payment',
+        counteredAt: args.counteredAt.toISOString(),
+        approvedAt: sql`now()`,
+        approvedByStaffId: args.approvedByStaffId,
+        approvedTrainerStaffId: args.trainerStaffId,
+        approvedPriceCents: args.priceCents,
+        staffNote: args.staffNote,
+        approvedScheduledAt: lesson?.scheduledAt.toISOString() ?? null,
+        approvedDurationMinutes: lesson?.durationMinutes ?? null,
+        approvedLocation: lesson?.location ?? null,
+        approvedLessonAddressLine1: lesson?.address.lessonAddressLine1 ?? null,
+        approvedLessonAddressLine2: lesson?.address.lessonAddressLine2 ?? null,
+        approvedLessonAddressCity: lesson?.address.lessonAddressCity ?? null,
+        approvedLessonAddressState: lesson?.address.lessonAddressState ?? null,
+        approvedLessonAddressZip: lesson?.address.lessonAddressZip ?? null,
+        approvedDropoffAt: stay?.dropoffAt.toISOString() ?? null,
+        approvedPickupAt: stay?.pickupAt.toISOString() ?? null,
+      })
+      .where(eq(pendingRequests.id, id));
+  },
+
+  /**
+   * Her edit of a suggestion (9.3.0-pre.3, #55 B7): the request waits for the school again, with
+   * nothing of the suggestion left on it. The audit row keeps it.
+   */
+  async clearCounter(tx: Tx, id: string): Promise<void> {
+    await tx
+      .update(pendingRequests)
+      .set({
+        status: 'submitted',
+        counteredAt: null,
+        approvedAt: null,
+        approvedByStaffId: null,
+        approvedTrainerStaffId: null,
+        approvedPriceCents: null,
+        staffNote: null,
+        approvedScheduledAt: null,
+        approvedDurationMinutes: null,
+        approvedLocation: null,
+        approvedLessonAddressLine1: null,
+        approvedLessonAddressLine2: null,
+        approvedLessonAddressCity: null,
+        approvedLessonAddressState: null,
+        approvedLessonAddressZip: null,
+        approvedDropoffAt: null,
+        approvedPickupAt: null,
+      })
+      .where(eq(pendingRequests.id, id));
+  },
+
+  /**
+   * The number of the answer she is told next on this request: 1, 2, 3 (`notice_seq`). Only
+   * `lib/enqueueApprovalNotice.ts` calls this, under the caller's row lock.
+   */
+  async bumpNoticeSeq(tx: Tx, id: string): Promise<number> {
+    const [row] = await tx
+      .update(pendingRequests)
+      .set({ noticeSeq: sql`${pendingRequests.noticeSeq} + 1` })
+      .where(eq(pendingRequests.id, id))
+      .returning({ n: pendingRequests.noticeSeq });
+    if (row === undefined) throw new Error(`pending_request ${id}: no row to number an answer on`);
+    return row.n;
+  },
+
+  /**
+   * State-machine transition: → 'cancelled', naming who closed it (`closed_by`, 9.3.0-pre.3):
+   * the school (a decline, or an answer taken back) or the family (she withdrew it). The enum has
+   * no 'denied' state. The school's close also stamps `approved_by_staff_id`, which an older app
+   * infers "declined" from, and writes its reason over the note of the answer it takes back. The
+   * other approved columns are never touched here: they stay on the row as what was offered (A13).
    */
   async markCancelled(
     tx: Tx,
     id: string,
-    args: { approvedByStaffId?: string } = {},
+    args:
+      | { closedBy: 'school'; approvedByStaffId: string; staffNote: string | null }
+      | { closedBy: 'family' },
   ): Promise<void> {
-    const updates: Record<string, unknown> = { status: 'cancelled' as const };
-    if (args.approvedByStaffId !== undefined) {
-      updates['approvedAt'] = sql`now()`;
-      updates['approvedByStaffId'] = args.approvedByStaffId;
-    }
-    await tx.update(pendingRequests).set(updates).where(eq(pendingRequests.id, id));
+    await tx
+      .update(pendingRequests)
+      .set({
+        status: 'cancelled',
+        closedBy: args.closedBy,
+        ...(args.closedBy === 'school'
+          ? {
+              approvedAt: sql`now()`,
+              approvedByStaffId: args.approvedByStaffId,
+              staffNote: args.staffNote,
+            }
+          : {}),
+      })
+      .where(eq(pendingRequests.id, id));
   },
 };

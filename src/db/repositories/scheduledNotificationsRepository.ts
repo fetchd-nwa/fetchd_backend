@@ -88,10 +88,13 @@ export type ScheduledNotificationType =
   // card.
   | 'invoice-overdue'
   | 'card-expiring'
-  // Her #50: staff approved her Board & Train and it waits on her yes
-  // (`staff-approve:<requestId>`, `lib/enqueueApprovalNotice.ts`). A lesson's or a
-  // boarding stay's approval queues `booking-confirmed` (above) on the same key.
-  | 'request-approved';
+  // Her #50 and #103: an answer on her request (`staff-approve:<requestId>:<n>`,
+  // `lib/enqueueApprovalNotice.ts`). An approval or a suggestion waits on her yes; a decline or
+  // a take-back closes it. An accept queues `booking-confirmed` (above) on the same keys.
+  // Nothing enqueues `request-expired` until #103's Slice 2.
+  | 'request-approved'
+  | 'request-declined'
+  | 'request-expired';
 
 export interface ScheduledNotificationRow {
   id: string;

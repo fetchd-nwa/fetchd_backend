@@ -20,7 +20,8 @@ import { isNonBlank } from './signupFields.js';
  *   - `requestAddressForReader`, `bookingAddressForReader`: THE staff read rule (§7 default 12),
  *     one function per table so neither can be handed the other's row (Fable r2 L4). Her own
  *     reads always carry her address. A staff read carries a request's only while it is
- *     `'submitted'`, and a booking's only while it is not `'cancelled'` and the Chicago day its
+ *     `'submitted'` or while a suggestion waits for her (9.3.0-pre.3), and a booking's only
+ *     while it is not `'cancelled'` and the Chicago day its
  *     `scheduled_at` starts on is today or later. Nothing is erased: the rows keep it.
  */
 
@@ -63,6 +64,34 @@ export function lessonAddressColumnsOf(row: LessonAddressColumns): LessonAddress
     lessonAddressState: row.lessonAddressState,
     lessonAddressZip: row.lessonAddressZip,
   };
+}
+
+/** The place staff suggested (M5.37), as the same five parts. Staff typed it: no read rule. */
+export function suggestedAddressOf(row: {
+  approvedLessonAddressLine1: string | null;
+  approvedLessonAddressLine2: string | null;
+  approvedLessonAddressCity: string | null;
+  approvedLessonAddressState: string | null;
+  approvedLessonAddressZip: string | null;
+}): LessonAddressColumns {
+  return {
+    lessonAddressLine1: row.approvedLessonAddressLine1,
+    lessonAddressLine2: row.approvedLessonAddressLine2,
+    lessonAddressCity: row.approvedLessonAddressCity,
+    lessonAddressState: row.approvedLessonAddressState,
+    lessonAddressZip: row.approvedLessonAddressZip,
+  };
+}
+
+/** The same place, part for part. */
+export function sameLessonAddress(a: LessonAddressColumns, b: LessonAddressColumns): boolean {
+  return (
+    a.lessonAddressLine1 === b.lessonAddressLine1 &&
+    a.lessonAddressLine2 === b.lessonAddressLine2 &&
+    a.lessonAddressCity === b.lessonAddressCity &&
+    a.lessonAddressState === b.lessonAddressState &&
+    a.lessonAddressZip === b.lessonAddressZip
+  );
 }
 
 export const LESSON_ADDRESS_INCOMPLETE = 'lesson_address needs a street, city, state and ZIP';
@@ -108,12 +137,18 @@ export function toLessonAddressWire(row: LessonAddressColumns): LessonAddressWir
 /** Who reads a lesson's address: the family it belongs to, or any staff role. */
 export type LessonAddressViewer = 'owner' | 'staff';
 
-/** A request's address for this reader: staff read it only while the request waits. */
+/**
+ * A request's address for this reader: staff read it only while the request waits, for the school
+ * or (9.3.0-pre.3) for her answer to a suggestion.
+ */
 export function requestAddressForReader(
-  row: LessonAddressColumns & { status: string },
+  row: LessonAddressColumns & { status: string; counteredAt: string | null },
   viewer: LessonAddressViewer,
 ): LessonAddressWire | undefined {
-  if (viewer === 'staff' && row.status !== 'submitted') return undefined;
+  const waits =
+    row.status === 'submitted' ||
+    (row.status === 'approved-awaiting-payment' && row.counteredAt !== null);
+  if (viewer === 'staff' && !waits) return undefined;
   return toLessonAddressWire(row);
 }
 

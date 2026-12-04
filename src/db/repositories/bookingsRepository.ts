@@ -394,6 +394,40 @@ export const bookingsRepository = {
   },
 
   /**
+   * The earliest live private lesson this trainer teaches that overlaps `[start, end)`, of any
+   * family (9.3.0-pre.3; her #55). A lesson with no length reads as an hour. Half-open: one ending
+   * at 10:00 does not block 10:00. `excludeBookingId` leaves one lesson out (a moved lesson does
+   * not clash with itself; #103 Slice 2). Read under `lockTrainer`.
+   */
+  async findTrainerLessonOverlap(
+    tx: Tx,
+    args: { trainerStaffId: string; start: Date; end: Date; excludeBookingId?: string },
+  ): Promise<{ id: string; scheduledAt: string; durationMinutes: number | null } | undefined> {
+    const endsAt = sql`${bookings.scheduledAt} + make_interval(mins => coalesce(${bookings.durationMinutes}, 60))`;
+    const [row] = await tx
+      .select({
+        id: bookings.id,
+        scheduledAt: bookings.scheduledAt,
+        durationMinutes: bookings.durationMinutes,
+      })
+      .from(bookings)
+      .where(
+        and(
+          eq(bookings.trainerStaffId, args.trainerStaffId),
+          eq(bookings.category, 'private-lesson'),
+          ne(bookings.status, 'cancelled'),
+          live(bookings),
+          sql`${bookings.scheduledAt} < ${args.end.toISOString()}::timestamptz`,
+          sql`${endsAt} > ${args.start.toISOString()}::timestamptz`,
+          args.excludeBookingId === undefined ? undefined : ne(bookings.id, args.excludeBookingId),
+        ),
+      )
+      .orderBy(asc(bookings.scheduledAt), asc(bookings.id))
+      .limit(1);
+    return row;
+  },
+
+  /**
    * Day-19d duplicate guard (cohort enrollment). Of the given dogs, which
    * already have a live (non-cancelled) booking in this cohort. Run inside the
    * enrollment txn under the cohort lock so a concurrent enroll can't slip a

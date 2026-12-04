@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { resolveAuthHook, requirePrincipal, type AuthRouteOptions } from '../auth/plugin.js';
-import {
-  deepLinkToPath,
-  type PostStaffRequestsApproveRequest,
-  type PostStaffRequestsDenyRequest,
-  type StaffRequestWire,
+import type {
+  PostStaffRequestsApproveRequest,
+  PostStaffRequestsCounterRequest,
+  PostStaffRequestsDenyRequest,
+  StaffRequestWire,
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
+import { lockTrainer } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import { requireStaff } from '../lib/principalNarrows.js';
@@ -20,9 +21,16 @@ import { LOCATION_SLUGS, requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
-import { NO_LESSON_ADDRESS, lessonAddressColumnsOf } from '../lib/lessonAddress.js';
+import {
+  NO_LESSON_ADDRESS,
+  lessonAddressBodySchema,
+  lessonAddressColumnsOf,
+  normalizeLessonAddress,
+  sameLessonAddress,
+  type LessonAddressColumns,
+} from '../lib/lessonAddress.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
-import { cancelApprovalNotice, enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
+import { enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
@@ -31,15 +39,26 @@ import {
   BOARD_TRAIN_WEEKS,
   assertNoRemovedDog,
   assertNoStayOverlap,
-  chicagoDay,
-  chicagoDayTime,
-  dollars,
+  isRequestService,
   lockRequestDogs,
   namedTrainer,
   trainerServes,
   type RequestServiceCategory,
 } from '../lib/requestServices.js';
 import { bucketToChicagoDate } from '../lib/chicagoDate.js';
+import {
+  boardTrainApprovedNotice,
+  boardTrainSuggestedNotice,
+  boardTrainTakenBackNotice,
+  boardingBookedNotice,
+  lessonBookedNotice,
+  lessonSuggestedNotice,
+  lessonTakenBackNotice,
+  requestDeclinedNotice,
+  type RequestNotice,
+} from '../lib/requestNotices.js';
+import { assertDatesWithinWindow } from '../lib/requestWindow.js';
+import { DEFAULT_LESSON_MINUTES, assertTrainerFree } from '../lib/trainerSchedule.js';
 import { groupRequestDogs, type PendingRequestWire } from '../lib/requestWire.js';
 import { wireOneRequest } from '../lib/wireOneRequest.js';
 import { sortRequestsBySubmittedAt } from '../lib/wireManyRequests.js';
@@ -115,9 +134,6 @@ const statusQuerySchema = z.object({ status: z.enum(REQUEST_STATUS_VALUES).optio
 
 const isoDateTimeSchema = z.string().datetime({ offset: true });
 
-/** A lesson's length when staff give none (design §4.1). */
-const DEFAULT_LESSON_MINUTES = 60;
-
 /**
  * Approve body — flat and fully optional; which keys a category requires is checked
  * against the locked request's category (`validateLessonApproval`,
@@ -145,21 +161,35 @@ export type PostStaffRequestsApproveBodyConformance = Expect<
   Equal<z.input<typeof approveBodySchema>, PostStaffRequestsApproveRequest>
 >;
 
-const denyBodySchema = z
+/**
+ * Counter body (9.3.0-pre.3) — flat like the approve's, with the same bounds; the locked
+ * request's category decides which keys apply.
+ */
+const counterBodySchema = z
   .object({
-    // Reserved for future use (deny reason). Empty body is the default
-    // shape today.
-    reason: z.string().max(500).optional(),
+    scheduled_at: isoDateTimeSchema.optional(),
+    duration_minutes: z.number().int().min(15).max(240).optional(),
+    location: z.enum(LOCATION_KEYS).optional(),
+    lesson_address: lessonAddressBodySchema.optional(),
+    dropoff_at: isoDateTimeSchema.optional(),
+    pickup_at: isoDateTimeSchema.optional(),
+    trainer_staff_id: uuidId().optional(),
+    notes: z.string().max(2000).optional(),
   })
   .strict();
 
-/** §5.1.3 pin. `reason` is accepted and DISCARDED — no column stores it
- *  (DISCREPANCIES.md:671); persisting it needs DDL and is deferred to phase 3.
- *  (An earlier draft cited "§6 batch #7" — the delivered batch's item 7 is
- *  scope confirmations and contains no requests-policy content; corrected in
- *  the 1.13.0 fix round, 2.6 adversary, same repair `wire.ts` got.) The wire
- *  type documents the embarrassment rather than removing the field, which
- *  would be a tightening (§14.1). */
+type CounterBody = z.infer<typeof counterBodySchema>;
+
+/** §5.1.3 pin. */
+export type PostStaffRequestsCounterBodyConformance = Expect<
+  Equal<z.input<typeof counterBodySchema>, PostStaffRequestsCounterRequest>
+>;
+
+/** `reason` is kept as the request's `staff_note` and told to the family (9.3.0-pre.3; it was
+ *  dropped before: DISCREPANCIES NOTE-5). */
+const denyBodySchema = z.object({ reason: z.string().max(500).optional() }).strict();
+
+/** §5.1.3 pin. */
 export type PostStaffRequestsDenyBodyConformance = Expect<
   Equal<z.input<typeof denyBodySchema>, PostStaffRequestsDenyRequest>
 >;
@@ -241,7 +271,7 @@ export function registerStaffRequestsRoute(
           // 2. Branch on category.
           if (row.category === 'board-and-train') {
             // Staff approve dates and a trainer; nothing is booked until her yes.
-            const approval = await validateBoardTrainApproval(tx, body, row, now);
+            const approval = await validateBoardTrainTerms(tx, body, row, now, 'approve');
             // A1: the dogs' locks, then a removed dog, then another stay (design § 14).
             const dogIds = await readRequestDogIds(tx, id);
             await lockRequestDogs(tx, dogIds.allDogIds);
@@ -258,33 +288,23 @@ export function registerStaffRequestsRoute(
               dropoffAt: approval.dropoffAt,
               pickupAt: approval.pickupAt,
               priceCents: approval.priceCents,
+              staffNote: noteOrNone(body.notes),
             });
-            const dogName = (await dogsRepository.findNamesByIds([row.leadDogId], tx)).get(
-              row.leadDogId,
-            );
-            // #50: queued, so the next tick writes her feed row AND pushes it.
-            await enqueueApprovalNotice(tx, {
+            const notice = boardTrainApprovedNotice({
               requestId: id,
-              ownerId: row.ownerId,
-              type: 'request-approved',
-              title: 'Board & Train approved',
-              body:
-                `${approval.trainer.name} can take ${dogName ?? 'your dog'} ` +
-                `${chicagoDay(approval.dropoffAt)} – ${chicagoDay(approval.pickupAt)}. Tap to confirm.`,
-              deepLinkPath: deepLinkToPath({
-                kind: 'request',
-                id,
-                params: { category: 'board-and-train' },
-              }),
-              deepLinkKind: 'request',
-              deepLinkId: id,
-              dogId: row.leadDogId,
-              now,
+              trainer: approval.trainer.name,
+              dogNames: await namesInOrder(tx, dogIds),
+              dropoffAt: approval.dropoffAt,
+              pickupAt: approval.pickupAt,
             });
+            await tell(tx, row, now, notice);
           } else if (row.category === 'private-lesson') {
             // Staff confirm one of her times, and that books it.
             const lesson = await validateLessonApproval(tx, body, row, now);
             const quotedPriceCents = lesson.trainer.lessonPriceCents as number;
+            // #103: it refuses nothing new (a clash is the portal's warning, and staff may book
+            // over it), but a suggestion or a yes judging this hour now waits for it.
+            await lockTrainer(tx, lesson.trainer.id);
             // A1.2: a removed dog (a lesson sits inside a day: no stay guard, no dog lock).
             const dogIds = await readRequestDogIds(tx, id);
             await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
@@ -297,9 +317,13 @@ export function registerStaffRequestsRoute(
               quotedPriceCents,
               approvedByStaffId: principal.staffId,
               now,
-              noticeBody:
-                `Booked: ${chicagoDayTime(lesson.scheduledAt)} with ${lesson.trainer.name}, ` +
-                `${dollars(quotedPriceCents)}, paid after.`,
+              notice: (bookingId) =>
+                lessonBookedNotice({
+                  bookingId,
+                  at: lesson.scheduledAt,
+                  trainer: lesson.trainer.name,
+                  priceCents: quotedPriceCents,
+                }),
             });
           } else if (row.category === 'boarding') {
             const stay = validateBoardingApproval(body, row);
@@ -314,7 +338,8 @@ export function registerStaffRequestsRoute(
               stayPickupAt: stay.pickupAt,
               approvedByStaffId: principal.staffId,
               now,
-              noticeBody: boardingNoticeBody(stay.scheduledAt),
+              notice: (bookingId) =>
+                boardingBookedNotice({ bookingId, startsAt: stay.scheduledAt }),
             });
           } else {
             // A day program books and pays at POST /bookings, and staff
@@ -343,12 +368,121 @@ export function registerStaffRequestsRoute(
     },
   );
 
+  // --- POST /staff/requests/:id/counter -----------------------------------
+  //
+  // Staff suggest their own time, place or dates (9.3.0-pre.3; her #55, #98, #103). It books
+  // nothing and moves $0: the request waits for the family's yes, which names this suggestion
+  // (`countered_at`). It replaces an earlier suggestion, or an approval she has not answered.
+  app.post(
+    '/staff/requests/:id/counter',
+    { preHandler: [authHook] },
+    async (request): Promise<PendingRequestWire> => {
+      const principal = requirePrincipal(request);
+      requireStaff(principal, 'suggest terms on pending requests');
+      const { id } = parseUuidParam(request.params);
+      const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      const body = parseOrThrow(counterBodySchema, request.body ?? {}, 'body');
+
+      const outcome = await withMutation<PendingRequestWire>(
+        {
+          principal,
+          idempotencyKey,
+          endpoint: 'POST /staff/requests/:id/counter',
+          requestHash: hashRequestBody({ id, ...body }),
+          keysToInvalidate: () => [],
+        },
+        async (tx) => {
+          const row = await requestsRepository.lockById(tx, id);
+          if (row === undefined || row.expiredAt !== null) {
+            throw new ApiError('not_found', `pending request ${id} not found`);
+          }
+          if (row.status !== 'submitted' && row.status !== 'approved-awaiting-payment') {
+            throw new ApiError(
+              'conflict',
+              `pending request ${id} is ${row.status} and cannot be answered`,
+            );
+          }
+          if (!isRequestService(row.category)) {
+            refuse(`a ${row.category} request takes no suggestion: approve it or deny it`);
+          }
+          const now = nowFactory();
+          const dogIds = await readRequestDogIds(tx, id);
+          const dogNames = await namesInOrder(tx, dogIds);
+          const stored = {
+            counteredAt: nextCounteredAt(row, now),
+            approvedByStaffId: principal.staffId,
+            staffNote: noteOrNone(body.notes),
+          };
+
+          let notice: RequestNotice;
+          if (row.category === 'private-lesson') {
+            const lesson = await validateLessonSuggestion(tx, body, row, now);
+            await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
+            await lockTrainer(tx, lesson.trainer.id);
+            await assertTrainerFree(tx, {
+              trainer: lesson.trainer,
+              start: lesson.scheduledAt,
+              durationMinutes: lesson.durationMinutes,
+              reader: 'staff',
+            });
+            await requestsRepository.markCountered(tx, id, {
+              ...stored,
+              trainerStaffId: lesson.trainer.id,
+              priceCents: lesson.trainer.lessonPriceCents as number,
+              terms: { kind: 'lesson', ...lesson },
+            });
+            notice = lessonSuggestedNotice({
+              requestId: id,
+              trainer: lesson.trainer.name,
+              dogNames,
+              at: lesson.scheduledAt,
+              herTime: lesson.herTime,
+              place: lesson.address.lessonAddressLine1,
+            });
+          } else {
+            const stay = await validateBoardTrainTerms(tx, body, row, now, 'suggest');
+            await lockRequestDogs(tx, dogIds.allDogIds);
+            await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
+            await assertNoStayOverlap(tx, {
+              dogIds: dogIds.allDogIds,
+              dropoffAt: stay.dropoffAt,
+              pickupAt: stay.pickupAt,
+              at: 'approve',
+            });
+            await requestsRepository.markCountered(tx, id, {
+              ...stored,
+              trainerStaffId: stay.trainer.id,
+              priceCents: stay.priceCents,
+              terms: { kind: 'stay', dropoffAt: stay.dropoffAt, pickupAt: stay.pickupAt },
+            });
+            notice = boardTrainSuggestedNotice({
+              requestId: id,
+              trainer: stay.trainer.name,
+              dogNames,
+              dropoffAt: stay.dropoffAt,
+              pickupAt: stay.pickupAt,
+            });
+          }
+          await tell(tx, row, now, notice);
+
+          const updated = await requestsRepository.findFullByIdInTx(tx, id);
+          if (updated === undefined) {
+            throw new Error(`counter ${id}: row vanished before re-fetch`);
+          }
+          return { status: 200, body: await wireOneRequest(tx, updated, 'staff') };
+        },
+      );
+      return outcome.body;
+    },
+  );
+
   // --- POST /staff/requests/:id/deny --------------------------------------
   //
   // Staff portal denial. Sets status='cancelled' (the enum has no
   // 'denied' state — see HANDOFF) + stamps approved_by_staff_id so the
   // wire-shape distinguishes staff-deny from owner self-cancel. From 9.0.0 it also takes
-  // back a Board & Train waiting on her yes (A13), under the lock her yes takes.
+  // back an answer waiting on her yes (A13; a suggestion too, 9.3.0-pre.3), under the lock
+  // her yes takes. The reason is kept as the school's note, and she is told (#103).
   app.post(
     '/staff/requests/:id/deny',
     { preHandler: [authHook] },
@@ -372,8 +506,7 @@ export function registerStaffRequestsRoute(
           if (row === undefined || row.expiredAt !== null) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
-          const takeBack =
-            row.category === 'board-and-train' && row.status === 'approved-awaiting-payment';
+          const takeBack = row.status === 'approved-awaiting-payment';
           if (row.status !== 'submitted' && !takeBack) {
             throw new ApiError(
               'conflict',
@@ -381,12 +514,14 @@ export function registerStaffRequestsRoute(
             );
           }
 
+          const reason = noteOrNone(body.reason);
           await requestsRepository.markCancelled(tx, id, {
+            closedBy: 'school',
             approvedByStaffId: principal.staffId,
+            staffNote: reason,
           });
-          // #50 fix 1: a Board & Train taken back before the tick must not buzz "Tap to
-          // confirm"; its still-pending approval notice is cancelled with it.
-          await cancelApprovalNotice(tx, id);
+          const dogNames = await namesInOrder(tx, await readRequestDogIds(tx, id));
+          await tell(tx, row, nowFactory(), closedNotice(row, dogNames, reason));
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {
@@ -408,24 +543,38 @@ function refuse(message: string): never {
   throw new ApiError('invalid_payload', message);
 }
 
+/** The school's two answers that name terms: approve one of hers, or suggest its own. */
+type Answer = 'approve' | 'suggest';
+
+/** "… when {this} a private-lesson request". */
+const ANSWERING: Record<Answer, string> = { approve: 'approving', suggest: 'suggesting terms on' };
+
+type AnswerBody = ApproveBody & CounterBody;
+
 /** Refuse each key a category does not take (9.0.0, A3; notes mechanic 4). */
 function refuseKeys(
-  body: ApproveBody,
-  keys: readonly (keyof ApproveBody)[],
+  body: AnswerBody,
+  keys: readonly (keyof AnswerBody)[],
   category: string,
   why: string,
+  answer: Answer = 'approve',
 ): void {
   for (const key of keys) {
     if (body[key] !== undefined) {
-      refuse(`${key} is not taken when approving a ${category} request: ${why}`);
+      refuse(`${key} is not taken when ${ANSWERING[answer]} a ${category} request: ${why}`);
     }
   }
 }
 
+/** Whether `at` is one of her own `preferred_dates` (the same instant). */
+async function isOneOfHerTimes(tx: Tx, requestId: string, at: Date): Promise<boolean> {
+  const dates = await requestsRepository.findPreferredDatesByRequestIds([requestId], tx);
+  return dates.some((d) => pgTimestampToDate(d.preferredAt).getTime() === at.getTime());
+}
+
 /**
- * The instant staff chose is one of her own `preferred_dates` (the same instant) and
- * still ahead (at or before now is 422, DECISIONS 463(1)): staff approve one of the
- * family's own times, and there is no counter offer (her edit is the road).
+ * The instant staff approve is one of her own times and still ahead (at or before now is
+ * 422, DECISIONS 463(1)). One of the school's own is a suggestion (the counter).
  */
 async function assertOneOfHerTimes(
   tx: Tx,
@@ -434,9 +583,7 @@ async function assertOneOfHerTimes(
   at: Date,
   now: Date,
 ): Promise<void> {
-  const dates = await requestsRepository.findPreferredDatesByRequestIds([requestId], tx);
-  const hers = dates.some((d) => pgTimestampToDate(d.preferredAt).getTime() === at.getTime());
-  if (!hers) {
+  if (!(await isOneOfHerTimes(tx, requestId, at))) {
     refuse(`${key} must be one of the family's preferred_dates`);
   }
   if (at.getTime() <= now.getTime()) {
@@ -454,12 +601,13 @@ async function assertOneOfHerTimes(
  */
 async function assertTrainer(
   tx: Tx,
-  body: ApproveBody,
+  body: Pick<AnswerBody, 'trainer_staff_id'>,
   row: PendingRequestFullRow,
   category: RequestServiceCategory,
+  answer: Answer = 'approve',
 ): Promise<TrainerRow> {
   if (body.trainer_staff_id === undefined) {
-    refuse(`trainer_staff_id is required when approving a ${category} request`);
+    refuse(`trainer_staff_id is required when ${ANSWERING[answer]} a ${category} request`);
   }
   const trainer = await staffRepository.findTrainer(tx, body.trainer_staff_id, { lock: true });
   if (trainer === undefined || !trainerServes(trainer, category)) {
@@ -473,9 +621,15 @@ async function assertTrainer(
   if (named !== undefined && named.id !== trainer.id) {
     // Fable b1 N1: when she no longer serves, approving with her is refused above, so the
     // sentence must not send staff there.
+    const withHer =
+      answer === 'approve'
+        ? 'approve'
+        : category === 'private-lesson'
+          ? 'suggest a time'
+          : 'suggest dates';
     refuse(
       trainerServes(named, category)
-        ? `this family asked for ${named.name}: approve with ${named.name}, or ask them to edit the request`
+        ? `this family asked for ${named.name}: ${withHer} with ${named.name}, or ask them to edit the request`
         : `this family asked for ${named.name}, who no longer takes ${category === 'private-lesson' ? 'lessons' : 'Board & Train'}: ask them to edit the request, or deny it`,
     );
   }
@@ -521,7 +675,73 @@ async function validateLessonApproval(
   };
 }
 
-interface BoardTrainApproval {
+interface LessonSuggestion {
+  scheduledAt: Date;
+  location: LocationKey;
+  trainer: TrainerRow;
+  durationMinutes: number;
+  /** The place staff suggest; none: hers stands. */
+  address: LessonAddressColumns;
+  /** `scheduledAt` is one of the times she sent, so only the place is new. */
+  herTime: boolean;
+}
+
+/**
+ * A private lesson on the school's own terms (9.3.0-pre.3; her #55, #98): `scheduled_at` ahead and
+ * inside the horizon, `location` required, a priced trainer per `assertTrainer`. One of her own
+ * times needs a place with it: her own time at her own place is an approve. Her own place, sent
+ * back part for part, is no place (r6 L3), so her home is never relabelled a public spot.
+ */
+async function validateLessonSuggestion(
+  tx: Tx,
+  body: CounterBody,
+  row: PendingRequestFullRow,
+  now: Date,
+): Promise<LessonSuggestion> {
+  refuseKeys(
+    body,
+    ['pickup_at', 'dropoff_at'],
+    'private-lesson',
+    'a lesson has no stay window',
+    'suggest',
+  );
+  if (body.scheduled_at === undefined) {
+    refuse('scheduled_at is required when suggesting terms on a private-lesson request');
+  }
+  const sent =
+    body.lesson_address === undefined ? NO_LESSON_ADDRESS : normalizeLessonAddress(body.lesson_address);
+  const address = sameLessonAddress(sent, lessonAddressColumnsOf(row)) ? NO_LESSON_ADDRESS : sent;
+  const scheduledAt = new Date(body.scheduled_at);
+  await assertDatesWithinWindow(tx, 'scheduled_at', [body.scheduled_at], now);
+  const herTime = await isOneOfHerTimes(tx, row.id, scheduledAt);
+  if (herTime && address.lessonAddressLine1 === null) {
+    refuse(
+      "scheduled_at is one of the family's own times: confirm it instead, or suggest another place with it",
+    );
+  }
+  if (body.location === undefined) {
+    refuse('location is required when suggesting terms on a private-lesson request');
+  }
+  return {
+    scheduledAt,
+    location: body.location,
+    trainer: await assertTrainer(tx, body, row, 'private-lesson', 'suggest'),
+    durationMinutes: body.duration_minutes ?? DEFAULT_LESSON_MINUTES,
+    address,
+    herTime,
+  };
+}
+
+/**
+ * When this suggestion was made: now, or a millisecond after the last one, so two never carry one
+ * instant whatever the clock does, and her yes can name exactly one (#55 r2 L5). Under the row lock.
+ */
+function nextCounteredAt(row: PendingRequestFullRow, now: Date): Date {
+  if (row.counteredAt === null) return now;
+  return new Date(Math.max(now.getTime(), pgTimestampToDate(row.counteredAt).getTime() + 1));
+}
+
+interface BoardTrainTerms {
   dropoffAt: Date;
   pickupAt: Date;
   trainer: TrainerRow;
@@ -529,24 +749,25 @@ interface BoardTrainApproval {
 }
 
 /**
- * Board & Train (9.0.0, A3): `dropoff_at` one of her starts and ahead, `pickup_at` after
- * it and on a later Chicago day (at least one night, design § 14 A1 item 3; the cue transfer
- * session), an eligible `trainer_staff_id` per `assertTrainer`, and
- * the two-week program. `scheduled_at`, `location`, `duration_minutes` and `notes` are
- * refused: nothing stores them, because the stay starts at `dropoff_at`, at her home
- * campus, from her yes.
+ * Board & Train (9.0.0, A3): `dropoff_at` ahead, and one of her starts when approved or none of
+ * them when suggested (9.3.0-pre.3); `pickup_at` after it and on a later Chicago day (at least one
+ * night, design § 14 A1 item 3; the cue transfer session), an eligible `trainer_staff_id` per
+ * `assertTrainer`, and the two-week program. A lesson's keys are refused: nothing stores them,
+ * because the stay starts at `dropoff_at`, at her home campus, from her yes.
  */
-async function validateBoardTrainApproval(
+async function validateBoardTrainTerms(
   tx: Tx,
-  body: ApproveBody,
+  body: AnswerBody,
   row: PendingRequestFullRow,
   now: Date,
-): Promise<BoardTrainApproval> {
+  answer: Answer,
+): Promise<BoardTrainTerms> {
   refuseKeys(
     body,
-    ['scheduled_at', 'location', 'duration_minutes', 'notes'],
+    ['scheduled_at', 'location', 'duration_minutes', 'lesson_address'],
     'board-and-train',
     "the stay starts at dropoff_at, at the family's home campus, from their yes",
+    answer,
   );
   if (row.lengthWeeks !== BOARD_TRAIN_WEEKS) {
     refuse(
@@ -556,12 +777,19 @@ async function validateBoardTrainApproval(
     );
   }
   if (body.dropoff_at === undefined) {
-    refuse('dropoff_at is required when approving a board-and-train request');
+    refuse(`dropoff_at is required when ${ANSWERING[answer]} a board-and-train request`);
   }
   const dropoffAt = new Date(body.dropoff_at);
-  await assertOneOfHerTimes(tx, row.id, 'dropoff_at', dropoffAt, now);
+  if (answer === 'approve') {
+    await assertOneOfHerTimes(tx, row.id, 'dropoff_at', dropoffAt, now);
+  } else {
+    await assertDatesWithinWindow(tx, 'dropoff_at', [body.dropoff_at], now);
+    if (await isOneOfHerTimes(tx, row.id, dropoffAt)) {
+      refuse("dropoff_at is one of the family's own starts: approve it instead");
+    }
+  }
   if (body.pickup_at === undefined) {
-    refuse('pickup_at is required when approving a board-and-train request');
+    refuse(`pickup_at is required when ${ANSWERING[answer]} a board-and-train request`);
   }
   const pickupAt = new Date(body.pickup_at);
   // A1 item 3 (wire 9.0.0 v3): at least one night, on Chicago dates (P51 divides by nights
@@ -570,7 +798,7 @@ async function validateBoardTrainApproval(
   if (bucketToChicagoDate(pickupAt) <= bucketToChicagoDate(dropoffAt)) {
     refuse('The hand-back must be on a later day than the drop-off.');
   }
-  const trainer = await assertTrainer(tx, body, row, 'board-and-train');
+  const trainer = await assertTrainer(tx, body, row, 'board-and-train', answer);
   return {
     dropoffAt,
     pickupAt,
@@ -639,7 +867,7 @@ async function bookOnApproval(
     approvedByStaffId: string;
     /** The approve's clock: her notice is due at once. */
     now: Date;
-    noticeBody: string;
+    notice: (bookingId: string) => RequestNotice;
   },
 ): Promise<void> {
   const category = row.category as 'private-lesson' | 'boarding';
@@ -692,22 +920,65 @@ async function bookOnApproval(
     convertedBookingId: inserted.id,
   });
 
-  // Queue the booking-confirmed notice (#50): the next tick writes her feed row (the FE bell
-  // popover reads `notifications.received_at` DESC, so it tops her feed) and pushes it to her
-  // phone under her push settings. The queue carries the lead dog, as the reminders above do.
+  await tell(tx, row, args.now, args.notice(inserted.id), inserted.id);
+}
+
+// ---- what she is told ------------------------------------------------------
+
+/**
+ * Queue this answer for her (#50): the next tick writes her feed row and pushes it to her phone
+ * under her push settings. The queue carries the lead dog, as a booking's reminders do.
+ */
+async function tell(
+  tx: Tx,
+  row: PendingRequestFullRow,
+  now: Date,
+  notice: RequestNotice,
+  bookingId?: string,
+): Promise<void> {
   await enqueueApprovalNotice(tx, {
+    ...notice,
     requestId: row.id,
     ownerId: row.ownerId,
-    type: 'booking-confirmed',
-    title: 'Booking confirmed!',
-    body: args.noticeBody,
-    deepLinkPath: deepLinkToPath({ kind: 'booking', id: inserted.id }),
-    deepLinkKind: 'booking',
-    deepLinkId: inserted.id,
     dogId: row.leadDogId,
-    bookingId: inserted.id,
-    now: args.now,
+    bookingId: bookingId ?? null,
+    now,
   });
+}
+
+/** A decline, or the taking back of the lesson time or the dates that waited for her yes. */
+function closedNotice(
+  row: PendingRequestFullRow,
+  dogNames: readonly string[],
+  reason: string | null,
+): RequestNotice {
+  const told = { requestId: row.id, dogNames, reason };
+  if (row.approvedScheduledAt !== null) {
+    return lessonTakenBackNotice({
+      ...told,
+      at: pgTimestampToDate(row.approvedScheduledAt),
+      place: row.approvedLessonAddressLine1,
+    });
+  }
+  if (row.approvedDropoffAt !== null && row.approvedPickupAt !== null) {
+    return boardTrainTakenBackNotice({
+      ...told,
+      dropoffAt: pgTimestampToDate(row.approvedDropoffAt),
+      pickupAt: pgTimestampToDate(row.approvedPickupAt),
+    });
+  }
+  return requestDeclinedNotice({ ...told, category: row.category });
+}
+
+/** Every dog on the request by name, lead first. */
+async function namesInOrder(tx: Tx, dogs: RequestDogIds): Promise<string[]> {
+  const names = await dogsRepository.findNamesByIds(dogs.allDogIds, tx);
+  return dogs.allDogIds.map((id) => names.get(id)).filter((name): name is string => name !== undefined);
+}
+
+/** The school's note as it is kept: trimmed, and an empty one is none. */
+function noteOrNone(note: string | undefined): string | null {
+  return note?.trim() || null;
 }
 
 // ---- helpers ---------------------------------------------------------
@@ -761,20 +1032,6 @@ async function setBoardingStayWindow(
       pickupAt: args.pickupAt.toISOString(),
     })
     .where(eq(bookings.id, bookingId));
-}
-
-/**
- * Boarding's notice body, unchanged. A lesson's names its time, trainer and price
- * instead (9.0.0; the approve arm above): it replaced "Your private lesson on Dec 5 is
- * confirmed."
- */
-function boardingNoticeBody(scheduledAt: Date): string {
-  const when = scheduledAt.toLocaleDateString('en-US', {
-    timeZone: 'America/Chicago',
-    month: 'short',
-    day: 'numeric',
-  });
-  return `Your boarding stay starting ${when} is confirmed.`;
 }
 
 function parseUuidParam(params: unknown): { id: string } {

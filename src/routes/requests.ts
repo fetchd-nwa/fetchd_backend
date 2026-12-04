@@ -12,12 +12,9 @@ import type { PatchRequestsRequest, PostRequestsRequest } from '../contracts/wir
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import {
   alreadyRequestedError,
-  beyondBookingHorizonError,
   evaluationRequiredError,
   type UnpassedEvaluationStatus,
 } from '../lib/bookingErrors.js';
-import { lastBookableDate } from '../lib/bookingHorizon.js';
-import { bucketToChicagoDate } from '../lib/chicagoDate.js';
 import { cancelApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { ApiError } from '../lib/errors.js';
 import {
@@ -33,6 +30,7 @@ import {
   isRequestService,
   validateStaffPreference,
 } from '../lib/requestServices.js';
+import { assertDatesWithinWindow } from '../lib/requestWindow.js';
 import { type PendingRequestWire } from '../lib/requestWire.js';
 import { uuidId } from '../lib/uuidId.js';
 import { sortRequestsBySubmittedAt, wireManyRequests } from '../lib/wireManyRequests.js';
@@ -319,7 +317,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           await assertServiceOffered(tx, principal.ownerId, parsed.category);
 
           // 1c. The preferred dates, on the clock and the horizon.
-          await assertPreferredDatesWithinWindow(tx, parsed.preferredDates, nowFactory());
+          await assertDatesWithinWindow(tx, 'preferred_dates entry', parsed.preferredDates, nowFactory());
 
           // 1d. A lesson's or B&T's trainer preference (9.0.0, A4): 'any', or a live
           //     staffer who serves the category; omitted means anyone. It reads
@@ -420,8 +418,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
   // Day 12 owner-side request edit. Allowed fields: preferred_dates,
   // notes, focus, length_weeks. Identity fields (category, lead_dog_id,
   // additional_dog_ids) are LOCKED — the owner re-submits if those
-  // change. State-machine guard: only requests at status='submitted' are
-  // editable; once converted/approved/cancelled an edit is 409. From 9.0.0 the edit
+  // change. State-machine guard: only requests at status='submitted', or with a
+  // suggestion waiting for her (9.3.0-pre.3), are editable; once
+  // converted/approved/cancelled an edit is 409. From 9.0.0 the edit
   // keeps POST's rules for its category (A4) and reads the row under its lock, the
   // one the staff approve takes, so an edit racing an approve has one winner.
   app.patch(
@@ -452,10 +451,11 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
 
-          // 2. State-machine guard — only 'submitted' is editable. The
-          //    other states are observable but immutable from the
-          //    owner's side.
-          if (row.status !== 'submitted') {
+          // 2. State-machine guard — editable while 'submitted', or while the school's
+          //    suggestion waits for her (9.3.0-pre.3, #55 B7). The other states, an approval
+          //    of her own dates among them, are observable but immutable from her side.
+          const suggested = row.status === 'approved-awaiting-payment' && row.counteredAt !== null;
+          if (row.status !== 'submitted' && !suggested) {
             throw new ApiError(
               'conflict',
               `pending request ${id} is ${row.status} and cannot be edited`,
@@ -464,7 +464,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
 
           // 2b. The preferred dates, as on POST (one validator).
           if (parsed.preferredDates !== undefined) {
-            await assertPreferredDatesWithinWindow(tx, parsed.preferredDates, nowFactory());
+            await assertDatesWithinWindow(tx, 'preferred_dates entry', parsed.preferredDates, nowFactory());
           }
 
           // 3. Apply the partial update + (optionally) replace preferred
@@ -503,6 +503,13 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             typeof parsed.staffPreference === 'string' && isRequestService(row.category)
               ? await validateStaffPreference(tx, row.category, parsed.staffPreference)
               : parsed.staffPreference;
+
+          // 2e. Her edit answers the suggestion: it goes, with its notice if the tick has not
+          //     sent it, and the request waits for the school again.
+          if (suggested) {
+            await requestsRepository.clearCounter(tx, id);
+            await cancelApprovalNotice(tx, id);
+          }
 
           await requestsRepository.update(tx, id, {
             notesPerDog: parsed.notesPerDog,
@@ -572,9 +579,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             );
           }
 
-          await requestsRepository.markCancelled(tx, id);
-          // #50 fix 1: a Board & Train she withdraws before the tick must not buzz "Tap to
-          // confirm"; its still-pending approval notice is cancelled with it.
+          await requestsRepository.markCancelled(tx, id, { closedBy: 'family' });
+          // #50 fix 1: an answer she withdraws from before the tick must not buzz her; its
+          // still-pending notice is cancelled with it.
           await cancelApprovalNotice(tx, id);
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
@@ -647,28 +654,6 @@ function assertPreferredDatesDistinct(dates: readonly string[]): void {
       throw new ApiError('invalid_payload', `preferred_dates contains duplicate ${iso}`);
     }
     seen.add(iso);
-  }
-}
-
-/**
- * Every preferred date is in the future (`invalid_payload`) and no later than the
- * horizon (`beyond_booking_horizon`), reckoned on the Chicago day the instant falls
- * on, as `POST /bookings` reckons it. Shared by POST + PATCH. It reads the clock and
- * a setting, so it runs inside `withMutation`, after the claim (DECISIONS 128(a)).
- */
-async function assertPreferredDatesWithinWindow(
-  tx: Tx,
-  dates: readonly string[],
-  now: Date,
-): Promise<void> {
-  const { booking_horizon_months: months } = await settingsRepository.dayGlobal(tx);
-  const last = lastBookableDate(now, months);
-  for (const iso of dates) {
-    if (Date.parse(iso) <= now.getTime()) {
-      throw new ApiError('invalid_payload', `preferred_dates entry ${iso} is in the past`);
-    }
-    const date = bucketToChicagoDate(iso);
-    if (date > last) throw beyondBookingHorizonError(date, last);
   }
 }
 

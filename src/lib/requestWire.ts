@@ -2,10 +2,12 @@ import { pgTimestampToIso } from './pgTimestamp.js';
 import type { ServiceCategory } from './bookingBucket.js';
 import {
   requestAddressForReader,
+  suggestedAddressOf,
+  toLessonAddressWire,
   type LessonAddressColumns,
   type LessonAddressViewer,
 } from './lessonAddress.js';
-import { requestStatus } from '../db/schema/schema.js';
+import { requestStatus, type LocationKey } from '../db/schema/schema.js';
 import type {
   PendingRequestNotesWire,
   PendingRequestFocusWire,
@@ -40,9 +42,11 @@ import type {
  *     `approved_price_cents?` (9.0.0, A6) — a Board & Train's approval, omit-on-null.
  *   - `lesson_address?` (9.3.0-pre.2, her #45) — where a lesson happens, as she sent it,
  *     through THE staff read rule (`requestAddressForReader`): her own reads always carry it,
- *     a staff read only while the request is `'submitted'`. The viewer is a required
- *     argument all the way up (`wireManyRequests`, `wireOneRequest`), so `typecheck` names
- *     every caller.
+ *     a staff read only while the request is `'submitted'` or a suggestion waits for her. The
+ *     viewer is a required argument all the way up (`wireManyRequests`, `wireOneRequest`), so
+ *     `typecheck` names every caller.
+ *   - `countered_at?`, the four lesson terms, `staff_note?`, `closed_by?` (9.3.0-pre.3, her #55,
+ *     #98 and #103): the school's answer, omit-on-null. `notice_seq` is never on the wire.
  */
 export type RequestStatus = (typeof requestStatus.enumValues)[number];
 
@@ -73,6 +77,18 @@ export interface PendingRequestRowForWire extends LessonAddressColumns {
   approvedDropoffAt: string | null;
   approvedPickupAt: string | null;
   approvedPriceCents: number | null;
+  // M5.37 (wire 9.3.0-pre.3): the school's suggestion, its note, and who closed the request.
+  counteredAt: string | null;
+  approvedScheduledAt: string | null;
+  approvedDurationMinutes: number | null;
+  approvedLocation: LocationKey | null;
+  approvedLessonAddressLine1: string | null;
+  approvedLessonAddressLine2: string | null;
+  approvedLessonAddressCity: string | null;
+  approvedLessonAddressState: string | null;
+  approvedLessonAddressZip: string | null;
+  staffNote: string | null;
+  closedBy: 'school' | 'family' | 'clock' | null;
 }
 
 /** Lead + additional dog ids for one request, sorted for snapshot stability. */
@@ -130,7 +146,7 @@ export function toRequestWire(
   // or denied; absent ⇒ the owner self-cancelled, or nobody has acted yet.
   if (row.approvedByStaffId !== null) wire.approved_by_staff_id = row.approvedByStaffId;
   if (row.convertedBookingId !== null) wire.converted_booking_id = row.convertedBookingId;
-  // 9.0.0 (A6): what staff approved for a Board & Train, kept after her yes and after a
+  // 9.0.0 (A6): what staff approved or suggested, kept after her yes and after a
   // cancel. The trainer's name is the staff row's, expired or not: it is what was approved.
   if (row.approvedTrainerStaffId !== null && approvedTrainerName !== undefined) {
     wire.approved_trainer = { staff_id: row.approvedTrainerStaffId, name: approvedTrainerName };
@@ -138,6 +154,18 @@ export function toRequestWire(
   if (row.approvedDropoffAt !== null) wire.approved_dropoff_at = pgTimestampToIso(row.approvedDropoffAt);
   if (row.approvedPickupAt !== null) wire.approved_pickup_at = pgTimestampToIso(row.approvedPickupAt);
   if (row.approvedPriceCents !== null) wire.approved_price_cents = row.approvedPriceCents;
+  if (row.counteredAt !== null) wire.countered_at = pgTimestampToIso(row.counteredAt);
+  if (row.approvedScheduledAt !== null) {
+    wire.approved_scheduled_at = pgTimestampToIso(row.approvedScheduledAt);
+  }
+  if (row.approvedDurationMinutes !== null) {
+    wire.approved_duration_minutes = row.approvedDurationMinutes;
+  }
+  if (row.approvedLocation !== null) wire.approved_location = row.approvedLocation;
+  const suggestedAddress = toLessonAddressWire(suggestedAddressOf(row));
+  if (suggestedAddress !== undefined) wire.approved_lesson_address = suggestedAddress;
+  if (row.staffNote !== null) wire.staff_note = row.staffNote;
+  if (row.closedBy !== null) wire.closed_by = row.closedBy;
   return wire;
 }
 

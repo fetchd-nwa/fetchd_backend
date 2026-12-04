@@ -30,6 +30,7 @@ import { requireStaff } from '../lib/principalNarrows.js';
  * A lesson carries `lesson_setting` and, through THE staff read rule, `lesson_address`
  * (9.3.0-pre.2, her #45): its place only while the lesson's Chicago start day is today or
  * later on this route's clock (a cancelled one is not listed). A Board & Train carries neither.
+ * Either carries its `notes` (9.3.0-pre.3, #55 B8): the school's note, omitted when none.
  */
 export interface StaffServiceBookingsRouteOptions extends AuthRouteOptions {
   /** Injectable clock for the staff address rule, as `staffBookings.ts` has. Default: real. */
@@ -101,6 +102,7 @@ export function registerStaffServiceBookingsRoute(
           ...(row.location !== null ? { location: row.location } : {}),
           ...(lesson && row.lessonSetting !== null ? { lesson_setting: row.lessonSetting } : {}),
           ...(lessonAddress !== undefined ? { lesson_address: lessonAddress } : {}),
+          ...(row.notes !== null ? { notes: row.notes } : {}),
         };
       });
     },

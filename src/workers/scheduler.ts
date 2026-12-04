@@ -7,7 +7,7 @@ import {
   scheduledNotificationsRepository,
   type ScheduledNotificationRow,
 } from '../db/repositories/scheduledNotificationsRepository.js';
-import { APPROVAL_NOTICE_TRIGGER, approvalNoticeKey } from '../lib/enqueueApprovalNotice.js';
+import { APPROVAL_NOTICE_TRIGGER, requestIdOfNoticeKey } from '../lib/enqueueApprovalNotice.js';
 import { liveDogsLeadFirst } from '../lib/orderRows.js';
 import { shouldSkipPush } from '../lib/pushPreferences.js';
 import type { NotificationPushData } from '../contracts/wire.js';
@@ -777,10 +777,10 @@ async function deliverOne(
 
 /**
  * The dogs her feed row names. A queued row carries one dog (`dog_id`, the reminders' D3 lead
- * rule), and that is what the row names — except her approval notice (#50 fix 1, F2 / Opus
- * M1), which names every dog, as its feed row did when the approve wrote it (`7f55815`): a
- * lesson's or a stay's reads the dogs still on its booking, lead first, as the cancel notice
- * does; a Board & Train's, booked only at her yes, reads the request's dogs, lead first. Read
+ * rule), and that is what the row names — except an answer on her request (#50 fix 1, F2 / Opus
+ * M1), which names every dog, as its feed row did when the approve wrote it (`7f55815`): one that
+ * made a booking reads the dogs still on it, lead first, as the cancel notice does; any other
+ * reads the request's dogs, lead first. Read
  * at send, in the tick's transaction. Never throws on an empty read: it falls back to the
  * queued dog, so a row cannot park over its avatars.
  */
@@ -790,9 +790,8 @@ async function feedRowDogIds(tx: Tx, row: ScheduledNotificationRow): Promise<str
   if (row.bookingId !== null) {
     return (await liveDogsLeadFirst(tx, [row.bookingId])).get(row.bookingId) ?? queued;
   }
-  const keyPrefix = approvalNoticeKey('');
-  if (row.dedupeKey === null || !row.dedupeKey.startsWith(keyPrefix)) return queued;
-  const requestId = row.dedupeKey.slice(keyPrefix.length);
+  const requestId = requestIdOfNoticeKey(row.dedupeKey);
+  if (requestId === undefined) return queued;
   const dogs = (await requestsRepository.findDogsByRequestIds([requestId], tx))
     .sort((a, b) => Number(b.isLead) - Number(a.isLead) || a.dogId.localeCompare(b.dogId))
     .map((d) => d.dogId);
