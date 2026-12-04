@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
+import type { PendingRequestWire } from '../../src/contracts/wire.js';
 import { registerRequestsRoute } from '../../src/routes/requests.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import {
@@ -190,6 +191,120 @@ test('GET /requests/<malformed id> returns 400 bad_request', SKIP_WHEN_NO_DB, as
   assert.equal(res.statusCode, 400);
   const body = res.json() as { error?: { code?: string } };
   assert.equal(body.error?.code, 'bad_request');
+});
+
+// ── 9.3.0-pre.3 (her #55 and #103): her edit of a suggestion, and who closed a request ───────
+
+describe('#103 S1: her edit of a suggestion, and who closed a request', () => {
+  registerRequestServicesOn();
+  afterEach(rs.clearRequestServiceRows);
+
+  test('her edit of a suggested lesson saves, drops every part of the suggestion, and waits for the school again', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson', lessonSetting: 'home' });
+    rs.answered(
+      await rs.counterLesson(id, { lesson_address: rs.WILSON_PARK, notes: 'Bring treats.' }),
+    );
+    const wire = rs.answered(
+      await rs.movesNothing(() =>
+        rs.editRequest(id, { preferred_dates: [rs.LESSON_TIMES[2]], notes: { joint: 'Sundays' } }),
+      ),
+    );
+    assert.equal(wire.status, 'submitted');
+    assert.deepEqual(wire.preferred_dates, [rs.LESSON_TIMES[2]]);
+    assert.deepEqual(wire.notes, { joint: 'Sundays' });
+    assert.equal(wire.lesson_setting, 'home');
+    const row = (await rs.requestRow(id)) as Record<string, unknown>;
+    const left = Object.entries(row).filter(
+      ([key, value]) => /^(approved|countered|staffNote|closedBy)/.test(key) && value !== null,
+    );
+    assert.deepEqual(left, [], 'part of the suggestion is still on the row');
+    // The school can answer again: accept her new time.
+    assert.equal(rs.answered(await rs.approveLesson(id, { scheduled_at: rs.LESSON_TIMES[2] })).status, 'converted');
+  });
+
+  test('a suggested Board & Train takes her edit too; an approval of her own dates still refuses it', SKIP_WHEN_NO_DB, async () => {
+    const suggested = await rs.plantRequest({ category: 'board-and-train' });
+    rs.answered(await rs.counterBoardTrain(suggested));
+    const wire = rs.answered(await rs.editRequest(suggested, { preferred_dates: [rs.BT_STARTS[1]] }));
+    assert.equal(wire.status, 'submitted');
+    assert.equal('approved_dropoff_at' in wire, false);
+
+    const approved = await rs.plantRequest({ category: 'board-and-train' });
+    rs.answered(await rs.approveBoardTrain(approved));
+    const res = await rs.editRequest(approved, { preferred_dates: [rs.BT_STARTS[1]] });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.equal((await rs.requestRow(approved))?.status, 'approved-awaiting-payment');
+  });
+
+  test('an edit the route refuses leaves the suggestion standing', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const { countered_at } = rs.answered(await rs.counterLesson(id));
+    const before = await rs.requestRow(id);
+    for (const payload of [{ preferred_dates: [rs.PAST_TIME] }, { length_weeks: 2 }]) {
+      assert.equal((await rs.editRequest(id, payload)).statusCode, 422);
+    }
+    assert.deepEqual(await rs.requestRow(id), before);
+    assert.equal((await rs.confirm(id, { payload: { countered_at } })).statusCode, 200);
+  });
+
+  test("closed_by and the school's note: a decline, a take-back, a withdrawal", SKIP_WHEN_NO_DB, async () => {
+    const cases: [string, () => Promise<string>, string, string | undefined][] = [
+      [
+        'a decline with a reason',
+        async () => {
+          const id = await rs.plantRequest({ category: 'private-lesson' });
+          rs.answered(await rs.deny(id, undefined, ' Fully booked then '));
+          return id;
+        },
+        'school',
+        'Fully booked then',
+      ],
+      [
+        "a take-back with no reason: the suggestion's note is not its answer",
+        async () => {
+          const id = await rs.plantRequest({ category: 'private-lesson' });
+          rs.answered(await rs.counterLesson(id, { notes: 'Bring treats.' }));
+          rs.answered(await rs.deny(id));
+          return id;
+        },
+        'school',
+        undefined,
+      ],
+      [
+        'she withdraws a suggestion',
+        async () => {
+          const id = await rs.plantRequest({ category: 'private-lesson' });
+          rs.answered(await rs.counterLesson(id, { notes: 'Bring treats.' }));
+          rs.answered(await rs.withdraw(id));
+          return id;
+        },
+        'family',
+        'Bring treats.',
+      ],
+      [
+        'she withdraws an approved Board & Train',
+        async () => {
+          const id = await rs.plantRequest({ category: 'board-and-train' });
+          rs.answered(await rs.approveBoardTrain(id));
+          rs.answered(await rs.withdraw(id));
+          return id;
+        },
+        'family',
+        undefined,
+      ],
+    ];
+    for (const [label, close, closedBy, note] of cases) {
+      const id = await close();
+      for (const [app, url] of [
+        [rs.ownerApp(), '/requests'],
+        [rs.staffApp(), '/staff/requests?status=cancelled'],
+      ] as const) {
+        const rows = (await app.inject({ method: 'GET', url })).json() as PendingRequestWire[];
+        const row = rows.find((r) => r.id === id);
+        assert.deepEqual([row?.status, row?.closed_by, row?.staff_note], ['cancelled', closedBy, note], `${label}: ${url}`);
+      }
+    }
+  });
 });
 
 // ── P49 (wire 9.0.0; design request-services-v1 §2.2 A4) ────────────────────

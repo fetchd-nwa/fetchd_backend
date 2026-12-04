@@ -510,6 +510,18 @@ describe('the lesson arm: staff confirm one of her times, and that books it', ()
     );
   }
 
+  // #103 (R3.3): the approve refuses nothing new. Her suggestion's clash refusal is the counter's.
+  test("Amber confirms over Rachel's booked 10:00: it books, and moves $0", SKIP_WHEN_NO_DB, async () => {
+    await rs.plantBooking({
+      category: 'private-lesson',
+      dogIds: [FIXTURE_IDS.dog2Id],
+      scheduledAt: rs.LESSON_TIMES[0],
+    });
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const wire = rs.answered(await rs.movesNothing(() => rs.approveLesson(id)));
+    assert.equal(wire.status, 'converted');
+  });
+
   test('a lesson refuses dropoff_at and pickup_at → 422', SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'private-lesson' });
     await refusedInvalid(await rs.approveLesson(id, { dropoff_at: rs.LESSON_TIMES[0] }), id);
@@ -647,6 +659,15 @@ describe('the Board & Train arm: staff approve dates and a trainer; nothing is b
       preferredDates: [rs.PAST_TIME, rs.BT_STARTS[0]],
     });
     await refusedInvalid(await rs.approveBoardTrain(id, { dropoff_at: rs.PAST_TIME }), id);
+  });
+
+  test("the approve's notes are the school's note on the request (#55 B3)", SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'board-and-train' });
+    const wire = rs.answered(
+      await rs.movesNothing(() => rs.approveBoardTrain(id, { notes: ' Bring the crate. ' })),
+    );
+    assert.equal(wire.staff_note, 'Bring the crate.');
+    assert.equal('countered_at' in wire, false, 'her own dates: no suggestion');
   });
 
   test('an ineligible trainer → 422; one she did not name → 422; none → 422', SKIP_WHEN_NO_DB, async () => {

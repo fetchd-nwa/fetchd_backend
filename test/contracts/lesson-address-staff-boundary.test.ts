@@ -202,6 +202,45 @@ test(
   },
 );
 
+// ── 9.3.0-pre.3 (her #55; approval-system-103.md F4): a suggestion that waits for her ──────────
+
+test(
+  'F4: staff read her lesson address while a suggestion waits for her, on the counter’s answer and the queue, and not after she withdraws, says yes, or the school takes it back',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const day = chicagoDay(3);
+    const onTheQueue = async (id: string): Promise<string> => {
+      const rows = (await call(TRAINER, 'GET', '/staff/requests')).json() as { id: string }[];
+      const row = rows.find((r) => r.id === id);
+      assert.ok(row !== undefined);
+      return JSON.stringify(row);
+    };
+    for (const [end, close] of [
+      ['she withdraws', (id: string) => call(OWNER, 'POST', `/requests/${id}/cancel`, {})],
+      ['the school takes it back', (id: string) => call(SHANTHI, 'POST', `/staff/requests/${id}/deny`, {})],
+      [
+        'she says yes',
+        (id: string, countered_at: string) =>
+          call(OWNER, 'POST', `/requests/${id}/confirm`, { countered_at }),
+      ],
+    ] as const) {
+      const id = await send('home', CLOSED_DECLINED, at(day, '10:00'));
+      const suggested = await call(SHANTHI, 'POST', `/staff/requests/${id}/counter`, {
+        scheduled_at: at(day, '16:00').toISOString(),
+        location: 'fayetteville',
+        trainer_staff_id: FIXTURE_IDS.staffRachelId,
+      });
+      assert.equal(suggested.statusCode, 200, suggested.body);
+      const whole = needles(CLOSED_DECLINED).length;
+      assert.equal(leaksIn(suggested.body, [CLOSED_DECLINED]).length, whole, "the counter's answer");
+      assert.equal(leaksIn(await onTheQueue(id), [CLOSED_DECLINED]).length, whole, 'the queue');
+      const closed = await close(id, (suggested.json() as { countered_at: string }).countered_at);
+      assert.equal(closed.statusCode, 200, closed.body);
+      assert.deepEqual(leaksIn(await onTheQueue(id), [CLOSED_DECLINED]), [], end);
+    }
+  },
+);
+
 // ── B6c: every registered staff GET, and every other GET as a second pass ───────
 
 /** What fills each param and query of a staff GET (Fable r2 L2). `null` fills none. */
