@@ -181,6 +181,9 @@ test(
         'waitlist-spot-open',
         // 9.0.0 (M5.20; plan unit P49, A11): appended, so last.
         'request-approved',
+        // 9.3.0-pre.3 (M5.38; her #103): appended, so last.
+        'request-declined',
+        'request-expired',
       ],
     };
     assert.deepEqual([...chargePurpose.enumValues], expected.charge_purpose);
