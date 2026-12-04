@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
 import type { PendingRequestWire } from '../../src/contracts/wire.js';
 import { registerRequestsRoute } from '../../src/routes/requests.js';
-import { FIXTURE_IDS } from './_fixture.js';
+import { FIXTURE_IDS, FIXTURE_TODAY } from './_fixture.js';
 import {
   FIXTURE_OWNER_PRINCIPAL,
   FIXTURE_STAFF_PRINCIPAL,
@@ -234,6 +234,38 @@ describe('#103 S1: her edit of a suggestion, and who closed a request', () => {
     const res = await rs.editRequest(approved, { preferred_dates: [rs.BT_STARTS[1]] });
     assert.equal(res.statusCode, 409, res.body);
     assert.equal((await rs.requestRow(approved))?.status, 'approved-awaiting-payment');
+  });
+
+  // Her app sends `{}` when she taps Resubmit with nothing changed (#45; code r1, Opus N1).
+  test('an edit that names nothing changes nothing: a suggestion and its notice still wait', SKIP_WHEN_NO_DB, async () => {
+    const queued = async (id: string) => (await rs.answersTold(id)).map((n) => [n.key, n.status]);
+    for (const [category, suggest] of [
+      ['private-lesson', rs.counterLesson],
+      ['board-and-train', rs.counterBoardTrain],
+    ] as const) {
+      const id = await rs.plantRequest({ category });
+      rs.answered(await suggest(id));
+      const before = await rs.requestRow(id);
+      const wire = rs.answered(await rs.movesNothing(() => rs.editRequest(id, {})));
+      assert.equal(wire.status, 'approved-awaiting-payment');
+      assert.equal(wire.countered_at, FIXTURE_TODAY.toISOString());
+      assert.deepEqual(await rs.requestRow(id), before);
+      assert.deepEqual(await queued(id), [[`staff-approve:${id}:1`, 'pending']]);
+    }
+    // A request nobody has answered: the same.
+    const submitted = await rs.plantRequest({ category: 'boarding' });
+    const before = await rs.requestRow(submitted);
+    assert.equal(rs.answered(await rs.editRequest(submitted, {})).status, 'submitted');
+    assert.deepEqual(await rs.requestRow(submitted), before);
+    assert.deepEqual(await queued(submitted), []);
+  });
+
+  test('a value she sends back unchanged is still an edit', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    rs.answered(await rs.counterLesson(id));
+    const wire = rs.answered(await rs.editRequest(id, { preferred_dates: [...rs.LESSON_TIMES] }));
+    assert.equal(wire.status, 'submitted');
+    assert.equal('countered_at' in wire, false);
   });
 
   test('an edit the route refuses leaves the suggestion standing', SKIP_WHEN_NO_DB, async () => {
