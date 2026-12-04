@@ -1234,7 +1234,7 @@ export interface AlumniNoDaySchoolDetails {
 }
 
 /**
- * Rides code `trainer_unavailable` (409) — `kind` equals `code`. New 9.3.0-pre.3 (her #55, #103;
+ * Rides code `trainer_unavailable` (409) — `kind` equals `code`. New 9.3.0-pre.3 (her items 55 and 103;
  * designs/approval-system-103.md R4.5). Emitted by `POST /staff/requests/:id/counter` when the trainer
  * already teaches a live lesson that overlaps the suggested one (a lesson ending at 10:00 does not
  * block 10:00). It names that booking and its span. `POST /requests/:id/confirm` throws the same code
@@ -1466,7 +1466,7 @@ export type MediaKind = 'image' | 'video';
  *  the `notification_type` pgEnum; `conformance.ts` pins it to the Drizzle enum.
  *  5.0.0-lg4.1 (M4.02; CRED-U29, ALUM-U17): `'membership-ended'` and
  *  `'alumni-attendance'` left with the rebuild. 9.0.0 (M5.20; plan unit P49)
- *  appends `'request-approved'`. 9.3.0-pre.3 (M5.38; her #103) appends
+ *  appends `'request-approved'`. 9.3.0-pre.3 (M5.38; her item 103) appends
  *  `'request-declined'` and `'request-expired'`. */
 export type NotificationType =
   | 'booking-confirmed'
@@ -1508,11 +1508,11 @@ export type NotificationType =
   // charged at this point, as with `waitlist-spot-open`. Its deep link is the
   // `request` kind. Push category `urgent-updates`.
   | 'request-approved'
-  // 9.3.0-pre.3 (M5.38; her #103, designs/approval-system-103.md R4.3):
+  // 9.3.0-pre.3 (M5.38; her item 103, designs/approval-system-103.md R4.3):
   //   `request-declined` — the school declined a request, or took back an answer it
   //                        had given. Push category `urgent-updates`.
   //   `request-expired`  — no one at the school answered in time. No producer until
-  //                        #103 Slice 2. Push category `booking-confirmations`.
+  //                        item 103's Slice 2. Push category `booking-confirmations`.
   | 'request-declined'
   | 'request-expired';
 
@@ -2651,7 +2651,7 @@ export interface PendingRequestWire {
   approved_dropoff_at?: string;
   approved_pickup_at?: string;
   approved_price_cents?: number;
-  // 9.3.0-pre.3 (her #55, #98 and #103; designs/approval-system-103.md R4.5). All seven are omitted
+  // 9.3.0-pre.3 (her items 55, 98 and 103; designs/approval-system-103.md R4.5). All seven are omitted
   // when null.
   //   `countered_at`: present ⇒ the family answers terms she must have seen: the school suggested
   //   its own (`POST /staff/requests/:id/counter`), or approved a request it had already answered
@@ -3415,7 +3415,7 @@ export interface PostRequestsConfirmRequest {
 }
 
 /**
- * `POST /staff/requests/:id/counter` `[staff]`, any role (9.3.0-pre.3; her #55, #98, #103;
+ * `POST /staff/requests/:id/counter` `[staff]`, any role (9.3.0-pre.3; her items 55, 98 and 103;
  * designs/request-approve-check-and-counter.md §9.3 as amended by designs/approval-system-103.md R4.5):
  * staff answer a `'submitted'` request with their own terms, or replace a suggestion or an approval the
  * family has not answered. It books nothing and moves $0: the request becomes `'approved-awaiting-payment'`
@@ -3560,7 +3560,7 @@ export interface PostStaffRequestsApproveRequest {
  * by `PostStaffRequestsDenyBodyConformance`.
  *
  * **From 9.3.0-pre.3 `reason` is kept** as the request's `staff_note` (trimmed; an empty one is none) and the
- * family is told it (`'request-declined'`; her #103). Until then it was accepted and discarded
+ * family is told it (`'request-declined'`; her item 103). Until then it was accepted and discarded
  * (BUSINESS-LOGIC/DISCREPANCIES.md:671). The denied row carries `closed_by: 'school'`.
  *
  * `reason` also rides the idempotency request hash
