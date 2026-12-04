@@ -22,7 +22,7 @@ export type LocationKey = (typeof LOCATION_SLUGS)[number];
 export const mediaDerivativeJobStatus = pgEnum("media_derivative_job_status", ['pending', 'processing', 'done', 'failed'])
 export const mediaKind = pgEnum("media_kind", ['image', 'video'])
 export const mediaPurpose = pgEnum("media_purpose", ['dog-profile', 'owner-avatar', 'report-photo', 'report-video', 'message-attachment'])
-export const notificationType = pgEnum("notification_type", ['booking-confirmed', 'report-published', 'booking-cancelled', 'announcement', 'message-received', 'booking-reminder', 'boarding-profile-check', 'credits-expiring', 'payment-failed', 'payment-succeeded', 'spay-neuter-reminder', 'payment-due', 'invoice-overdue', 'card-expiring', 'waitlist-spot-open', 'request-approved'])
+export const notificationType = pgEnum("notification_type", ['booking-confirmed', 'report-published', 'booking-cancelled', 'announcement', 'message-received', 'booking-reminder', 'boarding-profile-check', 'credits-expiring', 'payment-failed', 'payment-succeeded', 'spay-neuter-reminder', 'payment-due', 'invoice-overdue', 'card-expiring', 'waitlist-spot-open', 'request-approved', 'request-declined', 'request-expired'])
 export const rateUnit = pgEnum("rate_unit", ['per-day', 'per-night', 'per-session', 'per-week', 'flat'])
 export const recordSource = pgEnum("record_source", ['app', 'gingr', 'seed'])
 export const refundStatus = pgEnum("refund_status", ['pending', 'succeeded', 'failed', 'unroutable', 'resolved-external'])
@@ -645,6 +645,19 @@ export const pendingRequests = pgTable("pending_requests", {
 	approvedDropoffAt: timestamp("approved_dropoff_at", { withTimezone: true, mode: 'string' }),
 	approvedPickupAt: timestamp("approved_pickup_at", { withTimezone: true, mode: 'string' }),
 	approvedPriceCents: integer("approved_price_cents"),
+	// M5.37 (her #55, #98, #103; wire 9.3.0-pre.3): the school's answer. `notice_seq` is server-only.
+	counteredAt: timestamp("countered_at", { withTimezone: true, mode: 'string' }),
+	approvedScheduledAt: timestamp("approved_scheduled_at", { withTimezone: true, mode: 'string' }),
+	approvedDurationMinutes: integer("approved_duration_minutes"),
+	approvedLocation: text("approved_location").$type<LocationKey>(),
+	approvedLessonAddressLine1: text("approved_lesson_address_line1"),
+	approvedLessonAddressLine2: text("approved_lesson_address_line2"),
+	approvedLessonAddressCity: text("approved_lesson_address_city"),
+	approvedLessonAddressState: text("approved_lesson_address_state"),
+	approvedLessonAddressZip: text("approved_lesson_address_zip"),
+	staffNote: text("staff_note"),
+	closedBy: text("closed_by").$type<'school' | 'family' | 'clock'>(),
+	noticeSeq: integer("notice_seq").default(0).notNull(),
 }, (table) => {
 	return {
 		ownerIdx: index("pending_requests_owner_idx").using("btree", table.ownerId.asc().nullsLast().op("uuid_ops")),
@@ -680,6 +693,18 @@ export const pendingRequests = pgTable("pending_requests", {
 		pendingRequestsLessonAddressWholeCheck: check("pending_requests_lesson_address_whole_check", sql`(lesson_address_line1 IS NOT NULL) OR ((lesson_address_line2 IS NULL) AND (lesson_address_city IS NULL) AND (lesson_address_state IS NULL) AND (lesson_address_zip IS NULL))`),
 		pendingRequestsLessonAddressLessonCheck: check("pending_requests_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
 		pendingRequestsApprovedWindowPairCheck: check("pending_requests_approved_window_pair_check", sql`(approved_dropoff_at IS NULL) = (approved_pickup_at IS NULL)`),
+		pendingRequestsApprovedLocationFkey: foreignKey({
+			columns: [table.approvedLocation],
+			foreignColumns: [locations.slug],
+			name: "pending_requests_approved_location_fkey"
+		}),
+		pendingRequestsApprovedDurationCheck: check("pending_requests_approved_duration_check", sql`(approved_duration_minutes >= 15) AND (approved_duration_minutes <= 240)`),
+		pendingRequestsStaffNoteCheck: check("pending_requests_staff_note_check", sql`char_length(staff_note) <= 2000`),
+		pendingRequestsClosedByCheck: check("pending_requests_closed_by_check", sql`closed_by = ANY (ARRAY['school'::text, 'family'::text, 'clock'::text])`),
+		pendingRequestsClosedByStateCheck: check("pending_requests_closed_by_state_check", sql`(closed_by IS NULL) OR (status = 'cancelled'::request_status)`),
+		pendingRequestsCounterStateCheck: check("pending_requests_counter_state_check", sql`(countered_at IS NULL) OR (status <> 'submitted'::request_status)`),
+		pendingRequestsLessonTermsPairCheck: check("pending_requests_lesson_terms_pair_check", sql`(approved_scheduled_at IS NULL) = (approved_location IS NULL)`),
+		pendingRequestsApprovedAddressWholeCheck: check("pending_requests_approved_address_whole_check", sql`((approved_lesson_address_line1 IS NOT NULL) AND (approved_scheduled_at IS NOT NULL)) OR ((approved_lesson_address_line1 IS NULL) AND (approved_lesson_address_line2 IS NULL) AND (approved_lesson_address_city IS NULL) AND (approved_lesson_address_state IS NULL) AND (approved_lesson_address_zip IS NULL))`),
 	}
 });
 

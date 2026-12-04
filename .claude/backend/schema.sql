@@ -170,9 +170,11 @@ CREATE TYPE notification_type  AS ENUM (
   'waitlist-spot-open',
   -- M5.20 (P49; wire 9.0.0, A11): staff approved a Board & Train with dates and a
   -- trainer, and it waits on the family's yes. Nothing is booked or charged then.
-  -- Deep-links to the request (`deep_link_kind` 'request'). `ADD VALUE` appends,
-  -- so it is last here too.
-  'request-approved'
+  -- Deep-links to the request (`deep_link_kind` 'request'). `ADD VALUE` appends.
+  'request-approved',
+  -- M5.38 (her #103; wire 9.3.0-pre.3): the school declined a request or took an answer
+  -- back; nobody at the school answered it in time (no producer until #103 Slice 2).
+  'request-declined', 'request-expired'
 );
 CREATE TYPE announcement_category AS ENUM ('urgent','team','class','event','promo','report');
 -- M1.19 (STAFF-U02): rebuilt from ('owner-shanthi', 'trainer', 'office').
@@ -974,7 +976,7 @@ CREATE TABLE pending_requests (
   -- confirmed it. Copied to the booking at the staff approve and never
   -- read back from `owners`. NULL on every other category, and on a lesson sent before this step.
   -- Never erased: the row keeps it as the record. A staff read omits it once the request has left
-  -- 'submitted'
+  -- 'submitted', but for a lesson suggestion that waits for her (9.3.0-pre.3)
   -- (designs/private-lesson-where.md §7 default 12, `lib/lessonAddress.ts`).
   lesson_address_line1 text,
   lesson_address_line2 text,
@@ -1001,12 +1003,35 @@ CREATE TABLE pending_requests (
   -- M5.21 (P49; wire 9.0.0, A6): what staff approved for a Board & Train, which is
   -- exactly what the family says yes to: the trainer, the stay (the pick-up is the
   -- cue transfer session) and the flat price. Kept after her yes and after a cancel.
-  -- NULL before approval and on every other category.
+  -- NULL before approval. The trainer and the price also sit on a lesson suggestion (M5.37).
   approved_trainer_staff_id uuid REFERENCES staff(id),
   approved_dropoff_at       timestamptz,
   approved_pickup_at        timestamptz,
   approved_price_cents      integer CONSTRAINT pending_requests_approved_price_cents_check
                               CHECK (approved_price_cents > 0),
+  -- M5.37 (her #55, #98 and #103; wire 9.3.0-pre.3): the school's answer.
+  -- `countered_at` set: the school suggested its own terms and the family answers; her yes must
+  -- name it, so it is strictly later on each new suggestion. `approved_scheduled_at`,
+  -- `_duration_minutes`, `_location` and `_lesson_address_*` are a lesson suggestion's terms (the
+  -- place is always a public spot; none: hers stands). `staff_note` is the school's note on its
+  -- latest answer. `closed_by` says who closed a cancelled request, and is NULL on one closed
+  -- before this step. `notice_seq` counts the answers she was told of: server-only, and
+  -- `lib/enqueueApprovalNotice.ts` is its one writer.
+  countered_at              timestamptz,
+  approved_scheduled_at     timestamptz,
+  approved_duration_minutes integer CONSTRAINT pending_requests_approved_duration_check
+                              CHECK (approved_duration_minutes BETWEEN 15 AND 240),
+  approved_location         text REFERENCES locations(slug),
+  approved_lesson_address_line1 text,
+  approved_lesson_address_line2 text,
+  approved_lesson_address_city  text,
+  approved_lesson_address_state text,
+  approved_lesson_address_zip   text,
+  staff_note                text CONSTRAINT pending_requests_staff_note_check
+                              CHECK (char_length(staff_note) <= 2000),
+  closed_by                 text CONSTRAINT pending_requests_closed_by_check
+                              CHECK (closed_by IN ('school', 'family', 'clock')),
+  notice_seq                integer NOT NULL DEFAULT 0,
   -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
   -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
   -- no migration step. A place is a private lesson's, with its setting. Named, so a database
@@ -1020,7 +1045,18 @@ CREATE TABLE pending_requests (
   CONSTRAINT pending_requests_approved_window_check
     CHECK (approved_pickup_at > approved_dropoff_at),
   CONSTRAINT pending_requests_approved_window_pair_check
-    CHECK ((approved_dropoff_at IS NULL) = (approved_pickup_at IS NULL))
+    CHECK ((approved_dropoff_at IS NULL) = (approved_pickup_at IS NULL)),
+  CONSTRAINT pending_requests_closed_by_state_check
+    CHECK (closed_by IS NULL OR status = 'cancelled'),
+  CONSTRAINT pending_requests_counter_state_check
+    CHECK (countered_at IS NULL OR status <> 'submitted'),
+  CONSTRAINT pending_requests_lesson_terms_pair_check
+    CHECK ((approved_scheduled_at IS NULL) = (approved_location IS NULL)),
+  CONSTRAINT pending_requests_approved_address_whole_check CHECK (
+    (approved_lesson_address_line1 IS NOT NULL AND approved_scheduled_at IS NOT NULL) OR (
+          approved_lesson_address_line1 IS NULL AND approved_lesson_address_line2 IS NULL
+      AND approved_lesson_address_city  IS NULL AND approved_lesson_address_state IS NULL
+      AND approved_lesson_address_zip   IS NULL))
 );
 CREATE UNIQUE INDEX pending_requests_source_ref_uidx
   ON pending_requests (source, external_ref) WHERE expired_at IS NULL;
