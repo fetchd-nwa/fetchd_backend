@@ -212,7 +212,7 @@ describe('a lesson suggestion', () => {
     },
   );
 
-  test("a place staff suggest (her #98): kept, even at one of her own times; incomplete → 422; on both readers", SKIP_WHEN_NO_DB, async () => {
+  test("a place staff suggest (her #98): kept, even at one of her own times; incomplete → 422", SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'private-lesson', lessonSetting: 'home' });
     await refused(
       id,
@@ -228,15 +228,66 @@ describe('a lesson suggestion', () => {
     );
     assert.deepEqual(wire.approved_lesson_address, rs.WILSON_PARK);
     assert.equal(wire.lesson_setting, 'home', 'her own setting stands on the request');
-    // Staff typed it, so both readers keep it after the request closes (r6 L3).
-    rs.answered(await rs.deny(id));
-    for (const [app, url] of [
-      [rs.staffApp(), '/staff/requests?status=cancelled'],
-      [rs.ownerApp(), '/requests'],
-    ] as const) {
+  });
+
+  // Code r1 M2 (Fable): staff type what they like here, her home with its "Apt 2" left out included.
+  test('a suggested place: staff read it only while the suggestion waits; she always does', SKIP_WHEN_NO_DB, async () => {
+    const readBy = async (who: 'staff' | 'her', id: string) => {
+      const [app, url] =
+        who === 'staff' ? ([rs.staffApp(), '/staff/requests'] as const) : ([rs.ownerApp(), '/requests'] as const);
       const rows = (await app.inject({ method: 'GET', url })).json() as PendingRequestWire[];
-      assert.deepEqual(rows.find((r) => r.id === id)?.approved_lesson_address, rs.WILSON_PARK, url);
+      return rows.find((r) => r.id === id)?.approved_lesson_address;
+    };
+    for (const [end, close] of [
+      ['taken back', (id: string) => rs.deny(id)],
+      ['withdrawn', (id: string) => rs.withdraw(id)],
+      ['booked', (id: string, countered_at: string | undefined) => rs.confirm(id, { payload: { countered_at } })],
+    ] as const) {
+      const id = await rs.plantRequest({ category: 'private-lesson' });
+      const { countered_at } = rs.answered(await rs.counterLesson(id, { lesson_address: rs.WILSON_PARK }));
+      assert.deepEqual(await readBy('staff', id), rs.WILSON_PARK, 'while it waits');
+      const closed = await close(id, countered_at);
+      assert.equal(closed.statusCode, 200, closed.body);
+      if (end === 'taken back') assert.equal('approved_lesson_address' in rs.answered(closed), false, 'the deny’s answer');
+      assert.equal(await readBy('staff', id), undefined, end);
+      assert.deepEqual(await readBy('her', id), rs.WILSON_PARK, end);
+      await rs.clearRequestServiceRows();
     }
+  });
+
+  test('her home retyped is still her home; another house on her street is not', SKIP_WHEN_NO_DB, async () => {
+    const home = { line1: '12-14 Oak St', line2: "O'Neil House, Apt 2", city: 'Fayetteville', state: 'AR', zip: '72701' };
+    const id = await rs.plantRequest({ category: 'private-lesson', lessonSetting: 'home', lessonAddress: home });
+    const suggest = (part: Partial<typeof home>) =>
+      rs.counterLesson(id, { scheduled_at: rs.LESSON_TIMES[0], lesson_address: { ...home, ...part } });
+    for (const retyped of [
+      { line1: '12-14 oak st.' },
+      { line1: '12-14  Oak   St,', city: 'FAYETTEVILLE', state: 'A.R.' },
+      { line2: 'ONeil House apt. 2' },
+    ]) {
+      await refused(id, () => suggest(retyped), 422, 'invalid_payload', HERS);
+    }
+    const other = rs.answered(await suggest({ line1: '1214 Oak St' }));
+    assert.equal(other.approved_lesson_address?.line1, '1214 Oak St');
+  });
+
+  // Code r1 L3 (Fable): Postgres text holds no NUL.
+  test('a NUL in a place is dropped, on a suggestion and on her own request; a part of nothing else → 422', SKIP_WHEN_NO_DB, async () => {
+    const nul = { ...rs.WILSON_PARK, line1: '1 Wil\0son Park Dr\0' };
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    await refused(id, () => rs.counterLesson(id, { lesson_address: { ...nul, zip: '\0' } }), 422, 'invalid_payload');
+    const wire = rs.answered(await rs.counterLesson(id, { lesson_address: nul }));
+    assert.deepEqual(wire.approved_lesson_address, rs.WILSON_PARK);
+    await rs.clearRequestServiceRows();
+    const sent = await rs.post(rs.ownerApp(), '/requests', {
+      lead_dog_id: FIXTURE_IDS.dog1Id,
+      category: 'private-lesson',
+      preferred_dates: [rs.LESSON_TIMES[0]],
+      lesson_setting: 'public',
+      lesson_address: nul,
+    });
+    assert.equal(sent.statusCode, 201, sent.body);
+    assert.deepEqual((sent.json() as PendingRequestWire).lesson_address, rs.WILSON_PARK);
   });
 
   test('her own place sent back is no place: at her own time it is the approve’s job (r6 L3)', SKIP_WHEN_NO_DB, async () => {
@@ -275,6 +326,61 @@ describe('a lesson suggestion', () => {
     const later = new Date(FIXTURE_TODAY.getTime() + 60_000);
     const third = rs.answered(await rs.counterLesson(id, {}, { app: rs.staffApp(() => later) }));
     assert.equal(third.countered_at, later.toISOString());
+  });
+});
+
+// Code r1 M1 (both seats): staff correct an answer that waits for her. The approve takes only a
+// submitted request, so refusing her own time here left a take-back as the only way out.
+describe('a suggestion on a request already waiting for her takes one of her own times', () => {
+  test('a lesson: her own Sat 6 Jun 10:00, at her own place, replaces the suggestion; she still says yes', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({
+      category: 'private-lesson',
+      lessonSetting: 'home',
+      lessonAddress: rs.WILSON_PARK,
+    });
+    const first = rs.answered(await rs.counterLesson(id));
+    const hers = { scheduled_at: rs.LESSON_TIMES[0], lesson_address: rs.WILSON_PARK };
+    const second = rs.answered(await rs.movesNothing(() => rs.counterLesson(id, hers)));
+    assert.equal(second.approved_scheduled_at, rs.LESSON_TIMES[0]);
+    assert.equal('approved_lesson_address' in second, false, 'her own place stands');
+    assert.equal(Date.parse(second.countered_at ?? ''), Date.parse(first.countered_at ?? '') + 1);
+    await rs.deliverQueuedNotices();
+    const told = (await rs.answersTold(id)).filter((n) => n.status === 'sent');
+    assert.deepEqual(
+      told.map((n) => [n.title, n.body]),
+      [['New time suggested', 'Rachel can do Sat Jun 6, 10:00 AM for Waffles. Tap to answer.']],
+    );
+    const stale = await rs.confirm(id, { payload: { countered_at: first.countered_at } });
+    assert.equal(stale.statusCode, 409, stale.body);
+    const yes = await rs.confirm(id, { payload: { countered_at: second.countered_at } });
+    assert.equal(yes.statusCode, 200, yes.body);
+    const [lesson] = await rs.testBookings();
+    assert.deepEqual([lesson?.lessonSetting, lesson?.lessonAddressLine1], ['home', rs.WILSON_PARK.line1]);
+  });
+
+  test('a Board & Train: the start staff approved, with the hand-back put right', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'board-and-train' });
+    rs.answered(await rs.approveBoardTrain(id));
+    const right = { dropoff_at: rs.BT_STARTS[0], pickup_at: '2026-06-13T20:00:00.000Z' };
+    const { countered_at } = rs.answered(
+      await rs.movesNothing(() => rs.counterBoardTrain(id, right)),
+    );
+    assert.equal(countered_at, FIXTURE_TODAY.toISOString());
+    // The yes to the approval it replaced books nothing.
+    const stale = await rs.confirm(id);
+    assert.equal(stale.statusCode, 409, stale.body);
+    const yes = await rs.confirm(id, { payload: { countered_at } });
+    assert.equal(yes.statusCode, 200, yes.body);
+    const [stay] = await rs.testBookings();
+    assert.equal(Date.parse(stay?.pickupAt ?? ''), Date.parse(right.pickup_at));
+    assert.equal(stay?.quotedPriceCents, rs.B_AND_T_PRICE_CENTS);
+  });
+
+  test('once her edit returns it to the school, her own times are the approve’s again', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    rs.answered(await rs.counterLesson(id));
+    rs.answered(await rs.editRequest(id, { notes: { joint: 'Gate code 4412' } }));
+    await refused(id, () => rs.counterLesson(id, { scheduled_at: rs.LESSON_TIMES[0] }), 422, 'invalid_payload', HERS);
   });
 });
 
@@ -319,7 +425,7 @@ describe('a Board & Train suggestion', () => {
     }
   });
 
-  test("another of the dog's stays over the dates → 422, in the approve's words", SKIP_WHEN_NO_DB, async () => {
+  test("another of the dog's stays over the dates → 422: suggest others", SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'board-and-train' });
     // The fixture's boarding stay for Waffles: Mon 15 – Sat 20 Jun.
     await refused(
@@ -327,8 +433,7 @@ describe('a Board & Train suggestion', () => {
       () => rs.counterBoardTrain(id, { pickup_at: '2026-06-16T20:00:00.000Z' }),
       422,
       'invalid_payload',
-      "Waffles already has a stay booked Mon 15 Jun – Sat 20 Jun, so this one can't be approved over it. " +
-        'Pick another of their starts or another hand-back, or deny it.',
+      'Waffles already has a stay booked Mon 15 Jun – Sat 20 Jun. Suggest other dates.',
     );
   });
 });

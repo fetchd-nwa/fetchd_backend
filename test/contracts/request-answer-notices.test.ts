@@ -251,6 +251,23 @@ describe('the words of every answer (R4.3, rows 1 to 9)', () => {
     });
   });
 
+  // Code r1 N2 (Fable): no road leaves terms on a submitted row, so this one is planted.
+  test('row 6, whatever an old row still holds: nothing waited for her, so it is a decline', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await rs.plantRequest({ category: 'board-and-train' });
+    await db
+      .update(pendingRequests)
+      .set({ approvedDropoffAt: rs.BT_STARTS[0], approvedPickupAt: rs.BT_PICKUP })
+      .where(eq(pendingRequests.id, id));
+    rs.answered(await rs.deny(id, undefined, REASON));
+    await assertTold(id, token, {
+      type: 'request-declined',
+      title: "We can't take this one",
+      body: `Waffles's Board & Train: ${REASON}`,
+      path: BOARD_TRAIN(id),
+    });
+  });
+
   test('row 8: staff take back Board & Train dates they approved or suggested', SKIP_WHEN_NO_DB, async () => {
     const token = await herPhone();
     for (const [answer, dates] of [

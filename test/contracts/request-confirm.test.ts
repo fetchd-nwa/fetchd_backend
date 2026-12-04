@@ -736,6 +736,35 @@ describe('the yes names the suggestion she read (B6)', () => {
     yes(await confirm(id));
   });
 
+  // Code r1 H1 (Opus): her own phone still shows the first approval. She answered a suggestion on
+  // another, and the school approved the new dates.
+  test('a Board & Train approved a second time: the yes she left open books nothing; a yes naming it does', SKIP_WHEN_NO_DB, async () => {
+    const id = await approvedBoardTrain();
+    assert.equal((await requestRow(id))?.counteredAt, null, 'a first approval has none');
+    answered(await counterBoardTrain(id));
+    answered(await editRequest(id, { preferred_dates: ['2026-07-13T13:00:00.000Z'] }));
+    const again = { dropoff_at: '2026-07-13T13:00:00.000Z', pickup_at: '2026-07-26T20:00:00.000Z' };
+    const { countered_at, approved_price_cents } = answered(
+      await movesNothing(() => approveBoardTrain(id, again)),
+    );
+    assert.equal(approved_price_cents, B_AND_T_PRICE_CENTS);
+    const stale = await confirm(id);
+    refused(stale, 409, 'conflict');
+    assert.equal(errorMessage(stale), CHANGED);
+    assert.equal((await testBookings()).length, 0, 'booked dates she never saw');
+    assert.equal(countered_at, FIXTURE_TODAY.toISOString());
+    const { booking } = yes(await movesNothing(() => confirm(id, { payload: { countered_at } })));
+    assert.deepEqual([booking.dropoff_at, booking.pickup_at], [again.dropoff_at, again.pickup_at]);
+  });
+
+  test('a lesson needs none at its approve: that books it, so a yes left open finds nothing waiting', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    answered(await editRequest(id, { preferred_dates: [LESSON_TIMES[2]] }));
+    assert.equal('countered_at' in answered(await approveLesson(id, { scheduled_at: LESSON_TIMES[2] })), false);
+    for (const payload of [{}, { countered_at }]) refused(await confirm(id, { payload }), 409, 'conflict');
+    assert.equal((await testBookings()).length, 1);
+  });
+
   test('a suggested Board & Train: her yes books those dates, with the school’s note on the stay', SKIP_WHEN_NO_DB, async () => {
     const id = await plantRequest({ category: 'board-and-train' });
     const { countered_at } = answered(await counterBoardTrain(id, { notes: 'Pack her own food.' }));
