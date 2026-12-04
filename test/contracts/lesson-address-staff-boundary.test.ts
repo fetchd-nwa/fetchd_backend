@@ -274,6 +274,7 @@ const STAFF_FILL: Record<string, (ids: Ids) => string> = {
   '/staff/payments/:id/refund-proposal': (ids) => `/staff/payments/${ids.charge}/refund-proposal`,
   '/staff/invoices/:id': (ids) => `/staff/invoices/${ids.invoice}`,
   '/staff/threads/:id/messages': (ids) => `/staff/threads/${ids.thread}/messages`,
+  '/staff/cohorts/:id': () => `/staff/cohorts/${FIXTURE_IDS.cohortPuppyId}`,
 };
 
 /**
@@ -287,6 +288,7 @@ const WRITTEN_OFF: Record<string, string> = {
   '/staff/settings/:domain': 'one settings domain: no family rows',
   '/staff/settings/:domain/:location': "one campus's settings: no family rows",
   '/staff/notifications/summary': 'counts only, no row',
+  '/staff/cohorts/:id': 'a class and its weeks: no family rows',
   '/staff/checkin-board': "today's day sessions: A has none today",
   '/staff/payments/pending': 'orders waiting on a card: A has none (a lesson names no order)',
   '/staff/payments/:id/refund-proposal':
