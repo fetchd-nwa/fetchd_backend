@@ -20,7 +20,7 @@ import {
   scheduledNotifications,
 } from '../../src/db/schema/schema.js';
 import { buildApp } from '../../src/server.js';
-import { FIXTURE_IDS, setRequestServicesOffered } from './_fixture.js';
+import { FIXTURE_IDS, FIXTURE_TODAY, setRequestServicesOffered } from './_fixture.js';
 import {
   FIXTURE_STAFF_PRINCIPAL,
   SKIP_WHEN_NO_DB,
@@ -31,18 +31,30 @@ import {
   BT_PICKUP,
   BT_STARTS,
   B_AND_T_PRICE_CENTS,
+  LESSON_TIMES,
+  SUGGESTED_PICKUP,
+  SUGGESTED_START,
+  SUGGESTED_TIME,
+  WILSON_PARK,
+  answered,
   approveBoardTrain,
   approveLesson,
   clearRequestServiceRows,
   confirm,
+  counterBoardTrain,
+  counterLesson,
   deny,
+  editRequest,
   errorCode,
   errorMessage,
   holdRequestLock,
   moneyRows,
+  movesNothing,
   ownerApp,
+  plantBooking,
   plantRequest,
   requestRow,
+  staffApp,
   testBookings,
   trapDefaultStripe,
   withStaff,
@@ -547,4 +559,242 @@ test('a Board & Train booking the yes made is the one the request points at', SK
     .where(and(eq(bookings.ownerId, FIXTURE_IDS.ownerId), eq(bookings.category, 'board-and-train')));
   assert.ok(rows.some((r) => r.id === body.booking.id));
   assert.equal((await requestRow(id))?.convertedBookingId, body.booking.id);
+});
+
+// ── her yes to a suggestion (wire 9.3.0-pre.3; her #55, #98 and #103) ────────────────────────
+//
+// The yes names the suggestion she read (`countered_at`), so it can never book terms she did not
+// see. It books a lesson now too, at the suggested time, trainer, length, campus and price.
+
+/** Rachel's suggestion on a lesson request; `countered_at` is what her app sends back. */
+async function suggestedLesson(
+  plant: Partial<Parameters<typeof plantRequest>[0]> = {},
+  terms: Record<string, unknown> = {},
+): Promise<{ id: string; countered_at: string }> {
+  const id = await plantRequest({ ...plant, category: 'private-lesson' });
+  const { countered_at } = answered(await counterLesson(id, terms));
+  assert.ok(countered_at !== undefined);
+  return { id, countered_at };
+}
+
+describe('her yes to a suggested lesson', () => {
+  test(
+    "it books the suggestion's time, trainer, length, campus, quote and note; $0, and approved_at stands",
+    SKIP_WHEN_NO_DB,
+    async () => {
+      const id = await plantRequest({
+        category: 'private-lesson',
+        dogIds: [FIXTURE_IDS.dog1Id, FIXTURE_IDS.dog2Id],
+      });
+      const waiting = answered(
+        await counterLesson(id, { duration_minutes: 90, location: 'bentonville', notes: 'Bring treats.' }),
+      );
+      const body = yes(
+        await movesNothing(() => confirm(id, { payload: { countered_at: waiting.countered_at } })),
+      );
+      assert.equal(body.request.status, 'converted');
+      assert.equal(body.request.approved_at, waiting.approved_at);
+      assert.equal(body.request.approved_by_staff_id, FIXTURE_IDS.staffShanthiId);
+      assert.equal(body.request.converted_booking_id, body.booking.id);
+      assert.equal(body.booking.category, 'private-lesson');
+      assert.equal(body.booking.date, SUGGESTED_TIME);
+      assert.equal(body.booking.trainer, 'Rachel');
+      const [row] = await testBookings();
+      assert.deepEqual(
+        [row?.trainerStaffId, row?.durationMinutes, row?.location, row?.quotedPriceCents, row?.notes, row?.orderId],
+        [FIXTURE_IDS.staffRachelId, 90, 'bentonville', 15000, 'Bring treats.', null],
+      );
+      const reminders = await db
+        .select({ type: scheduledNotifications.type })
+        .from(scheduledNotifications)
+        .where(
+          and(
+            eq(scheduledNotifications.bookingId, body.booking.id),
+            eq(scheduledNotifications.type, 'booking-reminder'),
+          ),
+        );
+      assert.ok(reminders.length > 0, 'its reminder is queued');
+      // The portal's Booked list shows the note (#55 B8).
+      const booked = (
+        await staffApp().inject({ method: 'GET', url: '/staff/service-bookings' })
+      ).json() as { booking_id: string; notes?: string }[];
+      assert.equal(booked.find((b) => b.booking_id === body.booking.id)?.notes, 'Bring treats.');
+    },
+  );
+
+  const HOME = { line1: '12 Elm St', line2: 'Apt 3', city: 'Rogers', state: 'AR', zip: '72756' };
+  for (const [label, terms, setting, place] of [
+    ['no place suggested: hers', {}, 'home', HOME],
+    ['a suggested place: a public spot', { lesson_address: WILSON_PARK }, 'public', WILSON_PARK],
+  ] as const) {
+    test(`the booking has its place: ${label} (F2, F3)`, SKIP_WHEN_NO_DB, async () => {
+      const { id, countered_at } = await suggestedLesson(
+        { lessonSetting: 'home', lessonAddress: HOME },
+        terms,
+      );
+      const { booking } = yes(await confirm(id, { payload: { countered_at } }));
+      assert.equal(booking.lesson_setting, setting);
+      assert.deepEqual(booking.lesson_address, place);
+    });
+  }
+
+  /** The yes was refused, nothing was booked, and the suggestion still waits. */
+  async function stillWaiting(
+    id: string,
+    res: { statusCode: number; body: string },
+    status: number,
+    code: string,
+    message?: string,
+  ): Promise<void> {
+    refused(res, status, code);
+    if (message !== undefined) assert.equal(errorMessage(res), message);
+    assert.equal((await requestRow(id))?.status, 'approved-awaiting-payment');
+    assert.equal((await testBookings()).length, 0);
+  }
+
+  test('no card → 422; the time has passed → 409; the trainer has no lesson price now → 409', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    const say = { payload: { countered_at } };
+    await withoutCard(async () => stillWaiting(id, await confirm(id, say), 422, 'payment_required'));
+    await stillWaiting(
+      id,
+      await confirm(id, { ...say, app: ownerApp(() => new Date(SUGGESTED_TIME)) }),
+      409,
+      'conflict',
+      'This time has passed. Ask for other times, or withdraw.',
+    );
+    await withStaff(FIXTURE_IDS.staffRachelId, { lessonPriceCents: null }, async () =>
+      stillWaiting(id, await confirm(id, say), 409, 'conflict'),
+    );
+    yes(await confirm(id, say));
+  });
+
+  test('her named price stands when the catalog moves after the suggestion', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    await withStaff(FIXTURE_IDS.staffRachelId, { lessonPriceCents: 17500 }, async () => {
+      yes(await confirm(id, { payload: { countered_at } }));
+    });
+    const [row] = await testBookings();
+    assert.equal(row?.quotedPriceCents, 15000);
+  });
+
+  test("Rachel was booked then since → 409 trainer_unavailable, with no details: another family's lesson is not hers to read", SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    const busy = await plantBooking({
+      category: 'private-lesson',
+      dogIds: [FIXTURE_IDS.dog2Id],
+      scheduledAt: SUGGESTED_TIME,
+    });
+    const res = await confirm(id, { payload: { countered_at } });
+    refused(res, 409, 'trainer_unavailable');
+    const { error } = JSON.parse(res.body) as { error: { message: string; details?: unknown } };
+    assert.equal('details' in error, false, res.body);
+    assert.equal(
+      error.message,
+      'Rachel is no longer free then, so nothing was booked. Ask for other times, or withdraw.',
+    );
+    assert.equal((await requestRow(id))?.status, 'approved-awaiting-payment');
+    assert.deepEqual((await testBookings()).map((b) => b.id), [busy]);
+  });
+
+  test('a lesson row with no terms (planted: no road writes one) → 409, never a 500', SKIP_WHEN_NO_DB, async () => {
+    const id = await plantRequest({ category: 'private-lesson' });
+    await db
+      .update(pendingRequests)
+      .set({ status: 'approved-awaiting-payment' })
+      .where(eq(pendingRequests.id, id));
+    await stillWaiting(id, await confirm(id), 409, 'conflict');
+  });
+});
+
+describe('the yes names the suggestion she read (B6)', () => {
+  const CHANGED = 'the school changed this request since you opened it; read it again';
+
+  test('no countered_at, or an earlier one → 409 and nothing is booked; the latest, in any offset, books', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at: first } = await suggestedLesson();
+    const { countered_at: second } = answered(
+      await counterLesson(id, { trainer_staff_id: FIXTURE_IDS.staffShanthiId }),
+    );
+    for (const payload of [{}, { countered_at: first }]) {
+      const res = await confirm(id, { payload });
+      refused(res, 409, 'conflict');
+      assert.equal(errorMessage(res), CHANGED);
+    }
+    assert.equal((await testBookings()).length, 0);
+    const spelled = (second as string).replace(/Z$/, '+00:00');
+    yes(await confirm(id, { payload: { countered_at: spelled } }));
+    const [row] = await testBookings();
+    assert.equal(row?.trainerStaffId, FIXTURE_IDS.staffShanthiId);
+    assert.equal(row?.quotedPriceCents, 20000);
+  });
+
+  test('a Board & Train approval takes {} as before, and refuses a countered_at it does not have', SKIP_WHEN_NO_DB, async () => {
+    const id = await approvedBoardTrain();
+    const res = await confirm(id, { payload: { countered_at: FIXTURE_TODAY.toISOString() } });
+    refused(res, 409, 'conflict');
+    assert.equal(errorMessage(res), CHANGED);
+    yes(await confirm(id));
+  });
+
+  test('a suggested Board & Train: her yes books those dates, with the school’s note on the stay', SKIP_WHEN_NO_DB, async () => {
+    const id = await plantRequest({ category: 'board-and-train' });
+    const { countered_at } = answered(await counterBoardTrain(id, { notes: 'Pack her own food.' }));
+    const { booking } = yes(await movesNothing(() => confirm(id, { payload: { countered_at } })));
+    assert.equal(booking.dropoff_at, SUGGESTED_START);
+    assert.equal(booking.pickup_at, SUGGESTED_PICKUP);
+    const [row] = await testBookings();
+    assert.equal(row?.notes, 'Pack her own food.');
+    assert.equal(row?.quotedPriceCents, B_AND_T_PRICE_CENTS);
+  });
+
+  // r4 N1: her edit clears `countered_at`, and the fixture clock is frozen, so the second
+  // suggestion is made on a clock that moved on, as it does in life.
+  test('a yes to the suggestion she edited away → 409, though a new one waits', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at: stale } = await suggestedLesson();
+    answered(await editRequest(id, { preferred_dates: [LESSON_TIMES[2]] }));
+    refused(await confirm(id, { payload: { countered_at: stale } }), 409, 'conflict');
+    const later = staffApp(() => new Date(FIXTURE_TODAY.getTime() + 60_000));
+    const { countered_at: fresh } = answered(await counterLesson(id, {}, { app: later }));
+    refused(await confirm(id, { payload: { countered_at: stale } }), 409, 'conflict');
+    assert.equal((await testBookings()).length, 0);
+    yes(await confirm(id, { payload: { countered_at: fresh } }));
+  });
+});
+
+describe('a yes to a suggestion racing the school, on two real connections', () => {
+  for (const rival of ['a new suggestion', 'a take back'] as const) {
+    for (const order of ['yes first', 'school first'] as const) {
+      test(`${rival}, ${order}: one wins, and no booking is at terms she did not name`, SKIP_WHEN_NO_DB, async () => {
+        const { id, countered_at } = await suggestedLesson();
+        const say = () => confirm(id, { payload: { countered_at } });
+        const school = () =>
+          rival === 'a take back'
+            ? deny(id)
+            : counterLesson(id, { trainer_staff_id: FIXTURE_IDS.staffShanthiId });
+        const held = await holdRequestLock(id);
+        const fired: Promise<{ statusCode: number; body: string }>[] = [];
+        try {
+          fired.push(order === 'yes first' ? say() : school());
+          await waitForBlockedBackends(1);
+          fired.push(order === 'yes first' ? school() : say());
+          await waitForBlockedBackends(2);
+          await held.release();
+          const codes = (await Promise.all(fired)).map((a) => a.statusCode);
+          assert.deepEqual(codes, [200, 409]);
+        } finally {
+          await held.release();
+          await Promise.allSettled(fired);
+        }
+        const booked = await testBookings();
+        if (order === 'yes first') {
+          assert.equal((await requestRow(id))?.status, 'converted');
+          assert.deepEqual(booked.map((b) => [b.trainerStaffId, b.quotedPriceCents]), [
+            [FIXTURE_IDS.staffRachelId, 15000],
+          ]);
+        } else {
+          assert.equal(booked.length, 0);
+        }
+      });
+    }
+  }
 });
