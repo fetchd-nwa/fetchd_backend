@@ -4,8 +4,8 @@ import {
   type BookingRow,
   type BookingShareRow,
 } from '../db/repositories/bookingsRepository.js';
-import { classMeetingsRepository } from '../db/repositories/classMeetingsRepository.js';
 import { checkinEventsRepository } from '../db/repositories/checkinEventsRepository.js';
+import { classMeetingsRepository } from '../db/repositories/classMeetingsRepository.js';
 import {
   creditLedgerRepository,
   planReturns,

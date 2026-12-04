@@ -198,27 +198,26 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
 
     const once = await saved(third.id, {
       revision: 0,
+      place_label: 'Gulley Park',
       learned: '  Sit and stay.\nFour dogs.  ',
       tutorials: links,
     });
     assert.deepEqual(once, {
       ...third,
+      place_label: 'Gulley Park',
       learned: 'Sit and stay.\nFour dogs.',
       tutorials: links,
       revision: 1,
     });
-    const twice = await saved(third.id, {
-      revision: 1,
-      homework: 'Five minutes a day.',
-      tutorials: [],
-    });
-    assert.deepEqual(twice, {
-      ...once,
-      homework: 'Five minutes a day.',
-      tutorials: [],
-      revision: 2,
-    });
-    assert.deepEqual(await week(3), twice);
+    const twice = await saved(third.id, { revision: 1, homework: 'Five minutes a day.' });
+    assert.deepEqual(twice, { ...once, homework: 'Five minutes a day.', revision: 2 });
+    const last = await saved(third.id, { revision: 2, place_label: null, tutorials: [] });
+    assert.equal('place_label' in last, false);
+    assert.deepEqual(
+      { ...last, place_label: 'Gulley Park' },
+      { ...twice, tutorials: [], revision: 3 },
+    );
+    assert.deepEqual(await week(3), last);
 
     const now = await storedWeeks();
     before.delete(third.id);
@@ -233,7 +232,7 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
     );
     assert.deepEqual(
       rows.map((r) => r.learned),
-      ['', 'Sit and stay.\nFour dogs.'],
+      ['', 'Sit and stay.\nFour dogs.', 'Sit and stay.\nFour dogs.'],
       'the audit log keeps the text each save replaced',
     );
     assert.equal(rows[0]?.actor, `staff:${FIXTURE_IDS.staffDonavanId}`);
@@ -288,6 +287,13 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
     assert.equal((await patch(second.id, body)).statusCode, 409);
     const other = await patch((await week(1)).id, body, { key });
     assert.deepEqual([other.statusCode, errorCode(other)], [422, 'idempotency_mismatch']);
+    const keyless = await app.inject({
+      method: 'PATCH',
+      url: `/staff/class-meetings/${second.id}`,
+      headers: { 'x-dev-principal': TRAINER },
+      payload: { revision: second.revision + 1, homework: 'No key.' },
+    });
+    assert.deepEqual([keyless.statusCode, errorCode(keyless)], [400, 'bad_request']);
     const ahead = await patch(second.id, { revision: second.revision + 2, homework: 'x' });
     assert.equal(ahead.statusCode, 409, 'a revision not yet reached is stale too');
   });
@@ -301,7 +307,7 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
     const refused: Record<string, unknown> = {
       'revision alone': {},
       'no revision': { revision: undefined, learned: 'x' },
-      'an unknown key': { starts_at: '2026-06-01T15:00:00Z' },
+      'an unknown key': { learned: 'x', starts_at: '2026-06-01T15:00:00Z' },
       'a null box': { learned: null },
       'place over its limit': { place_label: of(CLASS_PLACE_MAX_CHARS + 1) },
       'learned over its limit': { learned: of(CLASS_WEEK_TEXT_MAX_CHARS + 1) },
@@ -412,6 +418,10 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
     const left = await family.app.inject({ method: 'GET', url: `/bookings/${after[1]!.id}` });
     assert.equal('place_label' in left.json<BookingWire>(), false);
     await pool.query(`UPDATE bookings SET status = 'upcoming' WHERE id = $1`, [after[1]!.id]);
+    // Nor does a week taken off the run lend its place to anyone.
+    await pool.query('UPDATE class_meetings SET expired_at = now() WHERE id = $1', [moved.id]);
+    assert.deepEqual(await familyRows(), rows);
+    await pool.query('UPDATE class_meetings SET expired_at = NULL WHERE id = $1', [moved.id]);
 
     let { revision } = moved;
     for (const usual of [null, '   ', '\u200b\u00a0']) {
