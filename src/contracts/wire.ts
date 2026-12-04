@@ -2652,14 +2652,14 @@ export interface PendingRequestWire {
   approved_price_cents?: number;
   // 9.3.0-pre.3 (her #55, #98 and #103; designs/approval-system-103.md R4.5). All seven are omitted
   // when null.
-  //   `countered_at`: present ⇒ the school suggested its own terms
-  //   (`POST /staff/requests/:id/counter`) and the family answers. Her yes must send it back
-  //   unchanged (`PostRequestsConfirmRequest`). Millisecond precision; a new suggestion always
-  //   has a later one.
+  //   `countered_at`: present ⇒ the family answers terms she must have seen: the school suggested
+  //   its own (`POST /staff/requests/:id/counter`), or approved a request it had already answered
+  //   once. Her yes must send it back unchanged (`PostRequestsConfirmRequest`). Millisecond
+  //   precision; a new answer always has a later one. A first approval has none.
   //   `approved_scheduled_at`, `approved_duration_minutes`, `approved_location`: a lesson
   //   suggestion's start, length and the campus staff file it under.
   //   `approved_lesson_address`: the place staff suggest, always a public spot; absent ⇒ hers
-  //   stands. Staff typed it, so both readers carry it whatever the status.
+  //   stands. Her own reads always carry it; a staff read only while the suggestion waits for her.
   //   `staff_note`: the school's note on its latest answer, a decline's reason included.
   //   `closed_by`: only with `status: 'cancelled'`. `'school'`: declined, or an answer taken back.
   //   `'family'`: she withdrew it. `'clock'`: nobody answered in time (no producer until Slice 2).
@@ -3421,9 +3421,10 @@ export interface PostRequestsConfirmRequest {
  *
  * Which keys apply depends on the locked row's category; a wrong one is 422 `invalid_payload`:
  *   - private-lesson: `scheduled_at` (ahead of now, inside the booking horizon) and `location` required;
- *     `duration_minutes` optional, omitted ⇒ 60; `lesson_address` optional, a public spot. `scheduled_at`
- *     equal to one of her `preferred_dates` is 422 unless the body also names a place: her own time at her
- *     own place is an approve. `trainer_staff_id` as on the approve; the trainer must be free
+ *     `duration_minutes` optional, omitted ⇒ 60; `lesson_address` optional, a public spot. While the
+ *     request is `'submitted'`, `scheduled_at` equal to one of her `preferred_dates` is 422 unless the body
+ *     also names a place: her own time at her own place is an approve. On a request already waiting for
+ *     her it is taken, so staff can correct an answer. `trainer_staff_id` as on the approve; the trainer must be free
  *     (409 `trainer_unavailable`, `TrainerUnavailableDetails`).
  *   - board-and-train: `dropoff_at` (not one of her starts, ahead, inside the horizon), `pickup_at` and
  *     `trainer_staff_id` as on the approve; the stay-overlap rule as on the approve.
