@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.2';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.3';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -342,7 +342,8 @@ export type ApiErrorCode =
   | 'credits_short' // order blocked — regular credits do not cover every dog's days, counted across the order (9.1.0)
   | 'alumni_credits_short' // order blocked — an alumni dog's days need her answer: buy the cheaper alumni pack, or use regular credits (9.1.0)
   | 'alumni_no_day_school' // order blocked — an alumni dog on a day-school part (9.1.0)
-  | 'rate_limited'; // check blocked — more than 60 `POST /booking-orders/check` calls by one owner in one minute (9.1.0)
+  | 'rate_limited' // check blocked — more than 60 `POST /booking-orders/check` calls by one owner in one minute (9.1.0)
+  | 'trainer_unavailable'; // a lesson suggestion, or her yes to one, blocked — the trainer already teaches then (9.3.0-pre.3)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -405,6 +406,7 @@ export const API_ERROR_CODES = [
   'alumni_credits_short',
   'alumni_no_day_school',
   'rate_limited',
+  'trainer_unavailable',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -533,6 +535,8 @@ export const API_ERROR_STATUS = {
   alumni_credits_short: 422,
   alumni_no_day_school: 422,
   rate_limited: 429,
+  // 9.3.0-pre.3 (new code, so its status is set in the same bump).
+  trainer_unavailable: 409,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -1230,6 +1234,21 @@ export interface AlumniNoDaySchoolDetails {
 }
 
 /**
+ * Rides code `trainer_unavailable` (409) — `kind` equals `code`. New 9.3.0-pre.3 (her #55, #103;
+ * designs/approval-system-103.md R4.5). Emitted by `POST /staff/requests/:id/counter` when the trainer
+ * already teaches a live lesson that overlaps the suggested one (a lesson ending at 10:00 does not
+ * block 10:00). It names that booking and its span. `POST /requests/:id/confirm` throws the same code
+ * for a lesson suggestion **with no `details`**: another family's booking is never hers to read.
+ * The staff approve never throws it.
+ */
+export interface TrainerUnavailableDetails {
+  kind: 'trainer_unavailable';
+  booking_id: string;
+  starts_at: string;
+  ends_at: string;
+}
+
+/**
  * Every `details` payload the API can emit, closed. Provably complete at
  * 1.13.0 by full construction-site sweep, and kept complete by the fold-in:
  * `ApiError`'s constructor takes exactly this union, so a future route
@@ -1245,7 +1264,8 @@ export interface AlumniNoDaySchoolDetails {
  * board and cancel arms (DAY-U29, DAY-U33, CXL-U09). 6.0.0-lg5.2 appends
  * `AfterSchoolFullDetails` (DAY-U43). 9.1.0 appends `CreditsShortDetails`,
  * `AlumniCreditsShortDetails` and `AlumniNoDaySchoolDetails` (`POST /booking-orders`),
- * contract-first: no route emits them until O-CREDITS' backend lands.
+ * contract-first: no route emits them until O-CREDITS' backend lands. 9.3.0-pre.3 appends
+ * `TrainerUnavailableDetails` (the lesson suggestion).
  */
 export type ApiErrorDetailWire =
   | PaymentRequiredDetails
@@ -1275,7 +1295,8 @@ export type ApiErrorDetailWire =
   | RequestStayConflictDetails
   | CreditsShortDetails
   | AlumniCreditsShortDetails
-  | AlumniNoDaySchoolDetails;
+  | AlumniNoDaySchoolDetails
+  | TrainerUnavailableDetails;
 
 // ============================================================================
 // §2 · shared enums + value tuples (orchestrator-owned)
@@ -1313,10 +1334,12 @@ export type BookingStatus = 'upcoming' | 'past' | 'cancelled' | 'payment-pending
  *
  * `'approved-awaiting-payment'` is a historical name (9.0.0; plan unit P49; design
  * request-services-v1 §2.2 A6, §9 alternative 7): it means **waiting for the
- * family's yes**, and nothing is paid there. Only a Board & Train reaches it, when
- * staff approve dates and a trainer (`POST /staff/requests/:id/approve`); her yes
- * (`POST /requests/:id/confirm`) books the stay at $0 and makes it `'converted'`,
- * and the stay is billed after the cue transfer session. Renaming the value would be
+ * family's yes**, and nothing is paid there. A Board & Train reaches it when
+ * staff approve dates and a trainer (`POST /staff/requests/:id/approve`). From
+ * 9.3.0-pre.3 a Board & Train **or a private lesson** also reaches it when staff
+ * suggest other terms (`POST /staff/requests/:id/counter`; the row then carries
+ * `countered_at`). Her yes (`POST /requests/:id/confirm`) books it at $0 and makes it
+ * `'converted'`; a stay is billed after the cue transfer session, a lesson after it. Renaming the value would be
  * a breaking enum change across the database, the wire and both clients for a label,
  * so the doc and the copy change instead.
  */
@@ -1438,11 +1461,12 @@ export type MediaPurpose =
 
 export type MediaKind = 'image' | 'video';
 
-/** The 16 notification kinds an owner can receive. A hand-maintained mirror of
+/** The 18 notification kinds an owner can receive. A hand-maintained mirror of
  *  the `notification_type` pgEnum; `conformance.ts` pins it to the Drizzle enum.
  *  5.0.0-lg4.1 (M4.02; CRED-U29, ALUM-U17): `'membership-ended'` and
  *  `'alumni-attendance'` left with the rebuild. 9.0.0 (M5.20; plan unit P49)
- *  appends `'request-approved'`. */
+ *  appends `'request-approved'`. 9.3.0-pre.3 (M5.38; her #103) appends
+ *  `'request-declined'` and `'request-expired'`. */
 export type NotificationType =
   | 'booking-confirmed'
   | 'report-published'
@@ -1482,15 +1506,22 @@ export type NotificationType =
   // family's yes. Named for what FIRES, not for a booking: nothing is booked or
   // charged at this point, as with `waitlist-spot-open`. Its deep link is the
   // `request` kind. Push category `urgent-updates`.
-  | 'request-approved';
+  | 'request-approved'
+  // 9.3.0-pre.3 (M5.38; her #103, designs/approval-system-103.md R4.3):
+  //   `request-declined` — the school declined a request, or took back an answer it
+  //                        had given. Push category `urgent-updates`.
+  //   `request-expired`  — no one at the school answered in time. No producer until
+  //                        #103 Slice 2. Push category `booking-confirmations`.
+  | 'request-declined'
+  | 'request-expired';
 
 /** The deep-link target a notification points at (`NotificationDeepLink.kind`).
  *  `deepLinkToPath` maps each arm to its owner-app route. `credits` opens the
  *  owner's credits screen and has no id, since credits are the owner's and not
  *  a dog's (5.0.0-lg4.2; CRED-U10). `announcement` is a reserved arm with no
  *  producer today. `request` (9.0.0; plan unit P49) opens one of her requests,
- *  `id` the request's and `params.category` its service; its one producer is
- *  `'request-approved'`. */
+ *  `id` the request's and `params.category` its service; its producers are
+ *  `'request-approved'`, and from 9.3.0-pre.3 `'request-declined'` and `'request-expired'`. */
 export type NotificationDeepLinkKind =
   | 'booking'
   | 'report'
@@ -1632,8 +1663,8 @@ export const GROUP_CLASS_KEYS = [
  *  pins set equality. New 1.13.0 (digest notifications item). 5.0.0-lg4.1:
  *  M4.02's rebuild keeps the survivors in this order, and `'evaluation-result'`
  *  is not in it: M2.15 appends it after this rebuild, in LG2b (P10). 9.0.0:
- *  M5.20 appends `'request-approved'` (`ALTER TYPE … ADD VALUE`, which appends),
- *  so it is last. */
+ *  M5.20 appends `'request-approved'` (`ALTER TYPE … ADD VALUE`, which appends).
+ *  9.3.0-pre.3: M5.38 appends the last two. */
 export const NOTIFICATION_TYPES = [
   'booking-confirmed',
   'report-published',
@@ -1651,6 +1682,8 @@ export const NOTIFICATION_TYPES = [
   'card-expiring',
   'waitlist-spot-open',
   'request-approved',
+  'request-declined',
+  'request-expired',
 ] as const satisfies readonly [NotificationType, ...NotificationType[]];
 
 /** Member order mirrors the `media_purpose` pgEnum declaration order; §16 pins
@@ -2586,13 +2619,16 @@ export interface PendingRequestWire {
   // carries `approved_dropoff_at` says only "Cancelled"; "Denied by the school" is a
   // cancelled row with this id and no `approved_dropoff_at`. Her yes
   // (`POST /requests/:id/confirm`) keeps the approver's id on the converted row.
+  // **From 9.3.0-pre.3 `closed_by` is the declined rule**; the inference above holds only
+  // on a cancelled row that has no `closed_by` (closed before M5.37).
   approved_by_staff_id?: string;
   converted_booking_id?: string;
   // Private-lesson only (Δ 2026-07-14): where the lesson should happen.
   lesson_setting?: LessonSetting;
   // Private-lesson only (9.3.0-pre.2, her #45): the address she sent with `lesson_setting`;
-  // omitted when none. On a STAFF read (`GET /staff/requests`, the approve's and the deny's
-  // answers) it is present only while the request is 'submitted'; her own reads always carry it.
+  // omitted when none. On a STAFF read (`GET /staff/requests`, the approve's, the counter's and
+  // the deny's answers) it is present only while the request is 'submitted', and from 9.3.0-pre.3
+  // while a lesson suggestion waits for her; her own reads always carry it.
   lesson_address?: LessonAddressWire;
   // Board & Train only (9.0.0; plan unit P49; design request-services-v1 §2.2 A6;
   // DRIFT-7): what staff approved, which is exactly what the family says yes to.
@@ -2608,10 +2644,32 @@ export interface PendingRequestWire {
   //   `approved_price_cents`: the flat price fixed at approval, 200000 for the
   //   two-week program (`lib/boardTrainPricing.ts`). Nothing is paid at approval or
   //   at her yes: the stay is billed after the cue transfer session (plan unit P51).
+  // From 9.3.0-pre.3 `approved_trainer` and `approved_price_cents` also sit on a lesson
+  // suggestion: the trainer suggested, and that trainer's lesson price when it was made.
   approved_trainer?: { staff_id: string; name: string };
   approved_dropoff_at?: string;
   approved_pickup_at?: string;
   approved_price_cents?: number;
+  // 9.3.0-pre.3 (her #55, #98 and #103; designs/approval-system-103.md R4.5). All seven are omitted
+  // when null.
+  //   `countered_at`: present ⇒ the school suggested its own terms
+  //   (`POST /staff/requests/:id/counter`) and the family answers. Her yes must send it back
+  //   unchanged (`PostRequestsConfirmRequest`). Millisecond precision; a new suggestion always
+  //   has a later one.
+  //   `approved_scheduled_at`, `approved_duration_minutes`, `approved_location`: a lesson
+  //   suggestion's start, length and the campus staff file it under.
+  //   `approved_lesson_address`: the place staff suggest, always a public spot; absent ⇒ hers
+  //   stands. Staff typed it, so both readers carry it whatever the status.
+  //   `staff_note`: the school's note on its latest answer, a decline's reason included.
+  //   `closed_by`: only with `status: 'cancelled'`. `'school'`: declined, or an answer taken back.
+  //   `'family'`: she withdrew it. `'clock'`: nobody answered in time (no producer until Slice 2).
+  countered_at?: string;
+  approved_scheduled_at?: string;
+  approved_duration_minutes?: number;
+  approved_location?: LocationKey;
+  approved_lesson_address?: LessonAddressWire;
+  staff_note?: string;
+  closed_by?: 'school' | 'family' | 'clock';
 }
 
 /**
@@ -2716,6 +2774,9 @@ export interface StaffServiceBookingWire {
    *  booking is not 'cancelled' and the Chicago day of `scheduled_at` is today or later
    *  (`BookingWire.lesson_address`'s staff rule). */
   lesson_address?: LessonAddressWire;
+  /** The booking's notes (9.3.0-pre.3, #55 B8): the school's note at the approve, or on the
+   *  suggestion she said yes to. Omitted when none. */
+  notes?: string;
 }
 
 /** `GET /staff/service-bookings` response (9.0.0). */
@@ -3238,11 +3299,15 @@ export interface PostRequestsRequest {
  * board-and-train request `focus.staff_preference` must be `'any'` or a staff id
  * as on `POST /requests`, and clearing it (`focus: null`, or an empty string)
  * means "anyone". This edit is the family's road when none of her times suits
- * the school: staff ask her to change them, and there is no counter offer. The
+ * the school and it has not suggested one (the counter, 9.3.0-pre.3). The
  * edit and the staff approve take the same row lock, so an edit racing an
  * approve has one winner: the edit loses with this route's 409 (no longer
  * `'submitted'`), or the approve with its 422 (the time it chose is no longer
  * one of hers).
+ *
+ * From 9.3.0-pre.3 a request the school suggested other terms for (`'approved-awaiting-payment'`
+ * with `countered_at`) takes the edit too: it is saved, the suggestion and every `approved_*` field
+ * are cleared, and the request is `'submitted'` again. An approval with no `countered_at` is still 409.
  */
 export interface PatchRequestsRequest {
   preferred_dates?: string[];
@@ -3273,7 +3338,14 @@ export interface PatchRequestsRequest {
  * charged $2,000.00 at confirm, or wrote an invoice due on a date the owner chose
  * (BUG-6, `BUSINESS-LOGIC/DISCREPANCIES.md:59`), and now answers 404.
  *
- * Body: none, or `{}`. It is `.strict()`, so any key is 400 `bad_request`. Nothing
+ * **From 9.3.0-pre.3** it also takes her yes to a suggestion (`countered_at`), on a Board & Train
+ * or a private lesson. The body is then `PostRequestsConfirmRequest`, checked first, under the row
+ * lock. A lesson suggestion is refused 409 when its time has passed, its trainer is no longer live or
+ * priced, or the trainer now teaches then (`trainer_unavailable`, no `details`); the booking gates run
+ * for `'private-lesson'`; the lesson is booked at the suggested time, trainer, length, campus and price,
+ * at the suggested place or else her own, and still moves $0. The text below is the Board & Train's.
+ *
+ * Body before 9.3.0-pre.3: none, or `{}`. It is `.strict()`, so any other key is 400 `bad_request`. Nothing
  * she sends can change what she says yes to: the dates, the trainer and the price
  * are the request's `approved_*` fields as staff stored them. `Idempotency-Key`
  * required; a same-key replay returns the stored 200.
@@ -3327,6 +3399,55 @@ export interface PatchRequestsRequest {
 export interface PostRequestsConfirmResponse {
   request: PendingRequestWire;
   booking: BookingWire;
+}
+
+/**
+ * `POST /requests/:id/confirm` body (9.3.0-pre.3; #55 B6). `countered_at` is the request's own, as she
+ * last read it: required, and equal to the same instant, when the request has one; absent when it has
+ * none. Anything else is 409 `conflict` ("the school changed this request since you opened it"), so a
+ * yes can never book terms she did not see. `.strict()`.
+ */
+export interface PostRequestsConfirmRequest {
+  countered_at?: string;
+}
+
+/**
+ * `POST /staff/requests/:id/counter` `[staff]`, any role (9.3.0-pre.3; her #55, #98, #103;
+ * designs/request-approve-check-and-counter.md §9.3 as amended by designs/approval-system-103.md R4.5):
+ * staff answer a `'submitted'` request with their own terms, or replace a suggestion or an approval the
+ * family has not answered. It books nothing and moves $0: the request becomes `'approved-awaiting-payment'`
+ * with `countered_at`, the family is told, and her yes books it (`POST /requests/:id/confirm`). 200
+ * `PendingRequestWire`. `Idempotency-Key` required.
+ *
+ * Which keys apply depends on the locked row's category; a wrong one is 422 `invalid_payload`:
+ *   - private-lesson: `scheduled_at` (ahead of now, inside the booking horizon) and `location` required;
+ *     `duration_minutes` optional, omitted ⇒ 60; `lesson_address` optional, a public spot. `scheduled_at`
+ *     equal to one of her `preferred_dates` is 422 unless the body also names a place: her own time at her
+ *     own place is an approve. `trainer_staff_id` as on the approve; the trainer must be free
+ *     (409 `trainer_unavailable`, `TrainerUnavailableDetails`).
+ *   - board-and-train: `dropoff_at` (not one of her starts, ahead, inside the horizon), `pickup_at` and
+ *     `trainer_staff_id` as on the approve; the stay-overlap rule as on the approve.
+ *   - boarding: 422.
+ * Any other state, or a request already closed, is 409 `conflict`. `notes` is the school's note to the
+ * family (`PendingRequestWire.staff_note`), copied to the booking at her yes.
+ */
+export interface PostStaffRequestsCounterRequest {
+  /** ISO-8601 datetime with offset. private-lesson only, required there. */
+  scheduled_at?: string;
+  /** private-lesson only: whole minutes, 15..240; omitted ⇒ 60. */
+  duration_minutes?: number;
+  /** private-lesson only, required there: the campus staff file it under. */
+  location?: LocationKey;
+  /** private-lesson only: a place other than hers (her #98). */
+  lesson_address?: LessonAddressWire;
+  /** ISO-8601 datetime with offset. board-and-train only, required there. */
+  dropoff_at?: string;
+  /** ISO-8601 datetime with offset. board-and-train only, required there. */
+  pickup_at?: string;
+  /** A `TrainerWire.staff_id`. Required on both. */
+  trainer_staff_id?: string;
+  /** The school's note to the family, 2000 characters at most. */
+  notes?: string;
 }
 
 /**
@@ -3384,9 +3505,10 @@ export interface PostRequestsConfirmResponse {
  *     earliest overlapping stay; one with no pick-up prints "from {Mon 7 Dec}";
  *     design § 14 A1.1). The approve takes the dog locks before this read, and the
  *     boarding approve takes the same locks before its INSERT.
- *     `scheduled_at`, `location`, `duration_minutes` and `notes` rejected:
+ *     `scheduled_at`, `location` and `duration_minutes` rejected:
  *     nothing stores them, because the stay starts at `dropoff_at`, at her home
- *     campus, from her yes. A request whose `length_weeks` is not 2 (an old row,
+ *     campus, from her yes. `notes` is accepted from 9.3.0-pre.3 and stored as `staff_note`.
+ *     **The approve refuses nothing new in 9.3.0-pre.3**, a trainer's overlapping lesson included. A request whose `length_weeks` is not 2 (an old row,
  *     dev only) is refused in words, never a 500: only the two-week program has a
  *     price. On success the request stores `approved_trainer`,
  *     `approved_dropoff_at`, `approved_pickup_at` and `approved_price_cents`
@@ -3414,8 +3536,8 @@ export interface PostStaffRequestsApproveRequest {
   pickup_at?: string;
   /** Required for private-lesson + boarding; rejected for board-and-train. */
   location?: LocationKey;
-  /** Copied onto a private-lesson or boarding booking; rejected for
-   *  board-and-train. */
+  /** Copied onto a private-lesson or boarding booking. Board-and-train
+   *  (accepted from 9.3.0-pre.3): kept as the request's `staff_note`. */
   notes?: string;
   /** 9.0.0. A `TrainerWire.staff_id`. Required for private-lesson and
    *  board-and-train; rejected for boarding. */
@@ -3432,17 +3554,11 @@ export interface PostStaffRequestsApproveRequest {
  * `denyBodySchema` in `routes/staffRequests.ts` (digest bookings/S); pinned
  * by `PostStaffRequestsDenyBodyConformance`.
  *
- * **`reason` is accepted and DISCARDED.** No column stores it — the schema
- * calls it "reserved for future use" and `markCancelled` never receives it
- * (the deny handler), so a denial reason typed by a staffer is lost.
- * This is documented, not fixed: persisting it needs DDL (`deny_reason` does
- * not exist on `pending_requests`) and is deferred to
- * phase 3. (An earlier draft cited "§6-batch #7" — the delivered batch's
- * item 7 contains no requests-policy discussion; corrected in the 1.13.0
- * fix round, 2.6 adversary.) Already on the ledger —
- * BUSINESS-LOGIC/DISCREPANCIES.md:671; do not re-file it as new.
+ * **From 9.3.0-pre.3 `reason` is kept** as the request's `staff_note` (trimmed; an empty one is none) and the
+ * family is told it (`'request-declined'`; her #103). Until then it was accepted and discarded
+ * (BUSINESS-LOGIC/DISCREPANCIES.md:671). The denied row carries `closed_by: 'school'`.
  *
- * The one thing `reason` DOES affect: it rides the idempotency request hash
+ * `reason` also rides the idempotency request hash
  * (`hashRequestBody({ id, ...body })`, the deny handler), so replaying
  * the same `Idempotency-Key` with a different reason is 422
  * `idempotency_mismatch` rather than a silent no-op.
@@ -3463,10 +3579,11 @@ export interface PostStaffRequestsApproveRequest {
  * row keeps its `approved_*` fields, so she sees it as "Cancelled", not "Denied by
  * the school" (`PendingRequestWire.approved_by_staff_id`), and a new Board &
  * Train request for the same dog is then accepted, since the duplicate guard
- * counts open requests only. Nothing is booked or moved.
+ * counts open requests only. Nothing is booked or moved. From 9.3.0-pre.3 it takes back a
+ * lesson suggestion too, and a take-back is told to the family like a decline.
  */
 export interface PostStaffRequestsDenyRequest {
-  /** Accepted, length-capped at 500 — and then dropped. See above. */
+  /** Length-capped at 500; kept as `staff_note` and told to the family. See above. */
   reason?: string;
 }
 

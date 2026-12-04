@@ -12,6 +12,38 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.3] — 2026-12-03
+
+ADDITIVE BY TYPE; CHANGES MEANING. Both clients need code, not only a resync.
+
+Her #103 (a new approval system, `designs/approval-system-103.md` R4.5, Slice 1), with her #55 Part B
+(a suggestion, `designs/request-approve-check-and-counter.md` §9.3) and her #98 (a suggested place). Build
+DECISIONS 1254, 1258, 1261. Label by DECISIONS 723's rule; 9.3.0 stays reserved for P51.
+
+What changes meaning:
+- a private lesson may now wait for the family's yes (`'approved-awaiting-payment'` with `countered_at`);
+- `closed_by` is the declined rule, and the old inference (`approved_by_staff_id` with no `approved_dropoff_at`)
+  holds only on a cancelled row without it;
+- the approve refuses nothing new, and `trainer_unavailable` comes only from the counter and from her yes to a
+  lesson suggestion;
+- the deny keeps its `reason` and queues `'request-declined'`;
+- staff may suggest a place, not only a time.
+
+Added:
+- `ApiErrorCode` `'trainer_unavailable'` (409), `TrainerUnavailableDetails` in `ApiErrorDetailWire`.
+- `NotificationType` `'request-declined'` and `'request-expired'` (M5.38; the second has no producer until Slice 2).
+- `PendingRequestWire` (so `StaffRequestWire`): `countered_at?`, `approved_scheduled_at?`, `approved_duration_minutes?`,
+  `approved_location?`, `approved_lesson_address?`, `staff_note?`, `closed_by?`.
+- `StaffServiceBookingWire.notes?`.
+- `POST /staff/requests/:id/counter` and its body `PostStaffRequestsCounterRequest`.
+- `PostRequestsConfirmRequest` (`{countered_at?}`); `POST /requests/:id/confirm` took `{}` before.
+
+Doc only: `RequestStatus`; the approve accepts `notes` on a Board & Train; the deny's take-back covers a lesson
+suggestion; `PATCH /requests/:id` accepts a suggested request; a staff read carries `lesson_address` while a lesson
+suggestion waits; the `request` deep link has three producers.
+Forced at drafting: `conformance.ts`'s `notification_type` pin is red in the backend's `typecheck` until M5.38's
+`schema.ts` lands; the contract and the backend land in one push (the 9.3.0-pre.2 precedent). Resync both clients.
+
 ## [9.3.0-pre.2] — 2026-11-27
 
 ADDITIVE. Her #45, where a private lesson happens (build DECISIONS 790, 1045, 1057;
