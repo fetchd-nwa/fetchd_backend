@@ -3306,9 +3306,8 @@ export interface PostRequestsRequest {
  * `'submitted'`), or the approve with its 422 (the time it chose is no longer
  * one of hers).
  *
- * From 9.3.0-pre.3 a request waiting for her yes that carries `countered_at` (`'approved-awaiting-payment'`;
- * a suggestion, or a Board & Train approved again)
- * with `countered_at`) takes the edit too: it is saved, the suggestion and every `approved_*` field
+ * From 9.3.0-pre.3 a request waiting for her yes that carries `countered_at` (a suggestion, or a
+ * Board & Train approved again) takes the edit too: it is saved, the suggestion and every `approved_*` field
  * are cleared, and the request is `'submitted'` again. A body that names nothing (`{}`) changes nothing and
  * answers 200 with the request as it was. An approval with no `countered_at` is still 409.
  */
