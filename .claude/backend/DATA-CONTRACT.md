@@ -2866,6 +2866,7 @@ invisible to the repository layer.
 **Group classes**
 
 - `GET /group-classes` · `GET /group-classes/:key` · `GET /group-classes/:key/cohorts` · `GET /cohorts/:id`
+- `GET /staff/cohorts/:id` [staff] — a run and its weeks · `PATCH /staff/class-meetings/:id` [staff, idempotent] — one week's place, what we learned, homework and links (9.3.0-pre.4, her #110)
 - `GET /dogs/:id/group-eligibility?class=` — server-derived prereq (R7)
 - `POST /enrollments` [gated for pay-now] — txn: lock cohort → capacity assert → N×M bookings → fill bump
 

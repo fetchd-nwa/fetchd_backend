@@ -640,6 +640,30 @@ CREATE TABLE cohorts (
 );
 CREATE INDEX cohorts_class_idx ON cohorts (class_key);
 
+-- One weekly meeting of a run (M5.39, her #110; P28's table, built ahead of it). Weeks are
+-- numbered by `starts_at`, the instant the families' bookings carry in `scheduled_at`.
+-- `place_label` is this week's own place, NULL when it meets at its campus (`location`);
+-- `place_address` is P28's, written by nothing yet. `learned`, `homework` and `tutorials`
+-- are one set for the whole class, and `revision` goes up by one on every save.
+CREATE TABLE class_meetings (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  cohort_id        uuid NOT NULL REFERENCES cohorts(id),
+  location         text NOT NULL REFERENCES locations(slug),
+  starts_at        timestamptz NOT NULL,
+  duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
+  place_label      text,
+  place_address    text,
+  learned          text NOT NULL DEFAULT '',
+  homework         text NOT NULL DEFAULT '',
+  tutorials        jsonb NOT NULL DEFAULT '[]'::jsonb,  -- [{label, url}]
+  revision         integer NOT NULL DEFAULT 0,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  expired_at       timestamptz                          -- NULL = live (soft-delete)
+);
+REVOKE ALL ON class_meetings FROM anon, authenticated;
+CREATE UNIQUE INDEX class_meetings_cohort_starts_uidx
+  ON class_meetings (cohort_id, starts_at) WHERE expired_at IS NULL;
+
 -- ----------------------------------------------------------------------------
 -- Reports (R2: base row + discriminator + JSONB variant payloads)
 -- ----------------------------------------------------------------------------
@@ -2818,7 +2842,9 @@ BEGIN
     -- of the old value (DECISIONS 177(d)).
     'credit_packages',
     -- M5.07: the cxl tables, stored only but audited (design §3.8).
-    'cancellation_policy_settings','cancellation_global_settings'
+    'cancellation_policy_settings','cancellation_global_settings',
+    -- M5.39: a save overwrites that week's words, and the log keeps the ones it replaced.
+    'class_meetings'
   ]) LOOP
     EXECUTE format(
       'CREATE TRIGGER %I_audit AFTER UPDATE OR DELETE ON %I
@@ -3166,6 +3192,7 @@ COMMENT ON TABLE  dog_feeding                    IS 'Per-dog feeding instruction
 COMMENT ON TABLE  dog_completed_classes          IS 'Group classes a dog has completed; server-derived source for prerequisite eligibility (e.g. Manners-2 requires Manners-1).';
 COMMENT ON TABLE  group_classes                  IS 'Catalog of group-class offerings (Puppy, Manners 1/2): price, capacity, enrollment type, prerequisite.';
 COMMENT ON TABLE  cohorts                        IS 'A scheduled run of a group class (start date, weekly time, capacity, filled). Hard capacity ceiling enforced.';
+COMMENT ON TABLE  class_meetings                 IS 'One weekly meeting of a group-class run (M5.39): when, at which campus, this week''s own place (place_label, NULL = the campus), and what staff posted for the whole class. revision goes up by one on every save. Audited.';
 COMMENT ON TABLE  class_resources                IS 'Per-group-class resource links (handouts / info pages) shown on the dog-profile Group page; gated by completion — surfaced only once a dog has a live dog_completed_classes row for the class.';
 COMMENT ON TABLE  reports                        IS 'Trainer report cards. Base row + program discriminator + JSONB results/content (curriculum, private-lesson, stay, cohort variants).';
 COMMENT ON TABLE  media_assets                   IS 'Metadata + Cloudflare-R2 object key for every photo/video (dog, owner, report). Never stores the bytes themselves.';

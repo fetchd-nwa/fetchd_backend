@@ -53,7 +53,7 @@ after(async () => {
   await app.close();
 });
 
-function readRun(id = RUN, principal = TRAINER) {
+function readRun(id: string = RUN, principal = TRAINER) {
   return app.inject({
     method: 'GET',
     url: `/staff/cohorts/${id}`,
@@ -61,7 +61,7 @@ function readRun(id = RUN, principal = TRAINER) {
   });
 }
 
-async function weeksOf(id = RUN): Promise<ClassWeekWire[]> {
+async function weeksOf(id: string = RUN): Promise<ClassWeekWire[]> {
   const res = await readRun(id);
   assert.equal(res.statusCode, 200, res.body);
   return res.json<StaffCohortWire>().meetings;
@@ -414,7 +414,7 @@ describe('PATCH /staff/class-meetings/:id', SKIP_WHEN_NO_DB, () => {
     await pool.query(`UPDATE bookings SET status = 'upcoming' WHERE id = $1`, [after[1]!.id]);
 
     let { revision } = moved;
-    for (const usual of [null, '   ', '​ ']) {
+    for (const usual of [null, '   ', '\u200b\u00a0']) {
       const back = await saved(moved.id, { revision, place_label: usual });
       assert.equal('place_label' in back, false, JSON.stringify(usual));
       assert.deepEqual(await familyRows(), rows);

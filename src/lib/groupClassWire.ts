@@ -1,11 +1,13 @@
 import { pgTimestampToIso } from './pgTimestamp.js';
 import type {
+  ClassWeekWire,
   CohortWire,
   GroupClassEnrollmentType,
   GroupClassWire,
   GroupEligibilityWire,
 } from '../contracts/wire.js';
 import type { GroupClassKey, GroupClassRow } from '../db/repositories/groupClassesRepository.js';
+import type { ClassWeekRow } from '../db/repositories/classMeetingsRepository.js';
 import type { CohortRow } from '../db/repositories/cohortsRepository.js';
 
 /**
@@ -49,6 +51,24 @@ export function toCohortWire(row: CohortRow): CohortWire {
     filled: row.filled,
   };
   if (row.endDate !== null) wire.end_date = pgTimestampToIso(row.endDate);
+  return wire;
+}
+
+/** One week of a run as staff read it. `place_label` is omitted when it meets at its campus. */
+export function toClassWeekWire(row: ClassWeekRow): ClassWeekWire {
+  const wire: ClassWeekWire = {
+    id: row.id,
+    cohort_id: row.cohortId,
+    class_key: row.classKey,
+    starts_at: pgTimestampToIso(row.startsAt),
+    duration_minutes: row.durationMinutes,
+    location: row.location,
+    learned: row.learned,
+    homework: row.homework,
+    tutorials: row.tutorials,
+    revision: row.revision,
+  };
+  if (row.placeLabel !== null) wire.place_label = row.placeLabel;
   return wire;
 }
 

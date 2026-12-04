@@ -4,6 +4,7 @@ import {
   type BookingRow,
   type BookingShareRow,
 } from '../db/repositories/bookingsRepository.js';
+import { classMeetingsRepository } from '../db/repositories/classMeetingsRepository.js';
 import { checkinEventsRepository } from '../db/repositories/checkinEventsRepository.js';
 import {
   creditLedgerRepository,
@@ -46,7 +47,7 @@ export interface WireReadContext {
 
 /**
  * Batched denormalization of N booking rows into `BookingWire` shapes.
- * A fixed number of lookups (booking_dogs, trainer names, class names, and for day
+ * A fixed number of lookups (booking_dogs, trainer names, class names and places, and for day
  * rows the check-in log and the day's settings) regardless of row count. Takes
  * already-sorted, already-bucketed rows; returns the JSON the FE consumes.
  *
@@ -78,10 +79,18 @@ export async function wireManyBookings(
   const serviceTrainerIds = rows
     .filter((r) => SERVICE_CATEGORIES.has(r.category) && r.trainerStaffId !== null)
     .map((r) => r.trainerStaffId as string);
-  const [shareRows, trainerName, classNamesByCohort, serviceTrainerNames] = await Promise.all([
+  const classBookingIds = rows.filter((r) => r.cohortId !== null).map((r) => r.id);
+  const [
+    shareRows,
+    trainerName,
+    classNamesByCohort,
+    placeLabelByBooking,
+    serviceTrainerNames,
+  ] = await Promise.all([
     bookingsRepository.findSharesByBookingIds(runner, ids),
     staffRepository.resolveTrainerNames(rows, runner),
     cohortsRepository.resolveClassNamesByIds(cohortIds, runner),
+    classMeetingsRepository.findPlaceLabels(classBookingIds, runner),
     staffRepository.findAnyNamesByIds(serviceTrainerIds, runner),
   ]);
   const dogsByBooking = groupBookingDogs(shareRows);
@@ -125,6 +134,9 @@ export async function wireManyBookings(
     // other way carries none (the rule fails closed).
     const lessonAddress = bookingAddressForReader(row, context.viewer, context.now);
     if (lessonAddress !== undefined) wire.lesson_address = lessonAddress;
+    // 9.3.0-pre.4 (her #110): this week's own place, when staff gave the class one.
+    const placeLabel = placeLabelByBooking.get(row.id);
+    if (placeLabel !== undefined) wire.place_label = placeLabel;
     return wire;
   });
 }

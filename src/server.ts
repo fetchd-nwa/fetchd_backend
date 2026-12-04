@@ -36,6 +36,7 @@ import { registerStaffCheckinRoute } from './routes/staffCheckin.js';
 import { registerStaffDayCapacityRoute } from './routes/staffDayCapacity.js';
 import { registerStaffCreditPackagesRoute } from './routes/staffCreditPackages.js';
 import { registerStaffCreditsRoute } from './routes/staffCredits.js';
+import { registerStaffGroupClassesRoute } from './routes/staffGroupClasses.js';
 import { registerStaffInvoicesRoute } from './routes/staffInvoices.js';
 import { registerStaffOrdersRoute } from './routes/staffOrders.js';
 import { registerStaffOwnersRoute } from './routes/staffOwners.js';
@@ -170,6 +171,7 @@ export function buildApp(): FastifyInstance {
   registerStaffThreadsRoute(app); // [staff] — Day-19 portal verb 3 (thread queue + staff reply)
   registerStaffReportsRoute(app); // [staff] — Day-19 portal verb 2 (report authoring)
   registerGroupClassesRoute(app); // [auth] — catalogs (owner+staff); eligibility owner-only
+  registerStaffGroupClassesRoute(app); // [staff] — a run's weeks, and one week's save (her #110, 9.3.0-pre.4)
   registerReportsRoute(app); // [auth] — owner-only (scoped via dog FK)
   registerThreadsRoute(app); // [auth] — owner-only
   registerEventsRoute(app); // [auth] — catalog reads (owner+staff); rsvps owner-only

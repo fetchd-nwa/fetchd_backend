@@ -1,7 +1,7 @@
 import { pgTable, text, doublePrecision, boolean, timestamp, uniqueIndex, foreignKey, unique, uuid, jsonb, index, check, date, integer, smallint, bigint, primaryKey, pgView, pgEnum, numeric, time } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import type { NotificationDeepLinkKind } from "../../lib/notificationWire.js"
-import type { CreditTier } from "../../contracts/wire.js"
+import type { ClassTutorialWire, CreditTier } from "../../contracts/wire.js"
 
 export const announcementCategory = pgEnum("announcement_category", ['urgent', 'team', 'class', 'event', 'promo', 'report'])
 export const bookingMode = pgEnum("booking_mode", ['school', 'daycare'])
@@ -393,6 +393,38 @@ export const cohorts = pgTable("cohorts", {
 		cohortsCapacityCheck: check("cohorts_capacity_check", sql`capacity > 0`),
 		cohortsFilledCheck: check("cohorts_filled_check", sql`filled >= 0`),
 		cohortsCheck: check("cohorts_check", sql`filled <= capacity`),
+	}
+});
+
+// M5.39 (her #110): one weekly meeting of a run, and what staff posted for it.
+export const classMeetings = pgTable("class_meetings", {
+	id: uuid().defaultRandom().primaryKey().notNull(),
+	cohortId: uuid("cohort_id").notNull(),
+	location: text().$type<LocationKey>().notNull(),
+	startsAt: timestamp("starts_at", { withTimezone: true, mode: 'string' }).notNull(),
+	durationMinutes: integer("duration_minutes").notNull(),
+	placeLabel: text("place_label"),
+	placeAddress: text("place_address"),
+	learned: text().default('').notNull(),
+	homework: text().default('').notNull(),
+	tutorials: jsonb().$type<ClassTutorialWire[]>().default([]).notNull(),
+	revision: integer().default(0).notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+	expiredAt: timestamp("expired_at", { withTimezone: true, mode: 'string' }),
+}, (table) => {
+	return {
+		cohortStartsUidx: uniqueIndex("class_meetings_cohort_starts_uidx").using("btree", table.cohortId.asc().nullsLast().op("uuid_ops"), table.startsAt.asc().nullsLast().op("timestamptz_ops")).where(sql`(expired_at IS NULL)`),
+		classMeetingsCohortIdFkey: foreignKey({
+			columns: [table.cohortId],
+			foreignColumns: [cohorts.id],
+			name: "class_meetings_cohort_id_fkey"
+		}),
+		classMeetingsLocationFkey: foreignKey({
+			columns: [table.location],
+			foreignColumns: [locations.slug],
+			name: "class_meetings_location_fkey"
+		}),
+		classMeetingsDurationMinutesCheck: check("class_meetings_duration_minutes_check", sql`duration_minutes > 0`),
 	}
 });
 

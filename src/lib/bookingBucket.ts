@@ -2,6 +2,9 @@ import { bucketToChicagoDate, chicagoTimeOnDate } from './chicagoDate.js';
 import { pgTimestampToDate } from './pgTimestamp.js';
 import type { serviceCategory } from '../db/schema/schema.js';
 
+/** How long a group class meets (`class_meetings.duration_minutes`). */
+export const GROUP_CLASS_MINUTES = 50;
+
 /**
  * Fallback session length for sessional categories whose `duration_minutes`
  * is NULL. A NULL here is a data bug — the booking flow always sets one —
@@ -11,7 +14,7 @@ import type { serviceCategory } from '../db/schema/schema.js';
  */
 const SESSIONAL_DURATION_FALLBACK_MIN: Partial<Record<ServiceCategory, number>> = {
   'private-lesson': 60,
-  'group-class': 50,
+  'group-class': GROUP_CLASS_MINUTES,
   evaluation: 30,
 };
 const SESSIONAL_DURATION_FALLBACK_DEFAULT_MIN = 60;

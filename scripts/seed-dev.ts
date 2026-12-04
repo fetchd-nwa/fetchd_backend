@@ -46,6 +46,7 @@ import {
   bookings,
   charges,
   checkinEvents,
+  classMeetings,
   classPrereqOptions,
   classResources,
   cohorts,
@@ -81,6 +82,7 @@ import {
   threadDogs,
   threads,
 } from '../src/db/schema/schema.js';
+import { classMeetingsRepository } from '../src/db/repositories/classMeetingsRepository.js';
 import { CURRICULUM_PROGRAMS } from '../src/lib/alumni.js';
 import { computeDayProgramScheduledAt } from '../src/lib/bookingSchedule.js';
 import { bucketToChicagoDate } from '../src/lib/chicagoDate.js';
@@ -219,6 +221,7 @@ async function wipe(): Promise<void> {
   // cohorts are referenced by bookings.cohort_id (deleted above); group_classes
   // are referenced by cohorts.class_key + class_prereq_options — delete the
   // children first, then the catalog.
+  await db.delete(classMeetings);
   await db.delete(cohorts);
   await db.delete(classPrereqOptions);
   await db.delete(groupClasses);
@@ -587,8 +590,8 @@ async function seed(): Promise<void> {
     {
       // Public Pups — a 6-week real-world public-manners course (a group class,
       // NOT an event). Each week meets at a different public location around
-      // town; that rotation lives in the description because a cohort carries a
-      // single `location` (per-week locations aren't modeled — see cohort note).
+      // town: the description says so, and staff give each week its own place
+      // (`class_meetings.place_label`).
       key: 'public-pups',
       name: 'Public Pups',
       weeks: 6,
@@ -717,9 +720,8 @@ async function seed(): Promise<void> {
       filled: 15,
     },
     {
-      // Public Pups — a 6-week course cohort. `location` is the home/first-week
-      // base; the weekly rotation to different public spots isn't modeled (the
-      // schema has one location per cohort), so it lives in the class description.
+      // Public Pups — a 6-week course cohort. `location` is its campus; staff give
+      // each week its own public spot on the portal, so none is seeded.
       id: SEED.cohortPublicPupsFayId,
       classKey: 'public-pups',
       location: 'fayetteville',
@@ -745,6 +747,9 @@ async function seed(): Promise<void> {
       expiredAt: daysFromNow(-60 + 3 * 7, 15),
     },
   ]);
+  for (const run of await db.select().from(cohorts)) {
+    await classMeetingsRepository.createForCohort(db, run);
+  }
   // Lola has completed Manners 1 → she's eligible for Manners 2; Waffles
   // hasn't → enrolling Waffles in Manners 2 fires the prereq gate. Demos both
   // sides of the R7 eligibility check for Allison.

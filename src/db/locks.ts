@@ -110,6 +110,9 @@ import type { Tx } from './tx.js';
  * one day. It crosses nothing, because every holder takes it first, before capacity, and
  * the pool comes last.
  *
+ * A class week's save (`PATCH /staff/class-meetings/:id`, her #110) takes claim → its
+ * `class_meetings` row (`FOR NO KEY UPDATE`) and nothing else, and nothing else takes that row.
+ *
  * A request's row (`requestsRepository.lockById`, `FOR UPDATE`) sits before the dog: the
  * staff approve of a Board & Train or a boarding request and the family's Board & Train yes
  * take claim → that one request row → (the trainer's staff row, `FOR SHARE`) → the request's

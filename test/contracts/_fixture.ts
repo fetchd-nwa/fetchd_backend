@@ -7,6 +7,7 @@ import {
   bookingDogs,
   bookings,
   classPrereqOptions,
+  classMeetings,
   cohorts,
   creditLedger,
   creditLotExpiryEdits,
@@ -47,6 +48,7 @@ import {
   invoices,
   orders,
 } from '../../src/db/schema/schema.js';
+import { classMeetingsRepository } from '../../src/db/repositories/classMeetingsRepository.js';
 import { env } from '../../src/env.js';
 import { assertTestDatabaseUrl } from './_dbGuard.js';
 
@@ -1072,6 +1074,11 @@ export async function seedFixture(): Promise<void> {
       filled: 2,
     },
   ]);
+  const runs = await db
+    .select()
+    .from(cohorts)
+    .where(inArray(cohorts.id, [FIXTURE_IDS.cohortPuppyId, FIXTURE_IDS.cohortMannersId]));
+  for (const run of runs) await classMeetingsRepository.createForCohort(db, run);
 
   // Day-6b: reports. Three rows covering R2 rehydration:
   //   foundation — Waffles, curriculum program, `results` envelope holds
@@ -1867,7 +1874,13 @@ export async function teardownFixture(): Promise<void> {
   // the test group_classes (Day-11+ enrollment tests insert per-test cohorts
   // with random UUIDs for isolation; an id-targeted delete here would leave
   // them dangling and the `groupClasses` delete below would FK-violate).
-  await db.delete(cohorts).where(inArray(cohorts.classKey, ['puppy', 'manners-1', 'manners-2']));
+  const testRuns = inArray(cohorts.classKey, ['puppy', 'manners-1', 'manners-2']);
+  await db
+    .delete(classMeetings)
+    .where(
+      inArray(classMeetings.cohortId, db.select({ id: cohorts.id }).from(cohorts).where(testRuns)),
+    );
+  await db.delete(cohorts).where(testRuns);
   await db
     .delete(classPrereqOptions)
     .where(eq(classPrereqOptions.id, FIXTURE_IDS.classPrereqMannersOptionId));
