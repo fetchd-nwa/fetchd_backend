@@ -3563,10 +3563,10 @@ export interface PostStaffRequestsApproveRequest {
  * the same `Idempotency-Key` with a different reason is 422
  * `idempotency_mismatch` rather than a silent no-op.
  *
- * Denial writes `status: 'cancelled'` + `approved_by_staff_id` — the
- * `request_status` enum has no `'denied'` member. Clients
- * branch on `PendingRequestWire.approved_by_staff_id` being present to render
- * "Denied by the school" vs "You cancelled this" (DATA-CONTRACT.md:1221).
+ * Denial writes `status: 'cancelled'` + `approved_by_staff_id` + `closed_by: 'school'` —
+ * the `request_status` enum has no `'denied'` member. Clients branch on `PendingRequestWire.closed_by`
+ * to render "Denied by the school" vs "You cancelled this"; on a row closed before M5.37, which has
+ * none, on `approved_by_staff_id` being present (DATA-CONTRACT.md:1221).
  * An absent body is accepted. `Idempotency-Key` required.
  *
  * From 9.0.0 (plan unit P49; design request-services-v1 §2.2 A13; Fable r2 M2)
@@ -3576,8 +3576,7 @@ export interface PostStaffRequestsApproveRequest {
  * is denied as before; any other state is 409 `conflict`. No type change. The
  * deny keeps its row lock, the one the family's yes takes, so a Take back racing
  * her yes has one winner, and a yes after it is 409 `conflict`. The taken-back
- * row keeps its `approved_*` fields, so she sees it as "Cancelled", not "Denied by
- * the school" (`PendingRequestWire.approved_by_staff_id`), and a new Board &
+ * row keeps its `approved_*` fields and reads `closed_by: 'school'`; a new Board &
  * Train request for the same dog is then accepted, since the duplicate guard
  * counts open requests only. Nothing is booked or moved. From 9.3.0-pre.3 it takes back a
  * lesson suggestion too, and a take-back is told to the family like a decline.
