@@ -7,6 +7,7 @@ import {
   bookings,
   charges,
   creditLedger,
+  creditPackages,
   creditSettings,
   orders,
   stripeEvents,
@@ -557,9 +558,13 @@ async function takenOffer(world: World, dogId: string) {
 }
 
 test(
-  'buildApp(), a real signed event: a same-day correction under a taken offer pages once, and the money and the booking stand',
+  'buildApp(), a real signed event: a same-day correction under a taken offer reaches nothing the charge froze: the lot lasts the 3 months shown at tx1 (to 7 Feb), pays all 8 days, the money and the booking stand, and no one is paged',
   SKIP_WHEN_NO_DB,
   async (t) => {
+    // Item 81 (designs/o-offerings-crud.md §2.3, I5, I6; EP-80 (b)): the charge freezes the
+    // months beside its amount and credits at tx1, and the settle stamps those. Before item 81
+    // the settle read the row's months, so this correction stamped 7 Dec, before every day the
+    // top-up paid, and a person was paged.
     const world = buildApp();
     await setMonths(world, SINGLE, 3);
     await setMonths(world, TWO_X, 3);
@@ -568,6 +573,12 @@ test(
 
     // Opened today, so this corrects the row the charge names in place.
     await setMonths(world, TWO_X, 1);
+    const [named] = await db
+      .select({ expiryMonths: creditPackages.expiryMonths })
+      .from(creditPackages)
+      .innerJoin(charges, eq(charges.packageId, creditPackages.id))
+      .where(eq(charges.id, chargeId));
+    assert.equal(named?.expiryMonths, 1, 'the correction landed on the row the charge names');
     world.stripe.setIntentState(intentId, 'succeeded');
 
     const transport = recordingTransport();
@@ -591,25 +602,30 @@ test(
 
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(res.json().outcome, 'order-settled');
-    const [charge] = await db.select().from(charges).where(eq(charges.id, chargeId));
-    assert.equal(charge?.status, 'succeeded', 'the money stands');
+    const owned = await chargesOfOwner();
+    assert.deepEqual(
+      owned.map((c) => [c.id, c.status, c.amountCents, c.expiryMonths]),
+      [[chargeId, 'succeeded', 45_600, 3]],
+      'the money stands: $456.00 once, with the 3 months she was shown frozen on it',
+    );
     assert.deepEqual(
       (await rowsOf(dogId)).map((r) => r.status),
       LATE_DECEMBER.map(() => 'upcoming'),
       'the booking stands',
     );
     const lot = await lotOf(chargeId);
-    assert.equal(new Date(lot.expiresAt as string).toISOString(), NOON_CST_7_DEC);
-    assert.equal((await debitsOn(lot.id)).length, 8, 'the lot paid them, past its date');
+    assert.equal(
+      new Date(lot.expiresAt as string).toISOString(),
+      NOON_CST_7_FEB,
+      'the lot is stamped at the 3 months frozen at tx1, not the corrected 1',
+    );
+    assert.equal((await debitsOn(lot.id)).length, 8, 'the lot paid all 8 days, each inside it');
 
-    assert.equal(transport.events.length, 1, JSON.stringify(transport.events));
-    const page = transport.events[0];
-    assert.ok(page);
-    assert.equal(page.level, 'error', 'pino level 50');
-    const extra = page.extra as Record<string, unknown>;
-    assert.equal(extra['chargeId'], chargeId);
-    assert.deepEqual(extra['dates'], LATE_DECEMBER);
-    assert.equal(extra['reqId'] !== undefined, true, "the page carries the route logger's reqId");
+    assert.deepEqual(
+      transport.events.map((e) => [e.level, e.extra]),
+      [],
+      'nothing the top-up paid is past its lot, so the pager is silent',
+    );
   },
 );
 

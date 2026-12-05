@@ -7,10 +7,12 @@ import type { Principal } from '../../src/auth/principal.js';
 import type {
   ApiErrorEnvelope,
   BookingOrderPart,
+  CreditPackageWire,
   DogCreditPlanWire,
   PoolDrawWire,
   PostBookingOrdersCheckResponse,
   PostBookingOrdersRequest,
+  PostCreditPackagesPurchaseRequest,
 } from '../../src/contracts/wire.js';
 import { BOOKING_MODES, LOCATIONS } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
@@ -147,19 +149,54 @@ export function check(app: FastifyInstance, body: unknown) {
   });
 }
 
-/** Her purchase on the shop's own route (the stub's intent succeeds), at the app's clock. */
-export async function buy(o: OrderApp, key: string, count?: number): Promise<void> {
+/**
+ * Her purchase on the shop's own route (the stub's intent succeeds), at the app's clock, as this
+ * build makes it (item 81, designs/o-offerings-crud.md §2.3): it reads the row on sale through
+ * the shop, as the app's family at the app's clock, and sends the three `expected_*` that row
+ * shows for `count`, as `package-expiry-stamp.test.ts`'s `stampOf` does. A key no campus's shop
+ * lists fails here, never as a bare body. `{ oldBuild: true }` sends the bare body of an app from
+ * before item 81 instead, which the old-build rule refuses on a row that took effect today or
+ * yesterday.
+ */
+export async function buy(
+  o: OrderApp,
+  key: string,
+  count?: number,
+  { oldBuild = false }: { oldBuild?: boolean } = {},
+): Promise<void> {
   o.stripe.setIntentsCreatedAt(o.clock.now());
+  const payload: PostCreditPackagesPurchaseRequest = {
+    payment_method_id: FIXTURE_IDS.paymentMethod1Id,
+    ...(count !== undefined ? { count } : {}),
+    ...(oldBuild ? {} : await termsShown(o, key, count ?? 1)),
+  };
   const res = await o.app.inject({
     method: 'POST',
     url: `/credit-packages/${key}/purchase`,
     headers: { 'idempotency-key': `buy-${randomUUID()}` },
-    payload: {
-      payment_method_id: FIXTURE_IDS.paymentMethod1Id,
-      ...(count !== undefined ? { count } : {}),
-    },
+    payload,
   });
   assert.equal(res.statusCode, 201, res.body);
+}
+
+/**
+ * The three terms the shop shows her for `count` of `key`, on sale now: read from the campus
+ * whose list carries the key (a key names its campus by convention only, and a second pack's
+ * key ends in `-2`), as the app's principal at the app's clock.
+ */
+async function termsShown(o: OrderApp, key: string, count: number) {
+  for (const location of LOCATIONS) {
+    const res = await o.app.inject({ method: 'GET', url: `/credit-packages?location=${location}` });
+    assert.equal(res.statusCode, 200, res.body);
+    const row = (res.json() as CreditPackageWire[]).find((p) => p.key === key);
+    if (row === undefined) continue;
+    return {
+      expected_total_cents: row.price_cents * count,
+      expected_credits: row.credits * count,
+      expected_expiry_months: row.expiry_months,
+    };
+  }
+  return assert.fail(`buy: no campus's shop lists ${key} at ${o.clock.now().toISOString()}`);
 }
 
 /** A refusal's details, with its status and code asserted. */

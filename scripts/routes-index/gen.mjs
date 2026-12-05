@@ -297,6 +297,16 @@ const NARROWS_MOD = /(^|\/)lib\/principalNarrows\.ts$/;
 const CREDIT_ROLE_MOD = /(^|\/)auth\/requireCreditEditRole\.ts$/;
 const REFUND_ROLE_MOD = /(^|\/)auth\/requireRefundRole\.ts$/;
 const SIGNATURE_MOD = /(^|\/)auth\/webhookSignature\.ts$/;
+// A route module's own role preHandler, keyed `<module>#<function>`: the rule it enforces, which
+// cannot be read off its body (its role list is data). `perField`: the handler then judges the
+// body field by field, so the handler's staff narrows are that rule's second half, not a second
+// guard. Renamed or moved, it is "not understood" again on its row.
+const LOCAL_GUARDS = new Map([
+  [
+    'src/routes/staffCreditPackages.ts#requireCatalogEditor',
+    { k: 'guard', role: 'staff:owner|manager|credit-edit-list', perField: true },
+  ],
+]);
 
 function importMeaning(imp) {
   if (!imp || !imp.file) return null;
@@ -334,6 +344,7 @@ function nameMeaning(mod, name, scope) {
     if (s.decls.has(name)) return exprMeaning(mod, s.decls.get(name), s.parent);
   }
   if (mod.topConsts.has(name)) return exprMeaning(mod, mod.topConsts.get(name), null);
+  if (mod.topFns.has(name)) return LOCAL_GUARDS.get(`${mod.rel}#${name}`) ?? null;
   return importMeaning(mod.imports.get(name));
 }
 function paramMeaning(mod, p, scope) {
@@ -914,13 +925,17 @@ for (const r of routes) {
   if (r.plugin) continue;
   const f = r.facts;
   const hasAuth = r.pre.some((p) => p.m?.k === 'auth');
-  const preRoles = r.pre.filter((p) => p.m?.k === 'guard').map((p) => p.m.role);
+  const guards = r.pre.filter((p) => p.m?.k === 'guard').map((p) => p.m);
+  const preRoles = guards.map((m) => m.role);
+  const perField = guards.some((m) => m.perField);
   for (const p of r.pre) {
     if (!p.m) r.warn.push(`hook \`${p.text}\` not understood`);
     else if (p.hook) r.warn.push(`gated by hook \`${p.text}\``);
   }
   if (f.unreadable) r.warn.push('handler not readable');
-  const roleNarrows = [...f.narrows].filter((x) => x !== 'principal');
+  const roleNarrows = [...f.narrows].filter(
+    (x) => x !== 'principal' && !(perField && x.startsWith('staff')),
+  );
   let auth;
   if (r.websocket && !hasAuth) auth = 'frame';
   else if (!hasAuth) auth = f.signed ? 'signed' : 'public';
@@ -931,6 +946,7 @@ for (const r of routes) {
     else auth = [...roles].sort().join('+');
     const kinds = new Set([...roles].map((x) => x.split(':')[0]));
     if ([...f.kindBranch].some((k) => roles.size === 0 || !kinds.has(k) || kinds.size > 1)) auth += '*';
+    if (perField) auth += ' (per field)';
     if (f.roleArgs.size) auth += ` (role→${[...f.roleArgs].sort().join(',')})`;
   }
   r.auth = auth;
