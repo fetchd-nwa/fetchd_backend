@@ -184,6 +184,8 @@ test(
         // 6.2.0 (P48): Fayetteville's ten after-school places, none taken.
         after_school_capacity: 10,
         after_school_remaining: 10,
+        // 9.3.0-pre.6 (item 60): the cancelled booking9 holds no seat here either.
+        booked_dogs: 0,
       },
     ]);
   },
@@ -338,6 +340,8 @@ test(
           // opted in.
           after_school_capacity: 10,
           after_school_remaining: 10,
+          // 9.3.0-pre.6 (item 60): the two dogs.
+          booked_dogs: 2,
         },
       ]);
     } finally {
@@ -387,6 +391,8 @@ test(
           remaining_dogs: 0,
           after_school_capacity: 10,
           after_school_remaining: 10,
+          // 9.3.0-pre.6 (item 60): the true count, 2 of 1; only remaining_dogs is floored.
+          booked_dogs: 2,
         },
       ]);
     } finally {
@@ -449,6 +455,8 @@ test(
           remaining_dogs: 2,
           after_school_capacity: 10,
           after_school_remaining: 10,
+          // 9.3.0-pre.6 (item 60): the same one dog.
+          booked_dogs: 1,
         },
       ]);
     } finally {

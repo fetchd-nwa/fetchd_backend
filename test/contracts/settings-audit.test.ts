@@ -256,10 +256,11 @@ describe('STAFF-74 on day_capacity: the row names who set the date', SKIP_WHEN_N
     assert.ok(Math.abs(stamped - before) < 60_000, `stamped ${row?.updated_at.toISOString()}`);
     assert.deepEqual(await auditRows(), [], 'the trigger does not see an INSERT');
 
-    // The wire does not change: no staff id is served.
+    // The wire does not change: no staff id is served (9.3.0-pre.6's booked_dogs is a count).
     assert.deepEqual(Object.keys(res.json() as object).sort(), [
       'after_school_capacity',
       'after_school_remaining',
+      'booked_dogs',
       'capacity_dogs',
       'date',
       'location',

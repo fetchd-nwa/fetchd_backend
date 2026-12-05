@@ -230,6 +230,8 @@ test(
       // 6.2.0 (P48): present on every element, read in the write's transaction.
       after_school_capacity: 5,
       after_school_remaining: 5,
+      // 9.3.0-pre.6 (item 60): likewise; nothing is booked on Fri 23.
+      booked_dogs: 0,
     });
 
     const withdrawn = await del(app, 'bentonville', FRI_23);
@@ -286,6 +288,7 @@ test(
       remaining_dogs: 6,
       after_school_capacity: 10,
       after_school_remaining: 10,
+      booked_dogs: 0,
     });
   },
 );
@@ -559,6 +562,8 @@ test(
       // The places count those staying, not the seats: no one is.
       after_school_capacity: 5,
       after_school_remaining: 5,
+      // 9.3.0-pre.6 (item 60): the three dogs, not floored to the cap of 1.
+      booked_dogs: 3,
     });
     assert.equal(await auditRows(), auditedBefore);
   },

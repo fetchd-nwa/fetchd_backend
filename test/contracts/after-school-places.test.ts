@@ -150,6 +150,7 @@ describe('the places, by campus and date', () => {
           remaining_dogs: 15,
           after_school_capacity: 10,
           after_school_remaining: 10,
+          booked_dogs: 0,
         },
         {
           location: 'fayetteville',
@@ -158,6 +159,7 @@ describe('the places, by campus and date', () => {
           remaining_dogs: 5,
           after_school_capacity: 10,
           after_school_remaining: 0,
+          booked_dogs: 10,
         },
         {
           location: 'fayetteville',
@@ -166,6 +168,7 @@ describe('the places, by campus and date', () => {
           remaining_dogs: 12,
           after_school_capacity: 10,
           after_school_remaining: 7,
+          booked_dogs: 3,
         },
       ]);
     },
@@ -184,6 +187,7 @@ describe('the places, by campus and date', () => {
         remaining_dogs: 10,
         after_school_capacity: 5,
         after_school_remaining: 0,
+        booked_dogs: 5,
       });
       const [fayThu] = await places('fayetteville', THU);
       assert.equal(
@@ -257,6 +261,8 @@ describe('what holds a place: the seat population, opted in', () => {
         remaining_dogs: 9,
         after_school_capacity: 5,
         after_school_remaining: 3,
+        // 9.3.0-pre.6 (item 60): the same six seats.
+        booked_dogs: 6,
       });
     },
   );
@@ -381,6 +387,7 @@ describe('no day school, no after-school (build DECISIONS 428; wire: 0 when the 
         remaining_dogs: 14,
         after_school_capacity: 0,
         after_school_remaining: 0,
+        booked_dogs: 1,
       });
 
       const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
@@ -400,6 +407,7 @@ describe('no day school, no after-school (build DECISIONS 428; wire: 0 when the 
         remaining_dogs: 11,
         after_school_capacity: 0,
         after_school_remaining: 0,
+        booked_dogs: 1,
       });
 
       const [fay] = await places('fayetteville', THU);

@@ -121,6 +121,8 @@ test(
       // 6.2.0 (P48): Bentonville's five after-school places; no one opted in.
       after_school_capacity: 5,
       after_school_remaining: 5,
+      // 9.3.0-pre.6 (item 60): the fourteen day-school dogs.
+      booked_dogs: 14,
     });
 
     const lastSeat = await book(
@@ -174,6 +176,8 @@ test('a Saturday is 0 until a day row opens it', SKIP_WHEN_NO_DB, async () => {
     // Opened, so it offers the campus's after-school places too (6.2.0).
     after_school_capacity: 5,
     after_school_remaining: 5,
+    // 9.3.0-pre.6 (item 60): the refused booking above wrote nothing.
+    booked_dogs: 0,
   });
   const open = await book(built, await createFundedDog(createdDogIds, 2), 'day-school', SATURDAY);
   assert.equal(open.statusCode, 201, open.body);
