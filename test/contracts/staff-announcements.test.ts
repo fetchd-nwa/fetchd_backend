@@ -774,3 +774,219 @@ test(
     }
   },
 );
+
+// ---- fix round 2 (the round-1 reviews: O-L1 + F-N3, O-L2, F-L1 + O-N3, F-L5 + O-N4) --------
+
+test(
+  'a retry of a completed POST or PATCH replays its stored answer after its Enroll class left the catalog',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // Mon 7 Dec 10:05 Amber posts *Group Manners 1 — new run* with Enroll → manners-1, and
+    // the 201 is lost; she also adds the same button to another row, and that 200 is lost.
+    const enroll = { label: 'Enroll', kind: 'enroll', target: 'manners-1' };
+    const postKey = randomUUID();
+    const posted = {
+      category: 'class',
+      title: 'Group Manners 1 — new run',
+      target_location: 'fayetteville',
+      cta: enroll,
+    };
+    const first = await post(AMBER, posted, postKey);
+    assert.equal(first.statusCode, 201, first.body);
+    const other = await create({ category: 'class', title: 'Manners 1 starts in January' });
+    const patchKey = randomUUID();
+    const firstEdit = await patch(AMBER, other.id, { cta: enroll }, patchKey);
+    assert.equal(firstEdit.statusCode, 200, firstEdit.body);
+
+    // 10:06 Shanthi retires Manners 1 from the catalog (the row and its cached read).
+    await db.execute(sql`UPDATE group_classes SET expired_at = now() WHERE key = 'manners-1'`);
+    await invalidatePattern('groupclasses:*');
+    try {
+      const fresh = await post(AMBER, posted);
+      assert.equal(fresh.statusCode, 400, `the class is really gone for a new post: ${fresh.body}`);
+
+      // 10:07 her editor re-sends both under their own keys: the stored answers, nothing new.
+      const generationBefore = await generation();
+      const replayed = await post(AMBER, posted, postKey);
+      assert.equal(replayed.statusCode, 201, `the POST retry: ${replayed.body}`);
+      assert.deepStrictEqual(replayed.json(), first.json());
+      const replayedEdit = await patch(AMBER, other.id, { cta: enroll }, patchKey);
+      assert.equal(replayedEdit.statusCode, 200, `the PATCH retry: ${replayedEdit.body}`);
+      assert.deepStrictEqual(replayedEdit.json(), firstEdit.json());
+      assert.equal(await generation(), generationBefore, 'a replay never bumps');
+      const { rows } = await db.execute<{ n: string }>(
+        sql`SELECT count(*)::text AS n FROM announcements WHERE title = 'Group Manners 1 — new run'`,
+      );
+      assert.equal(rows[0]?.n, '1', 'one row');
+    } finally {
+      await db.execute(sql`UPDATE group_classes SET expired_at = NULL WHERE key = 'manners-1'`);
+      await invalidatePattern('groupclasses:*');
+    }
+  },
+);
+
+test(
+  'a report row changes only is_pinned: any other key is 400 bad_request and the row is unchanged; is_pinned alone is 200',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const reportId = randomUUID();
+    await db.execute(
+      sql`INSERT INTO announcements (id, category, title, deep_link_path)
+          VALUES (${reportId}::uuid, 'report', ${'Biscuit’s report card is ready'}, ${'/reports/latest'})`,
+    );
+    const seeded = (await staffList()).find((r) => r.id === reportId);
+    assert.ok(seeded, 'the report row is live');
+
+    const refused: Array<[string, Record<string, unknown>]> = [
+      ['a category and a title', { category: 'promo', title: '20% off!' }],
+      ['a category', { category: 'promo' }],
+      ['a title', { title: '20% off!' }],
+      ['a message', { body: 'Book now.' }],
+      ['a message cleared', { body: null }],
+      ['a campus', { target_location: 'fayetteville' }],
+      [
+        'a button',
+        { cta: { label: 'Read more', kind: 'external', target: 'https://example.com/x' } },
+      ],
+      ['a button cleared', { cta: null }],
+      ['a pin beside a title', { is_pinned: true, title: '20% off!' }],
+    ];
+    for (const [name, payload] of refused) {
+      const res = await patch(AMBER, reportId, payload);
+      assert.equal(res.statusCode, 400, `PATCH ${name}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', name);
+    }
+    assert.deepStrictEqual(
+      (await staffList()).find((r) => r.id === reportId),
+      seeded,
+      'no refused patch changed the row',
+    );
+    const { rows: audit } = await db.execute<{ n: string }>(
+      sql`SELECT count(*)::text AS n FROM audit_log
+           WHERE table_name = 'announcements' AND row_pk = ${reportId}`,
+    );
+    assert.equal(audit[0]?.n, '0', 'no refused patch wrote anything');
+
+    const pinned = await patch(AMBER, reportId, { is_pinned: true });
+    assert.equal(pinned.statusCode, 200, pinned.body);
+    assert.deepStrictEqual(pinned.json(), { ...seeded, is_pinned: true });
+  },
+);
+
+test(
+  'an external button is accepted only as the app draws it: a lowercase https:// address with no user name or password',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const valid = {
+      category: 'promo',
+      title: 'Agility Foundations',
+      target_location: 'fayetteville',
+    };
+    const external = (target: string) => ({ label: 'Read more', kind: 'external', target });
+    const refusedTargets = [
+      'Https://example.com/agility',
+      'HTTPS://EXAMPLE.COM/AGILITY',
+      'https:example.com/agility',
+      'https:/example.com/agility',
+      'https://user:pass@example.com/',
+      'https://user@example.com/agility',
+      'https://:pass@example.com/agility',
+    ];
+    const rowsBefore = await announcementCount();
+    for (const target of refusedTargets) {
+      const res = await post(AMBER, { ...valid, cta: external(target) });
+      assert.equal(res.statusCode, 400, `POST ${target}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', target);
+    }
+    assert.equal(await announcementCount(), rowsBefore, 'no refused post wrote a row');
+
+    const row = await create({ ...valid, cta: external('https://example.com/x') });
+    assert.deepStrictEqual(row.cta, external('https://example.com/x'));
+    for (const target of refusedTargets) {
+      const res = await patch(AMBER, row.id, { cta: external(target) });
+      assert.equal(res.statusCode, 400, `PATCH ${target}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', target);
+    }
+    assert.deepStrictEqual(
+      (await staffList()).find((r) => r.id === row.id),
+      row,
+      'no refused patch changed the row',
+    );
+  },
+);
+
+test(
+  'title, message and button text: a NUL or other control character is 400 (never 500); only spaces and zero-width characters is blank',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const valid = { category: 'team', title: 'Holiday hours', target_location: null };
+    const enroll = (label: string) => ({ label, kind: 'enroll', target: 'manners-1' });
+    const ZERO_WIDTH = ['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'];
+    const refusedPosts: Array<[string, Record<string, unknown>]> = [
+      ['a NUL in the title', { ...valid, title: 'Holiday\u0000hours' }],
+      ['a bell in the title', { ...valid, title: 'Holiday\u0007hours' }],
+      ['an escape in the title', { ...valid, title: 'Holiday\u001Bhours' }],
+      ['a tab inside the title', { ...valid, title: 'Holiday\thours' }],
+      ['a DEL in the title', { ...valid, title: 'Holiday\u007Fhours' }],
+      ['a C1 control in the title', { ...valid, title: 'Holiday\u0085hours' }],
+      ['a NUL in the message', { ...valid, body: 'Closed 24\u0000–25 Dec.' }],
+      ['a bell in the message', { ...valid, body: 'Closed 24–25 Dec.\u0007' }],
+      ['a NUL in the button text', { ...valid, cta: enroll('En\u0000roll') }],
+      ['a bell in the button text', { ...valid, cta: enroll('Enroll\u0007') }],
+      [
+        'a NUL in the website address',
+        {
+          ...valid,
+          cta: { label: 'Read more', kind: 'external', target: 'https://example.com/a\u0000b' },
+        },
+      ],
+      ['a title of every zero-width character', { ...valid, title: ZERO_WIDTH.join('') }],
+      [
+        'a title of zero-width characters and spaces',
+        { ...valid, title: ' \u200B \u00A0\uFEFF\u2060 ' },
+      ],
+      ...ZERO_WIDTH.map((zw): [string, Record<string, unknown>] => [
+        `a title of U+${zw.codePointAt(0)?.toString(16).toUpperCase()} alone`,
+        { ...valid, title: zw },
+      ]),
+      ['button text of zero-width characters', { ...valid, cta: enroll(' \u200C\u200D ') }],
+    ];
+    const rowsBefore = await announcementCount();
+    for (const [name, payload] of refusedPosts) {
+      const res = await post(AMBER, payload);
+      assert.equal(res.statusCode, 400, `POST ${name}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', name);
+    }
+    assert.equal(await announcementCount(), rowsBefore, 'no refused post wrote a row');
+
+    // A message of spaces and zero-width characters is no message; its line breaks and tabs
+    // are text, kept as written; a title with words beside a zero-width character is not blank.
+    const blankMessage = await create({ ...valid, body: ' \u200B\n\uFEFF\t\u2060 ' });
+    assert.equal('body' in blankMessage, false, 'stored as no message');
+    const lines = 'Closed 24–25 Dec.\n\tPickups by 11:30.\r\nSee you Monday.';
+    assert.equal((await create({ ...valid, body: lines })).body, lines);
+    await create({ ...valid, title: '\u200BHoliday hours' });
+
+    // The same rules on an edit.
+    const row = await create({ ...valid, body: 'Closed 24–25 Dec.', cta: enroll('Enroll') });
+    const refusedPatches: Array<[string, Record<string, unknown>]> = [
+      ['a NUL in the title', { title: 'Holiday\u0000hours' }],
+      ['a title of zero-width characters', { title: '\u200B\u2060' }],
+      ['a NUL in the message', { body: 'Closed\u0000' }],
+      ['button text of zero-width characters', { cta: enroll('\uFEFF') }],
+    ];
+    for (const [name, payload] of refusedPatches) {
+      const res = await patch(AMBER, row.id, payload);
+      assert.equal(res.statusCode, 400, `PATCH ${name}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', name);
+    }
+    assert.deepStrictEqual(
+      (await staffList()).find((r) => r.id === row.id),
+      row,
+      'no refused patch changed the row',
+    );
+    const cleared = await patch(AMBER, row.id, { body: '\u200B ' });
+    assert.equal(cleared.statusCode, 200, cleared.body);
+    assert.deepStrictEqual(cleared.json(), without(row, 'body'), 'a blank message clears it');
+  },
+);

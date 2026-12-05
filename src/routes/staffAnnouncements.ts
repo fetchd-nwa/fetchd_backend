@@ -15,6 +15,7 @@ import type {
   StaffAnnouncementWire,
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
+import { peekCompletedIdempotency } from '../db/idempotency.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import {
   announcementsRepository,
@@ -42,12 +43,17 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  *
  * - **Create** inserts with `published_at = created_at = now()` and no `deep_link_path`
  *   (staff never write one: the app opens it as a raw path). Title and button text are
- *   trimmed; a message of only spaces is stored as no message. A button is `enroll` (a
- *   class the catalog holds) or `external` (an https address); the `report` category and
- *   a `route` button are not writable (D2).
+ *   trimmed, and blank when only spaces and zero-width characters are left (400); a message
+ *   like that is stored as no message. No text holds a control character (400). A button is
+ *   `enroll` (a class the catalog holds) or `external` (an address the app draws a button
+ *   for: see `isAddressTheAppOpens`); the `report` category and a `route` button are not
+ *   writable (D2).
  * - **Edit** writes only the keys sent, and only on a live row: a removed row is 404 (re-post
  *   it, D8). `published_at` never moves (D7). Last write wins; the audit trigger keeps the
- *   row it replaced, with the editor as actor (D6).
+ *   row it replaced, with the editor as actor (D6). A seeded `report` row is only pinned or
+ *   unpinned (§2.2 "Seeded oddities"): any other key is 400.
+ * - **A retry** of a create or an edit that went through answers its stored answer before
+ *   the button is checked against the catalog, which may have changed since.
  * - **Delete** is a soft remove (`expired_at`), idempotent by state: a removed row answers
  *   its first `removed_at`; an unknown id is 404 (D3). Nothing is ever hard-deleted.
  * - **The staff read** is never cached: staff see their own write on the next read.
@@ -69,17 +75,52 @@ const MESSAGE_MAX = 4000;
 const BUTTON_TEXT_MAX = 40;
 const WEBSITE_MAX = 2000;
 
+/**
+ * No control character (Unicode `Cc`: U+0000-U+001F, U+007F-U+009F). Postgres refuses a NUL in
+ * `text`, which would answer 500 for a typing mistake, and the others draw nothing a family can
+ * read, so each is a 400 naming the field. A message keeps its line breaks and tabs.
+ */
+const NO_CONTROL_CHARACTER = /^\P{Cc}*$/u;
+const NO_CONTROL_CHARACTER_BUT_LINES = /^[\P{Cc}\t\n\r]*$/u;
+const CONTROL_CHARACTER = 'must not hold a control character';
+
+/**
+ * Some character other than whitespace and the zero-width ones (U+200B-U+200D, U+2060, U+FEFF),
+ * which `trim()` leaves but which draw nothing: a title of only those is a blank card.
+ */
+const HAS_VISIBLE_TEXT = /[^\s\u200B-\u200D\u2060\uFEFF]/u;
+const BLANK = 'must hold more than spaces and zero-width characters';
+
+/** One line of text staff write: trimmed, `max` characters, no control character, not blank. */
+function lineSchema(max: number) {
+  return z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .regex(NO_CONTROL_CHARACTER, CONTROL_CHARACTER)
+    .regex(HAS_VISIBLE_TEXT, BLANK);
+}
+
 const ctaSchema = z
   .object({
-    label: z.string().trim().min(1).max(BUTTON_TEXT_MAX),
+    label: lineSchema(BUTTON_TEXT_MAX),
     kind: z.enum(['enroll', 'external']),
-    target: z.string().trim().min(1).max(WEBSITE_MAX),
+    target: z
+      .string()
+      .trim()
+      .min(1)
+      .max(WEBSITE_MAX)
+      .regex(NO_CONTROL_CHARACTER, CONTROL_CHARACTER),
   })
   .strict();
 
 const categorySchema = z.enum(STAFF_ANNOUNCEMENT_CATEGORIES);
-const titleSchema = z.string().trim().min(1).max(TITLE_MAX);
-const messageSchema = z.string().max(MESSAGE_MAX);
+const titleSchema = lineSchema(TITLE_MAX);
+const messageSchema = z
+  .string()
+  .max(MESSAGE_MAX)
+  .regex(NO_CONTROL_CHARACTER_BUT_LINES, CONTROL_CHARACTER);
 const locationSchema = z.enum(LOCATION_SLUGS).nullable();
 
 const postBodySchema = z
@@ -158,6 +199,21 @@ export function registerStaffAnnouncementsRoute(
       const principal = requirePrincipal(request);
       const body = parseOrThrow(postBodySchema, request.body, 'body');
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      const endpoint = 'POST /staff/announcements';
+      const requestHash = hashRequestBody(body);
+
+      // A retry of a post that went through answers what it answered, before the button is
+      // checked against a catalog that may have changed since (a staff claim names no owner).
+      const replay = await peekCompletedIdempotency<StaffAnnouncementWire>(
+        idempotencyKey,
+        endpoint,
+        requestHash,
+        null,
+      );
+      if (replay !== undefined) {
+        reply.code(replay.status);
+        return replay.body;
+      }
       if (body.cta !== undefined) await assertWritableCta(body.cta);
 
       // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
@@ -166,8 +222,8 @@ export function registerStaffAnnouncementsRoute(
         {
           principal,
           idempotencyKey,
-          endpoint: 'POST /staff/announcements',
-          requestHash: hashRequestBody(body),
+          endpoint,
+          requestHash,
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
@@ -189,6 +245,18 @@ export function registerStaffAnnouncementsRoute(
       const { id } = parseOrThrow(idParamSchema, request.params, 'path');
       const body = parseOrThrow(patchBodySchema, request.body, 'body');
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      const endpoint = 'PATCH /staff/announcements/:id';
+      const requestHash = hashRequestBody({ id, ...body });
+
+      // As POST: a retry of an edit that went through answers what it answered, before the
+      // button is checked against the catalog.
+      const replay = await peekCompletedIdempotency<StaffAnnouncementWire>(
+        idempotencyKey,
+        endpoint,
+        requestHash,
+        null,
+      );
+      if (replay !== undefined) return replay.body;
       if (body.cta !== undefined && body.cta !== null) await assertWritableCta(body.cta);
 
       // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
@@ -197,11 +265,13 @@ export function registerStaffAnnouncementsRoute(
         {
           principal,
           idempotencyKey,
-          endpoint: 'PATCH /staff/announcements/:id',
-          requestHash: hashRequestBody({ id, ...body }),
+          endpoint,
+          requestHash,
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
+          const category = await announcementsRepository.lockLiveCategoryTx(tx, id);
+          if (category === 'report') assertReportEdit(body);
           const row = await announcementsRepository.patchLiveTx(tx, id, patchOf(body));
           if (row === undefined) {
             throw new ApiError(
@@ -255,16 +325,16 @@ export function registerStaffAnnouncementsRoute(
 
 /**
  * A button staff may write (D2): `enroll` names a class the catalog holds (the app sends her
- * into that class's enrol flow), `external` an https address. Read before the transaction:
- * the catalog read is cached on the pool, and a class retired between this read and the
- * insert only leaves a button the app already handles (an unknown class).
+ * into that class's enrol flow), `external` an address the app opens. Read before the
+ * transaction: the catalog read is cached on the pool, and a class retired between this read
+ * and the insert only leaves a button the app already handles (an unknown class).
  */
 async function assertWritableCta(cta: StaffAnnouncementCtaInput): Promise<void> {
   if (cta.kind === 'external') {
-    if (!isHttpsAddress(cta.target)) {
+    if (!isAddressTheAppOpens(cta.target)) {
       throw new ApiError(
         'bad_request',
-        'invalid body: cta.target: a website button needs an https:// address',
+        'invalid body: cta.target: a website button needs an address that starts with https:// (lowercase) and names no user name or password',
       );
     }
     return;
@@ -278,19 +348,49 @@ async function assertWritableCta(cta: StaffAnnouncementCtaInput): Promise<void> 
   }
 }
 
-function isHttpsAddress(target: string): boolean {
+/**
+ * An address the app draws a button for: its rule (`mobile/src/lib/parseAnnouncementCta.ts`,
+ * `z.string().url().startsWith('https://')`) is a literal lowercase `https://` prefix on a string
+ * that parses as a URL; anything else is stored, said on the portal row, and never shown to a
+ * family. Stricter than the app in one way: no user name or password (`https://user:pass@…`).
+ */
+function isAddressTheAppOpens(target: string): boolean {
+  if (!target.startsWith('https://')) return false;
   try {
-    return new URL(target).protocol === 'https:';
+    const url = new URL(target);
+    return url.protocol === 'https:' && url.username === '' && url.password === '';
   } catch {
     return false;
   }
 }
 
+/**
+ * A `report` row is a seeded link to one dog's report card, never a staff announcement (§2.2
+ * "Seeded oddities"; the wire's `StaffAnnouncementCategory`): staff may pin, unpin or delete
+ * it, nothing else. An edit naming any other key is refused whole.
+ */
+function assertReportEdit(body: PatchBody): void {
+  const named = Object.entries(body)
+    .filter(([key, value]) => key !== 'is_pinned' && value !== undefined)
+    .map(([key]) => key);
+  if (named.length > 0) {
+    throw new ApiError(
+      'bad_request',
+      `invalid body: ${named.join(', ')}: a report row can only be pinned or unpinned`,
+    );
+  }
+}
+
 // ---- body → columns -------------------------------------------------------------------------
 
-/** A message of only spaces, or none, is stored as no message (NULL), never as `''`. */
+/**
+ * A message of only spaces and zero-width characters, or none, is stored as no message (NULL),
+ * never as `''`.
+ */
 function storedMessage(message: string | null | undefined): string | null {
-  return message === undefined || message === null || message.trim() === '' ? null : message;
+  return message === undefined || message === null || !HAS_VISIBLE_TEXT.test(message)
+    ? null
+    : message;
 }
 
 /** The three CTA columns, all set or all NULL (`announcements_cta_all_or_none`). */

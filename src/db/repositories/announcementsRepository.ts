@@ -25,8 +25,8 @@ import type {
  * line 1050 (Public Pups + similar always-top items pin to the top of
  * the list, then newest published).
  *
- * Item 82 (wire 9.3.0-pre.5) adds the staff writes (`insertTx`, `patchLiveTx`,
- * `removeTx`), the staff read (`findForStaff`, never cached) and the cache
+ * Item 82 (wire 9.3.0-pre.5) adds the staff writes (`insertTx`, `lockLiveCategoryTx` +
+ * `patchLiveTx`, `removeTx`), the staff read (`findForStaff`, never cached) and the cache
  * generation every write bumps (`bumpAnnouncements`).
  */
 
@@ -203,6 +203,21 @@ export const announcementsRepository = {
       .returning(STAFF_ANNOUNCEMENT_PROJECTION);
     if (row === undefined) throw new Error('INSERT INTO announcements … RETURNING returned no row');
     return row;
+  },
+
+  /**
+   * Lock a LIVE row for the edit that follows in the same transaction (`SELECT … FOR UPDATE`)
+   * and read its category, which decides what the edit may change (a `report` row: only the
+   * pin). `undefined` when the id names no live row. A removal committed while this waits on
+   * the lock is seen: the row is re-checked and no longer live.
+   */
+  async lockLiveCategoryTx(tx: Tx, id: string): Promise<AnnouncementRow['category'] | undefined> {
+    const [row] = await tx
+      .select({ category: announcements.category })
+      .from(announcements)
+      .where(and(eq(announcements.id, id), live(announcements)))
+      .for('update');
+    return row?.category;
   },
 
   /**
