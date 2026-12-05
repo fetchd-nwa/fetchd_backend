@@ -12,6 +12,27 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.6] — 2026-12-04
+
+ADDITIVE. Her item 85, "allow CRUD for all booking types", part 1 (day school and day care), with item 60's
+capacity override (build DECISIONS 845, 1095, 1275; `designs/o-staff-book.md` with its §13 amendments, adopted
+by the Endpoints branch, EP-25 and EP-29). Label provisional: written in the Endpoints branch clone; main names
+the label at landing.
+- Added `CapacityOverrideCell`, `PostStaffOwnerBookingOrdersRequest`, `PostStaffOwnerBookingOrdersResponse`,
+  `PostStaffBookingsRebookRequest`, `CreditMoveWire`, `PostStaffBookingsRebookResponse`,
+  `PostStaffBookingsRebookCheckResponse`, `PostStaffBookingOrdersErrorDetails` and
+  `POST_STAFF_BOOKING_ORDERS_ERROR_DETAIL_KINDS` (with its WC-A1 pin), for `POST /staff/owners/:id/booking-orders`
+  and `/check`, `POST /staff/bookings/:id/rebook` and `/check` (any staff role; a non-empty `override_capacity`
+  owner and manager only; no route charges anything).
+- Added `BookingWire.booked_by_staff?`, `BookingWire.over_capacity?` and `BookingWire.over_capacity_by_staff?`,
+  on staff reads only.
+- Added `DayCapacityWire.booked_dogs?` (not floored).
+- Added `StaffCapabilitiesWire.override_capacity` (required; a portal reads a missing key from an older server as
+  false) and the doc's count "nine" → "ten".
+- Added `ApiErrorCode` `'capacity_override_role_required'` (403), appended last.
+- Changed the comments of `'session_ended'` (a staff booking for today) and `'rate_limited'` (the staff checks'
+  bucket, one per staffer).
+
 ## [9.3.0-pre.5] — 2026-12-04
 
 - **Doc-only, review round 2 (before landing):** the staff-announcement input rules are written down as the server

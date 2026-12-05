@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.5';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.6';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -325,7 +325,7 @@ export type ApiErrorCode =
   | 'alumni_package_ineligible' // purchase blocked — an alumni-tier row, and no dog on the account is alumni (5.0.0)
   | 'pack_requires_evaluated_dog' // purchase blocked — no dog on the account holds a passed evaluation (5.0.0; thrown from P11)
   | 'session_checked_in' // cancel blocked — a dog of the session, or the dog named, is past `expected` (6.0.0-lg5.1)
-  | 'session_ended' // cancel blocked — Chicago now has reached the session's `day.pickup_close_time` (6.0.0-lg5.1)
+  | 'session_ended' // cancel, or a staff booking for today, blocked — Chicago now has reached the session's `day.pickup_close_time` (6.0.0-lg5.1)
   | 'session_cancelled' // board verb or one-dog cancel blocked — the session or that dog's share is cancelled (6.0.0-lg5.1)
   | 'payment_pending' // board verb or one-dog cancel blocked — the row's top-up charge has not settled (6.0.0-lg5.1)
   | 'per_dog_cancel_off' // owner one-dog cancel blocked — `cxl.per_dog_cancel_enabled` is off (6.0.0-lg5.1)
@@ -342,8 +342,9 @@ export type ApiErrorCode =
   | 'credits_short' // order blocked — regular credits do not cover every dog's days, counted across the order (9.1.0)
   | 'alumni_credits_short' // order blocked — an alumni dog's days need her answer: buy the cheaper alumni pack, or use regular credits (9.1.0)
   | 'alumni_no_day_school' // order blocked — an alumni dog on a day-school part (9.1.0)
-  | 'rate_limited' // check blocked — more than 60 `POST /booking-orders/check` calls by one owner in one minute (9.1.0)
-  | 'trainer_unavailable'; // a lesson suggestion, or her yes to one, blocked — the trainer already teaches then (9.3.0-pre.3)
+  | 'rate_limited' // check blocked — more than 60 `POST /booking-orders/check` calls by one owner, or one staffer on the two staff checks together, in one minute (9.1.0)
+  | 'trainer_unavailable' // a lesson suggestion, or her yes to one, blocked — the trainer already teaches then (9.3.0-pre.3)
+  | 'capacity_override_role_required'; // staff booking blocked — a trainer listed a full day to book over (9.3.0-pre.6)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -407,6 +408,7 @@ export const API_ERROR_CODES = [
   'alumni_no_day_school',
   'rate_limited',
   'trainer_unavailable',
+  'capacity_override_role_required',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -537,6 +539,8 @@ export const API_ERROR_STATUS = {
   rate_limited: 429,
   // 9.3.0-pre.3 (new code, so its status is set in the same bump).
   trainer_unavailable: 409,
+  // 9.3.0-pre.6 (new code, so its status is set in the same bump).
+  capacity_override_role_required: 403,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -1930,7 +1934,7 @@ export interface StaffMeWire {
 }
 
 /**
- * `StaffMeWire.capabilities` — nine booleans the server computes on each
+ * `StaffMeWire.capabilities` — ten booleans the server computes on each
  * `GET /me` from the caller's role, the settings registry, the five role lists
  * of `staff_settings` (`StaffSettingsWire`) and `pay.refund_any_role_limit_cents`
  * (design §1.1:695-709; §2.1:2049-2079). Replaces 1.13.0's "no per-`StaffRole`
@@ -1946,7 +1950,7 @@ export interface StaffMeWire {
  * (§2.1:2087-2091; DAY-U23, moved from design 4.0.0 by §1.3). A list-backed
  * flag is true when the caller's role is `owner` OR is on that list: the owner
  * role passes every list whatever the list holds (STAFF-09), so the owner
- * can never be edited out of a verb. Five of the nine are data (owner-edited
+ * can never be edited out of a verb. Five of the ten are data (owner-edited
  * lists), not role constants, which is why a client reads these booleans and
  * never derives them from `role`.
  *
@@ -1956,7 +1960,9 @@ export interface StaffMeWire {
  * next `GET /me`. Seeded values: owner every flag true but `edit_prices`; manager
  * the same; trainer only `desk_sale` and `cash_day_totals` (s18,
  * SIGNOFF.md:121). No `refund_over_limit` (never built: no refund ladder
- * exists, F2; §1.1:729-731) and no `open_cash_totals`.
+ * exists, F2; §1.1:729-731) and no `open_cash_totals`. `override_capacity` is
+ * no list's: a fixed role rule (owner and manager; item 60), so no seed or list
+ * edit changes it.
  */
 export interface StaffCapabilitiesWire {
   /** Edit a `price`-class setting (STAFF-14). FALSE FOR EVERY ROLE IN v1, the
@@ -2014,6 +2020,10 @@ export interface StaffCapabilitiesWire {
    *  `StaffSettingsWire.cash_day_totals_roles` (seeded owner, manager,
    *  trainer). The sheet lands at design 6.1.0. */
   cash_day_totals: boolean;
+  /** Book over a full open day (items 85 and 60; 9.3.0-pre.6): owner and manager, never the
+   *  trainer. A fixed role rule with no list (build DECISIONS 845), the one
+   *  `mayOverrideCapacity` the staff booking routes call. */
+  override_capacity: boolean;
 }
 
 /** `GET /me` returns ONE OF TWO SHAPES, chosen by the caller's principal kind
@@ -2334,6 +2344,17 @@ export interface BookingWire {
   // this on …"); `cancel_reason` is the optional staff-supplied reason line.
   cancelled_by?: 'owner' | 'staff';
   cancel_reason?: string;
+  // Staff reads only (9.3.0-pre.6, items 85 and 60): never on an owner's read, so her app never sees a
+  // staffer's name. `booked_by_staff`: who booked it for her; absent on her own bookings, and once that
+  // staff row is gone (ON DELETE SET NULL). A staff change carries it forward: it names who booked,
+  // never who changed.
+  booked_by_staff?: { staff_id: string; name: string };
+  // `over_capacity`: an owner or manager booked it over its date's cap (item 60); a change that keeps
+  // its day and campus never stamps it anew, and a move onto a listed full day stamps it as a booking does.
+  over_capacity?: true;
+  // `over_capacity_by_staff`: the owner or manager who booked it over its date's cap (item 60); present
+  // only with `over_capacity`, and absent when no name is on file.
+  over_capacity_by_staff?: { staff_id: string; name: string };
   // Group-class only (DATA-CONTRACT §A Amendment 2026-06-01). `cohort_id` is the
   // stable key the FE groups weekly sessions by; `group_class_name` titles the card.
   cohort_id?: string;
@@ -2904,6 +2925,155 @@ export const POST_BOOKING_ORDERS_ERROR_DETAIL_KINDS = [
 ] as const satisfies readonly [
   PostBookingOrdersErrorDetails['kind'],
   ...PostBookingOrdersErrorDetails['kind'][],
+];
+
+// ─── Staff booking on a family's behalf (items 85 and 60; designs/o-staff-book.md, 9.3.0-pre.6) ─────────
+// Four routes, [staff] any role (owner, manager, trainer; STAFF-11). A NON-EMPTY `override_capacity`
+// is owner and manager only (build DECISIONS 845). An owner (family) principal is 403 `forbidden` on all four.
+//   POST /staff/owners/:id/booking-orders        PostStaffOwnerBookingOrdersRequest → 201 PostStaffOwnerBookingOrdersResponse
+//   POST /staff/owners/:id/booking-orders/check  PostStaffOwnerBookingOrdersRequest → 200 PostBookingOrdersCheckResponse
+//   POST /staff/bookings/:id/rebook              PostStaffBookingsRebookRequest     → 200 PostStaffBookingsRebookResponse
+//   POST /staff/bookings/:id/rebook/check        PostStaffBookingsRebookRequest     → 200 PostStaffBookingsRebookCheckResponse
+// The two writes need `Idempotency-Key`; the two checks read none, run the write's whole transaction, roll it
+// back and answer 200 or exactly the write's refusal. None of the four charges anything, takes a card, or has a
+// payment arm: `order.charge_status` is always 'none'. The family is the path's `:id` (create) or the booking's
+// own owner (rebook), never the body and never the caller. The two checks share one 60-a-minute throttle per
+// staffer (429 `rate_limited`).
+
+/** One (campus, date) the staffer was shown full and chose to book over. */
+export interface CapacityOverrideCell {
+  location: LocationKey;
+  /** `YYYY-MM-DD`, a Chicago day. */
+  date: string;
+}
+
+/**
+ * `POST /staff/owners/:id/booking-orders` body: her own `PostBookingOrdersRequest`, every rule of it, for the
+ * family `:id`, plus `override_capacity`. The server runs HER order core (`createDayProgramOrder`) with
+ * `ownerId = :id`: the same plan, the same lots, the same ledger rows; each debit also names the staffer
+ * (`credit_ledger.created_by_staff_id`). Differences from her route, and only these:
+ *   - The same-day cutoff does not bind staff (DAY-08). A date that is today after that campus's
+ *     `day.pickup_close_time` is 409 `session_ended` (`SessionEndedDetails`) instead.
+ *   - `override_capacity` (below).
+ * Refusals, in this order: 403 `forbidden` (an owner principal) · 400 `bad_request` (the path id, a uuid; the
+ * key; the parse, which is `.strict()` and caps `override_capacity` at 60 entries) · 403
+ * `capacity_override_role_required` (a NON-EMPTY list from a trainer; an absent or empty list never reaches this
+ * check) · 422 `invalid_payload` (her body's bounds, `PostBookingOrdersRequest` step 1; a listed cell that is not
+ * one of the order's (location, date) pairs, or is listed twice) · then in the transaction: 404 `not_found` (no
+ * live family `:id`), then her steps 1–5 (the dog ceiling, ownership 404, the parts, `already_booked`, capacity
+ * and after-school, the credit plan) with `session_ended` in the cutoff's place.
+ * `PostStaffBookingOrdersErrorDetails` lists the arms with `details`.
+ */
+export interface PostStaffOwnerBookingOrdersRequest extends PostBookingOrdersRequest {
+  /**
+   * Owner and manager only (`StaffCapabilitiesWire.override_capacity`). For a listed cell the seat check books
+   * past the cap ONLY when the cap it reads under the cell's lock is above 0 and the order's dogs there do not
+   * fit; a listed cell with room books within the cap, a cap of 0 (a closed day) refuses
+   * `insufficient_capacity` as today, and `after_school_full` is never passed. Every unlisted full cell refuses
+   * as today, naming its campus and date, one cell per answer (LOCATIONS, then date order).
+   */
+  override_capacity?: CapacityOverrideCell[];
+}
+
+/** 201: her `PostBookingOrdersResponse` (sessions wired for the STAFF reader), plus whether her notice was written. */
+export interface PostStaffOwnerBookingOrdersResponse extends PostBookingOrdersResponse {
+  /** true when the family's feed row ("Booked by the school") was written in this transaction; false when its
+   *  savepoint failed (logged), which never un-books or un-spends anything. A replay answers it as stored. */
+  family_told: boolean;
+}
+
+/**
+ * `POST /staff/bookings/:id/rebook` body: change ONE upcoming day-school or day-care session. One transaction
+ * cancels it (every credit back, through the one return writer) and books `part` through her order core for the
+ * same family. Any refusal leaves the old session, its debits and its notices exactly as they were.
+ *   - `part`: one campus, one program, EXACTLY ONE date, and EXACTLY the old session's live dogs as a set (lead +
+ *     additional, any order). After-school ticks may change; `notes` are kept as sent. It must change at least
+ *     one of the day, the campus, the program or a dog's after-school tick.
+ *   - `override_capacity`: at most one cell, the new part's own; the create's rules. A rebook that keeps its day
+ *     and campus needs none: its dogs re-take their own seats (the cap of 0 still refuses).
+ *   - `reason`: 1..500 characters, trimmed; quoted in her notice and appended to the old row's stored reason.
+ * Refusals, in this order: 403 `forbidden` (an owner principal) · 400 `bad_request` (the path id, a uuid; the
+ * key; the parse) · 403 `capacity_override_role_required` (as the create) · 422 `invalid_payload` (not exactly one
+ * date; more than one override cell, or a cell other than the part's) — then on a plain read, before any lock:
+ * 404 `not_found` (no live booking `:id`) · 422 `invalid_payload` (not day school or day care) · 422
+ * `invalid_payload` (a body dog not live on it) — then under the old row's lock, before any write: 404
+ * `not_found` (expired since, or its family's account expired since) · 409 `conflict` (cancelled) · 409
+ * `payment_pending` (cancel the whole order from Pending payments) · 409 `session_ended` · 409
+ * `session_checked_in` · 422 `invalid_payload` (the body's dogs are not the live dogs) · 422 `invalid_payload`
+ * (nothing changed) — then the create's refusals for `part`, from the dog ceiling on.
+ */
+export interface PostStaffBookingsRebookRequest {
+  part: BookingOrderPart;
+  alumni_on_regular?: PostBookingOrdersRequest['alumni_on_regular'];
+  override_capacity?: CapacityOverrideCell[];
+  reason?: string;
+}
+
+/**
+ * One move of the family's unspent credits by a rebook, at the grain her notices print: the pool and tier, the
+ * Chicago day her notice prints for the lot's date, and whether the lot counts. `count` = credits the old
+ * session's returns landed in lots of this key, less credits the new session drew from lots of this key; never 0
+ * (keys that net 0 are absent). `tier` is the ledger row's own (a return carries its debit's tier). A fresh lot made
+ * by a return carries its own date. EMPTY means no unspent credit changed pool, tier, printed date or liveness.
+ * Ordered: every `count` > 0 first, then `LOCATIONS`, `BOOKING_MODES`, `CREDIT_TIERS`, then `expires_on`.
+ */
+export interface CreditMoveWire {
+  location: LocationKey;
+  mode: BookingMode;
+  tier: CreditTier;
+  /** > 0 came back, < 0 used. */
+  count: number;
+  /** `YYYY-MM-DD`: the Chicago day of the lot's `expires_at`, the day `booking-cancelled` prints. */
+  expires_on: string;
+  live: boolean;
+}
+
+/** 200 of the rebook. A replay answers it as stored. */
+export interface PostStaffBookingsRebookResponse {
+  /** The old session: 'cancelled', `cancelled_by` 'staff', `cancel_reason` as the design's §8 B-12. */
+  cancelled: BookingWire;
+  /** The new order; `charge_status` 'none'. */
+  order: OrderWire;
+  /** The one new session (staff reader). */
+  sessions: BookingWire[];
+  /** What the new session spent, per dog and pool (`DogCreditPlanWire`). */
+  plan: DogCreditPlanWire[];
+  /** What the old session gave back, per dog and pool. */
+  returned: DogCreditPlanWire[];
+  /** Read after both writes, in the same transaction; what her notice prints. */
+  credit_moves: CreditMoveWire[];
+  /** As on the create. */
+  family_told: boolean;
+}
+
+/** 200 of the rebook's check: what the POST would write at that moment. Advisory, as every check is. */
+export interface PostStaffBookingsRebookCheckResponse {
+  bookable: true;
+  plan: DogCreditPlanWire[];
+  /** The new part's pools; each `balance` is AFTER the old session's credits came back, inside the check. */
+  draws: PoolDrawWire[];
+  returned: DogCreditPlanWire[];
+  credit_moves: CreditMoveWire[];
+}
+
+/** Every `details` arm the four staff routes can answer: her order's, plus `session_ended`. */
+export type PostStaffBookingOrdersErrorDetails = PostBookingOrdersErrorDetails | SessionEndedDetails;
+export const POST_STAFF_BOOKING_ORDERS_ERROR_DETAIL_KINDS = [
+  'payment_required',
+  'evaluation_required',
+  'vaccine_missing',
+  'agreement_unsigned',
+  'alumni_no_day_school',
+  'already_booked',
+  'insufficient_capacity',
+  'after_school_full',
+  'credit_expired_before_date',
+  'alumni_credits_short',
+  'credits_short',
+  'session_ended',
+] as const satisfies readonly [
+  PostStaffBookingOrdersErrorDetails['kind'],
+  ...PostStaffBookingOrdersErrorDetails['kind'][],
 ];
 
 /**
@@ -7569,6 +7739,12 @@ export interface DayCapacityWire {
    * `after_school_full` (`AfterSchoolFullDetails`) stays the authority.
    */
   after_school_remaining?: number;
+  /**
+   * 9.3.0-pre.6 (item 60): live client booking dogs, counted exactly as `remaining_dogs` counts
+   * them but NOT floored, so a day booked over its cap reads e.g. 17 of 15. Present on every
+   * element from 9.3.0-pre.6 (`GET /availability`, PUT and DELETE day capacity).
+   */
+  booked_dogs?: number;
 }
 
 /**
@@ -9928,6 +10104,13 @@ export type WireTupleConformance = [
     Equal<
       (typeof POST_BOOKING_ORDERS_ERROR_DETAIL_KINDS)[number],
       PostBookingOrdersErrorDetails['kind']
+    >
+  >,
+  // 9.3.0-pre.6 (items 85 and 60): the four staff booking routes' arm-kind tuple, the same WC-A1 pin.
+  Expect<
+    Equal<
+      (typeof POST_STAFF_BOOKING_ORDERS_ERROR_DETAIL_KINDS)[number],
+      PostStaffBookingOrdersErrorDetails['kind']
     >
   >,
   // 2.0.0-lg1.1 (§ settings): the domain tuple, then the key-set pins.
