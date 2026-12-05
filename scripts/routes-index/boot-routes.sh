@@ -31,15 +31,23 @@ LOADER="$BACKEND/node_modules/tsx/dist/loader.mjs"
 
 RUNDIR="$(mktemp -d "${TMPDIR:-/tmp}/routes-index-boot.XXXXXX")"
 trap 'rm -rf "$RUNDIR"' EXIT
+# physical, like $BACKEND: a TMPDIR that is a symlink into the repo must not pass the test below
+RUNDIR_P="$(cd "$RUNDIR" && pwd -P)" || { echo "boot-routes: cannot resolve run dir $RUNDIR" >&2; exit 3; }
+RUNDIR="$RUNDIR_P"
 if ls -A "$RUNDIR" | grep -q .; then
   echo "boot-routes: run dir $RUNDIR is not empty" >&2
   exit 3
 fi
-case "$RUNDIR" in "$BACKEND"*) echo "boot-routes: run dir is inside the backend" >&2; exit 3 ;; esac
+# a path-component prefix: <backend>-tmp beside the backend is outside it
+case "$RUNDIR/" in "$BACKEND/"*) echo "boot-routes: run dir is inside the backend" >&2; exit 3 ;; esac
 
 NODE_BIN="$(command -v node)"
 
 cd "$RUNDIR"
+# --import takes a URL, so `#`, `?`, `%` or a space in the path must be percent-encoded. From here
+# on LOADER is url.pathToFileURL(<its path>).pathname, so "file://$LOADER" is that URL's href.
+# Built from the empty run dir, under env -i, like the boot.
+LOADER="$(env -i "$NODE_BIN" -e 'process.stdout.write(require("node:url").pathToFileURL(process.argv[1]).pathname)' "$LOADER")"
 set +e
 env -i \
   PATH="$(dirname "$NODE_BIN"):/usr/bin:/bin" \

@@ -13,8 +13,12 @@
 // --routes <file> a boot-routes.sh dump, adding the completeness result (every booted route found
 // statically exactly once, nothing extra, nothing unresolved) · --sha <sha> the header's backend
 // sha (default `git rev-parse HEAD`) · --now <iso> pins generated-at · --check <file> compare
-// instead of print, ignoring only the generated-at and backend lines; exit 1 on any other
-// difference or a completeness mismatch · --debug one JSON line per route on stderr.
+// instead of print: the file must be exactly what this run writes, line for line in order, except
+// the VALUES of the header's first `- backend:` and first `- generated-at:` line; exit 1 on any
+// other difference · --debug one JSON line per route on stderr.
+// Either mode exits 1 when the header reports a problem (a completeness mismatch, a registration
+// gen.mjs could not resolve, a route registered twice, a stale purpose key): generate still prints
+// the index, so `npm run routes:index` (which moves it into place only on exit 0) keeps the old one.
 // Moved from the prototype at product/rebuild/build/portal-branch/tools/endpoint-index/ (umbrella).
 //
 // Pipeline: src/server.ts buildApp() -> the registrars it calls -> every app.<verb>() inside them
@@ -1095,6 +1099,11 @@ const sorted = [...routes].sort((a, b) => {
 // completeness
 const staticKeys = sorted.map(key);
 const dupes = [...new Set(staticKeys.filter((k, i) => staticKeys.indexOf(k) !== i))];
+// dump-routes.mts drops a HEAD whose path also has a GET (printRoutes cannot tell an explicit
+// app.head() from the HEAD Fastify adds for every GET), so the static side is compared the same
+// way: such a HEAD keeps its row in the index and is compared as its GET.
+const headBesideGet = staticKeys.filter((k) => k.startsWith('HEAD ') && staticKeys.includes(`GET ${k.slice(5)}`));
+const compared = staticKeys.filter((k) => !headBesideGet.includes(k));
 let completeness = 'not checked (no --routes dump given)';
 let completenessOk = null;
 let missing = [];
@@ -1102,11 +1111,11 @@ let extra = [];
 if (opt.routes) {
   const dump = fs.readFileSync(opt.routes, 'utf8').split('\n').map((l) => l.trim()).filter((l) => /^[A-Z]+ \S+$/.test(l));
   const ds = new Set(dump);
-  const ss = new Set(staticKeys);
+  const ss = new Set(compared);
   missing = dump.filter((k) => !ss.has(k));
-  extra = staticKeys.filter((k) => !ds.has(k));
+  extra = compared.filter((k) => !ds.has(k));
   completenessOk = missing.length === 0 && extra.length === 0 && dupes.length === 0 && dump.length === ds.size && unresolved.length === 0;
-  completeness = `static ${staticKeys.length} vs printRoutes ${dump.length} — ${completenessOk ? 'MATCH, each route exactly once' : 'MISMATCH'}`;
+  completeness = `static ${compared.length} vs printRoutes ${dump.length} — ${completenessOk ? 'MATCH, each route exactly once' : 'MISMATCH'}`;
 }
 const stalePurpose = [
   ...Object.keys(PURPOSE).filter((k) => !staticKeys.includes(k)),
@@ -1146,6 +1155,17 @@ if (!sha) {
 }
 const now = opt.now ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 const tick = (k) => '`' + k + '`';
+// the header's problem lines; any of them (or a mismatch with none) fails both modes
+const detail = [
+  [missing, 'in printRoutes, not found statically'],
+  [extra, 'found statically, not in printRoutes'],
+  [dupes, 'registered twice'],
+  [unresolved, 'registrations gen.mjs could not resolve'],
+  [stalePurpose, 'stale purpose keys (no such route)'],
+]
+  .filter(([xs]) => xs.length)
+  .map(([xs, what]) => `${what}: ${xs.map(tick).join(', ')}`);
+const problems = [...(completenessOk === false ? [`completeness: ${completeness}`] : []), ...detail];
 
 const L = [];
 L.push("# Fetch'd API endpoints — generated index");
@@ -1156,11 +1176,10 @@ L.push(`- backend: \`${sha}\``);
 L.push(`- generated-at: ${now}`);
 L.push(`- wire: \`${wireVersion}\` · \`src/contracts/wire.ts\` sha256 \`${wireSha.slice(0, 16)}…\``);
 L.push(`- routes: ${staticKeys.length} (incl. \`OPTIONS *\`) · completeness: ${completeness}`);
-if (missing.length) L.push(`  - in printRoutes, not found statically: ${missing.map(tick).join(', ')}`);
-if (extra.length) L.push(`  - found statically, not in printRoutes: ${extra.map(tick).join(', ')}`);
-if (dupes.length) L.push(`  - registered twice: ${dupes.map(tick).join(', ')}`);
-if (unresolved.length) L.push(`  - registrations gen.mjs could not resolve: ${unresolved.map(tick).join(', ')}`);
-if (stalePurpose.length) L.push(`  - stale purpose keys (no such route): ${stalePurpose.map(tick).join(', ')}`);
+for (const d of detail) L.push(`  - ${d}`);
+if (opt.routes && headBesideGet.length) {
+  L.push(`  - HEAD beside a GET, compared as that GET (printRoutes cannot tell it from Fastify's own HEAD): ${headBesideGet.map(tick).join(', ')}`);
+}
 L.push('');
 L.push('**A row:** `METHOD /path` · auth · in · out · source (under `src/`) · flags — purpose.');
 L.push('');
@@ -1198,10 +1217,24 @@ L.push('');
 const output = L.join('\n');
 
 if (opt.check) {
-  // the two lines that change without the routes changing: when, and at which commit
-  const strip = (s) => s.split('\n').filter((l) => !l.startsWith('- generated-at:') && !l.startsWith('- backend:'));
-  const a = strip(fs.readFileSync(opt.check, 'utf8'));
-  const b = strip(output);
+  // the two values that change without the routes changing (when, and at which commit): only the
+  // FIRST `- backend:` and the FIRST `- generated-at:` line, and only in the header (before the
+  // first `## `), are masked in place; every other line must match, in order
+  const mask = (s) => {
+    const lines = s.split('\n');
+    const body = lines.findIndex((l) => l.startsWith('## '));
+    const seen = new Set();
+    return lines.map((l, i) => {
+      if (body >= 0 && i >= body) return l;
+      const p = ['- backend:', '- generated-at:'].find((x) => l.startsWith(x));
+      if (p === undefined || seen.has(p)) return l;
+      seen.add(p);
+      return `${p} …`;
+    });
+  };
+  const a = mask(fs.readFileSync(opt.check, 'utf8'));
+  const b = mask(output);
+  const same = a.length === b.length && a.every((x, i) => x === b[i]);
   // a multiset line diff, in file order: `-` only in the checked-in file, `+` only in the fresh one
   const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
   const ca = count(a);
@@ -1217,13 +1250,27 @@ if (opt.check) {
     if ((right.get(x) ?? 0) > 0) right.set(x, right.get(x) - 1);
     else diffs.push(`  + ${x}`);
   }
-  if (diffs.length || completenessOk === false) {
-    process.stderr.write(`check:routes-index FAILED — ${opt.check} is not what gen.mjs generates from this tree (regenerate: npm run routes:index)\n`);
-    if (completenessOk === false) process.stderr.write(`  completeness: ${completeness}\n`);
+  if (!same || problems.length) {
+    process.stderr.write(
+      same
+        ? `check:routes-index FAILED — ${opt.check} matches this tree, but gen.mjs reports a problem in it (fix the source, then npm run routes:index)\n`
+        : `check:routes-index FAILED — ${opt.check} is not what gen.mjs generates from this tree (regenerate: npm run routes:index)\n`,
+    );
+    for (const p of problems) process.stderr.write(`  ${p}\n`);
     if (diffs.length) process.stderr.write(diffs.slice(0, 20).join('\n') + (diffs.length > 20 ? `\n  … ${diffs.length - 20} more` : '') + '\n');
+    else if (!same) {
+      const i = a.findIndex((x, j) => x !== b[j]);
+      process.stderr.write(`  same lines, different order — first difference at line ${i + 1}:\n  - ${a[i]}\n  + ${b[i]}\n`);
+    }
     process.exit(1);
   }
   process.stderr.write(`check:routes-index OK — ${staticKeys.length} routes, index current\n`);
   process.exit(0);
 }
 process.stdout.write(output);
+if (problems.length) {
+  // printed anyway, for reading; `npm run routes:index` moves it onto the index only on exit 0
+  process.stderr.write(`gen.mjs: FAILED — the index would carry a problem; npm run routes:index keeps the old one\n`);
+  for (const p of problems) process.stderr.write(`  ${p}\n`);
+  process.exitCode = 1;
+}
