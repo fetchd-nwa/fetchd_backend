@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.4';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.5';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -6353,17 +6353,22 @@ export interface AnnouncementCtaWire {
  *
  * Not owner-scoped: owners and staff receive the identical list — live rows only
  * (`expired_at IS NULL`), ordered `is_pinned DESC, published_at DESC, id ASC`
- * (BUSINESS-LOGIC/notifications-events.md:89 R30). Reads are cached 300 s and the documented
- * invalidator does not exist (there is no announcement write route anywhere in the backend),
- * so content can be up to five minutes stale (R31 @ :90).
+ * (BUSINESS-LOGIC/notifications-events.md:89 R30). Every live row goes to every caller, whatever
+ * campus it is marked for: a family's read is never narrowed to her campus (9.3.0-pre.5, item 82;
+ * `designs/o-announce-signup.md` §2.3), so a closure reaches every family. Reads are cached 300 s;
+ * since 9.3.0-pre.5 every staff write (`/staff/announcements`) bumps the cache generation after its
+ * commit, so the next read sees it. A bump that is lost (Redis down) is not retried: content can
+ * then be up to five minutes stale (R31 @ :90).
  *
  * Omit-on-null: `body`, `deep_link_path`, and `cta` are OMITTED when absent or empty, never
  * emitted as `null`. (Mobile's mock JSON carries explicit `null` for `deep_link_path` where
  * the API omits — that divergence is the client's to absorb, per §10's `NullableWire`.)
  *
- * Deliberately NOT emitted, transcribed from the source's own note: `target_location` (it
- * drives the `?location=` filter server-side), `is_pinned` (it drives the sort; clients
- * render in returned order) and `created_at`/`expired_at` (lifecycle metadata).
+ * `location` (9.3.0-pre.5, item 66's "add location like fay or bentonville") is the campus the row
+ * is marked for (column `target_location`), so the app can label it; OMITTED when the row is for
+ * both campuses. It still drives the `?location=` filter server-side. Deliberately NOT emitted:
+ * `is_pinned` (it drives the sort; clients render in returned order) and `created_at`/`expired_at`
+ * (lifecycle metadata). Staff read all three on `StaffAnnouncementWire`.
  */
 export interface AnnouncementWire {
   id: string;
@@ -6373,6 +6378,87 @@ export interface AnnouncementWire {
   published_at: string;
   deep_link_path?: string;
   cta?: AnnouncementCtaWire;
+  location?: LocationKey;
+}
+
+/**
+ * The categories staff may write (9.3.0-pre.5, item 82). `report` is the card-level legacy link to
+ * one dog's report card (BUSINESS-LOGIC/notifications-events.md R34; the app opens its
+ * `deep_link_path`), never a staff announcement.
+ */
+export type StaffAnnouncementCategory = Exclude<AnnouncementCategory, 'report'>;
+
+/**
+ * The button a staff write may put on an announcement (9.3.0-pre.5). `route` is not writable: its
+ * one allowlisted target lives in the app, and seeded rows keep theirs.
+ * `label` 1..40 characters after trim. `target`: for `enroll`, a group-class key in the catalog;
+ * for `external`, an https:// URL of at most 2000 characters (400 `bad_request` otherwise).
+ */
+export interface StaffAnnouncementCtaInput {
+  label: string;
+  kind: 'enroll' | 'external';
+  target: string;
+}
+
+/**
+ * `POST /staff/announcements` body (9.3.0-pre.5, item 82; `.strict()`, `Idempotency-Key` required),
+ * any staff role. `title` 1..120 characters after trim; `body` at most 4000, `''` stored as no body;
+ * `target_location` null = both campuses; `is_pinned` defaults to false.
+ * 201 `StaffAnnouncementWire`; 400 `bad_request`, 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ */
+export interface PostStaffAnnouncementRequest {
+  category: StaffAnnouncementCategory;
+  title: string;
+  body?: string;
+  target_location: LocationKey | null;
+  is_pinned?: boolean;
+  cta?: StaffAnnouncementCtaInput;
+}
+
+/**
+ * `PATCH /staff/announcements/:id` body (9.3.0-pre.5; `.strict()`, at least one key,
+ * `Idempotency-Key` required), any staff role. A key absent = unchanged; `body: null` and
+ * `cta: null` clear. Last write wins; the audit trigger keeps the replaced row.
+ * 200 `StaffAnnouncementWire`; 400, 401, 403, 404 `not_found` (unknown or removed), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ */
+export interface PatchStaffAnnouncementRequest {
+  category?: StaffAnnouncementCategory;
+  title?: string;
+  body?: string | null;
+  target_location?: LocationKey | null;
+  is_pinned?: boolean;
+  cta?: StaffAnnouncementCtaInput | null;
+}
+
+/**
+ * `GET /staff/announcements?state=` query (9.3.0-pre.5), any staff role. Default `live`, ordered
+ * `is_pinned DESC, published_at DESC, id ASC` (the family's order); `removed` is ordered
+ * `expired_at DESC, id ASC`. 200 `StaffAnnouncementWire[]`; 400 `bad_request`, 401, 403.
+ */
+export interface GetStaffAnnouncementsQuery {
+  state?: 'live' | 'removed';
+}
+
+/**
+ * A staff row (9.3.0-pre.5): the family's shape plus what her read hides. `target_location` is the
+ * never-omitted twin of the family's `location?` (null = both campuses). `removed_at` only on a
+ * removed row. Not cached: staff see their own write on the next read.
+ */
+export interface StaffAnnouncementWire extends AnnouncementWire {
+  target_location: LocationKey | null;
+  is_pinned: boolean;
+  created_at: string;
+  removed_at?: string;
+}
+
+/**
+ * `DELETE /staff/announcements/:id` 200 body (9.3.0-pre.5; `Idempotency-Key` required), any staff
+ * role. A soft remove (`expired_at`); nothing is ever hard-deleted. Idempotent by state: a removed
+ * row answers its first `removed_at`. 400 (path), 401, 403, 404 (unknown id), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ */
+export interface DeleteStaffAnnouncementResponse {
+  id: string;
+  removed_at: string;
 }
 
 /**

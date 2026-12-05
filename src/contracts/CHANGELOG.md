@@ -12,6 +12,21 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.5] — 2026-12-04
+
+ADDITIVE, in shape and in behaviour. Her item 82, "announcements should have crud functionality as
+well", with item 66's "add location like fay or bentonville location" (build DECISIONS 845, 846,
+1095, 1275; `designs/o-announce-signup.md` Part 1 and §12, adopted by the Endpoints branch, EP-14).
+Label provisional: written in the Endpoints branch clone; main names the label at landing
+(9.3.0-pre.3 and pre.4 are taken).
+- Added `StaffAnnouncementCategory`, `StaffAnnouncementCtaInput`, `PostStaffAnnouncementRequest`,
+  `PatchStaffAnnouncementRequest`, `GetStaffAnnouncementsQuery`, `StaffAnnouncementWire` and
+  `DeleteStaffAnnouncementResponse`, for `GET`, `POST /staff/announcements` and `PATCH`,
+  `DELETE /staff/announcements/:id` (any staff role; the writes take an `Idempotency-Key`; DELETE
+  is a soft remove).
+- Added `AnnouncementWire.location?`: the campus a row is marked for, omitted when it is for both.
+- Changed the `AnnouncementWire` doc: a family's read is still every live row (never narrowed to
+  her campus); a staff write bumps the read cache's generation after its commit.
 ## [9.3.0-pre.4] — 2026-12-03
 
 ADDITIVE. Her #110, a running group class week by week, Slice 1 (`designs/group-class-weeks-110.md` §1.1; build DECISIONS 1264,
