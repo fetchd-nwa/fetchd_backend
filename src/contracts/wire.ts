@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.6';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.7';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -344,7 +344,10 @@ export type ApiErrorCode =
   | 'alumni_no_day_school' // order blocked — an alumni dog on a day-school part (9.1.0)
   | 'rate_limited' // check blocked — more than 60 `POST /booking-orders/check` calls by one owner, or one staffer on the two staff checks together, in one minute (9.1.0)
   | 'trainer_unavailable' // a lesson suggestion, or her yes to one, blocked — the trainer already teaches then (9.3.0-pre.3)
-  | 'capacity_override_role_required'; // staff booking blocked — a trainer listed a full day to book over (9.3.0-pre.6)
+  | 'capacity_override_role_required' // staff booking blocked — a trainer listed a full day to book over (9.3.0-pre.6)
+  | 'package_terms_changed' // credit purchase blocked — the pack on sale differs from what the app showed, or the app said nothing and the terms changed today or yesterday (9.3.0-pre.7)
+  | 'package_changed' // offerings edit blocked — the pack changed after the staffer read it (9.3.0-pre.7)
+  | 'package_label_taken'; // offerings create or edit blocked — another pack at the campus has that name (9.3.0-pre.7)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -409,6 +412,9 @@ export const API_ERROR_CODES = [
   'rate_limited',
   'trainer_unavailable',
   'capacity_override_role_required',
+  'package_terms_changed',
+  'package_changed',
+  'package_label_taken',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -541,6 +547,11 @@ export const API_ERROR_STATUS = {
   trainer_unavailable: 409,
   // 9.3.0-pre.6 (new code, so its status is set in the same bump).
   capacity_override_role_required: 403,
+  // 9.3.0-pre.7 (new codes, so their statuses are set in the same bump). The purchase's refusal is a
+  // 422 on purpose: the app reads every 409 on a purchase as "no answer yet", and this is a definite answer.
+  package_terms_changed: 422,
+  package_changed: 409,
+  package_label_taken: 409,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -1252,6 +1263,24 @@ export interface TrainerUnavailableDetails {
   ends_at: string;
 }
 
+/** 422 `package_terms_changed` (9.3.0-pre.7, item 81): the row on sale now differs from what the purchase
+ *  expected, or the purchase did not say what it expected and the row on sale took effect today or
+ *  yesterday (America/Chicago). Nothing was written and Stripe was not called. */
+export interface PackageTermsChangedDetails {
+  kind: 'package_terms_changed';
+  /** The row on sale now, as this owner reads it (`withheld_reason` and `upcoming` included). */
+  package: CreditPackageWire;
+}
+
+/** 409 `package_changed` (9.3.0-pre.7, item 81): the pack changed after the staffer read it: a stale
+ *  `PatchStaffCreditPackagesRequest.expected_version`, or the midnight straddle on a `DELETE` of a scheduled change or a
+ *  `POST /staff/credit-packages/:key/retire` (its scheduled change began selling while the request ran; that request
+ *  wrote nothing). Carries the pack as it is now. */
+export interface PackageChangedDetails {
+  kind: 'package_changed';
+  package: StaffCreditPackageWire;
+}
+
 /**
  * Every `details` payload the API can emit, closed. Provably complete at
  * 1.13.0 by full construction-site sweep, and kept complete by the fold-in:
@@ -1269,7 +1298,8 @@ export interface TrainerUnavailableDetails {
  * `AfterSchoolFullDetails` (DAY-U43). 9.1.0 appends `CreditsShortDetails`,
  * `AlumniCreditsShortDetails` and `AlumniNoDaySchoolDetails` (`POST /booking-orders`),
  * contract-first: no route emits them until O-CREDITS' backend lands. 9.3.0-pre.3 appends
- * `TrainerUnavailableDetails` (the lesson suggestion).
+ * `TrainerUnavailableDetails` (the lesson suggestion). 9.3.0-pre.7 appends `PackageTermsChangedDetails`
+ * (a credit purchase) and `PackageChangedDetails` (the offerings PATCH), item 81.
  */
 export type ApiErrorDetailWire =
   | PaymentRequiredDetails
@@ -1300,7 +1330,9 @@ export type ApiErrorDetailWire =
   | CreditsShortDetails
   | AlumniCreditsShortDetails
   | AlumniNoDaySchoolDetails
-  | TrainerUnavailableDetails;
+  | TrainerUnavailableDetails
+  | PackageTermsChangedDetails
+  | PackageChangedDetails;
 
 // ============================================================================
 // §2 · shared enums + value tuples (orchestrator-owned)
@@ -1972,14 +2004,20 @@ export interface StaffCapabilitiesWire {
    *  The legacy `POST /staff/rates` and `/staff/rates/:id/void` do NOT read
    *  this flag: they are owner and manager by role, and the POST takes only
    *  the evaluation's seed (DAY-U23, moved from design 4.0.0 by §1.3;
-   *  §2.1:2084-2091). */
+   *  §2.1:2084-2091). Credit-package prices are not settings: the offerings
+   *  verbs edit them under `edit_money_policy`'s roles (9.3.0-pre.7, item 81), and
+   *  the `price` class stays closed. */
   edit_prices: boolean;
   /** Edit a `money`-class setting (STAFF-77). Owner and manager; the trainer
    *  never. A fixed role rule with no list or switch (STAFF-U08 folds in;
    *  §3.14:5957-5958). The same two roles pass the legacy editor's
    *  `requireStaffRole('owner', 'manager')`: `POST /staff/rates` and its
    *  void. `PATCH /staff/cancel-window/:category` is removed at 6.0.0-lg5.2:
-   *  the cancellation policy is the `cxl` settings domain's. */
+   *  the cancellation policy is the `cxl` settings domain's. The same two
+   *  roles pass the offerings verbs
+   *  (9.3.0-pre.7, item 81): `POST /staff/credit-packages`, every field of
+   *  `PATCH /staff/credit-packages/:key` but `expiry_months`, and
+   *  `POST /staff/credit-packages/:key/retire`. */
   edit_money_policy: boolean;
   /** Open the money reports (STAFF-12). Owner and manager; the trainer never.
    *  The end-of-day totals are NOT behind this flag: they follow
@@ -2001,8 +2039,9 @@ export interface StaffCapabilitiesWire {
    *  the owner and for a role on `StaffSettingsWire.credit_hand_edit_roles`
    *  (seeded owner, manager). It mirrors the guard on `POST
    *  /staff/owners/:ownerId/credit-adjustments`, `PATCH /staff/credit-lots/:id`
-   *  and `PATCH /staff/credit-packages/:key`, each 403
-   *  `credit_edit_role_required` for any other role. */
+   *  and `PATCH /staff/credit-packages/:key`'s `expiry_months`, each 403
+   *  `credit_edit_role_required` for any other role. The PATCH's other fields
+   *  follow `edit_money_policy` (9.3.0-pre.7, item 81). */
   edit_credits: boolean;
   /** Raise, charge and void a custom invoice: the portal's *New invoice* and
    *  *Charge card on file* (R8; C5). True for the owner and for a role on
@@ -4269,7 +4308,8 @@ export interface OwnerCreditsWire {
  * `test/contracts/snapshots/credit-packages.json`.
  *
  * `key` is the catalog's natural key and stays `string` deliberately: rows are
- * seed data plus `PATCH /staff/credit-packages/:key` (`credit_packages.key`,
+ * seed data plus the staff offerings verbs (9.3.0-pre.7, item 81: `POST /staff/credit-packages`,
+ * whose key the server names, and `PATCH /staff/credit-packages/:key`) (`credit_packages.key`,
  * `[a-z0-9-]{1,64}` at the path param), not a closed enum — typing it as a union
  * would be a promotion-time tightening of open data (§14.1). A key names one
  * row's campus (M4.05): the two campuses' rows have different keys.
@@ -4279,10 +4319,12 @@ export interface OwnerCreditsWire {
  * on every row that is not `single_day` (`PostCreditPackagesPurchaseRequest`).
  *
  * RETIREMENT is the closed `[effective_from, effective_to)` window, NOT an
- * `active` flag — the route's own header comment says otherwise and is stale
- * (already on the ledger as DRIFT-11, BUSINESS-LOGIC/DISCREPANCIES.md:309-313).
+ * `active` flag; `POST /staff/credit-packages/:key/retire` closes it (9.3.0-pre.7, item 81).
  * Neither `effective_from`/`effective_to` nor the surrogate `id` is on the
  * wire: the filter is server-side, so a retired pack never surfaces.
+ *
+ * `price_cents` and `credits` stay the terms a purchase made now charges and grants. A change of
+ * either sells 30 days after it is made, and `upcoming` names it (9.3.0-pre.7, item 81).
  */
 export interface CreditPackageWire {
   key: string;
@@ -4316,6 +4358,19 @@ export interface CreditPackageWire {
    * When both hold, `'no-evaluated-dog'` is sent (the household's first gate).
    */
   withheld_reason?: CreditPackageWithheldReason;
+  /** A scheduled change of this pack's terms (9.3.0-pre.7, item 81), on owner and staff reads alike.
+   *  OMITTED when none is scheduled (the file-wide omit rule, as `withheld_reason`). */
+  upcoming?: CreditPackageUpcomingWire;
+}
+
+/** item 81: what a pack will sell at, and from which day. A change of `price_cents` or `credits` made by the
+ *  owner or a manager sells from the day 30 days after it is made, in America/Chicago (Shanthi: "Price changes
+ *  announced 30 days ahead"). Information only: no route sells these terms before `starts_on`. 9.3.0-pre.7. */
+export interface CreditPackageUpcomingWire {
+  price_cents: number;
+  credits: number;
+  /** `YYYY-MM-DD`, America/Chicago. These terms sell from 00:00 Chicago on this day. */
+  starts_on: string;
 }
 
 /** `CreditPackageWire.withheld_reason` (5.0.0). Computed per owner at read,
@@ -4469,10 +4524,15 @@ export interface StaffOwnerCreditsWire {
  *     (EVAL-U20). Typed at 5.0.0; thrown by no route until plan unit P11.
  * The row's `withheld_reason` names the same refusal ahead of time.
  *
- * No total rides the body, unlike a booking's `top_up.expected_total_cents`:
- * no v1 route writes `price_cents` or `credits` (`PatchStaffCreditPackagesRequest`
- * writes `expiry_months` only), so the price on the row she read is the price
- * charged (build DECISIONS 216).
+ * What she was shown rides the body (9.3.0-pre.7, item 81; build DECISIONS 216's "no total rides the
+ * body" is no longer true): `expected_total_cents`, `expected_credits` and `expected_expiry_months`. Each
+ * one present must equal the row on sale at tx1, else 422 `package_terms_changed`
+ * (`PackageTermsChangedDetails`). A body MISSING any of the three is refused with the same 422 while the
+ * row on sale took effect today or yesterday in America/Chicago (`effective_from >= today - 1`): an app
+ * that sends none cannot be charged terms that changed while its list sat on screen, through the
+ * change's day and the day after. Either way nothing is written and Stripe is not called. They are NOT
+ * part of the request hash, so a held `Idempotency-Key` replays its own purchase. Every app build from
+ * item 81 on sends all three.
  */
 export interface PostCreditPackagesPurchaseRequest {
   /** UUID of one of the caller's stored payment methods (`payment_methods.id`,
@@ -4486,6 +4546,12 @@ export interface PostCreditPackagesPurchaseRequest {
    * time, and `count: 1` on a pack is refused like any other.
    */
   count?: number;
+  /** What the sheet said she pays: `price_cents × count` (9.3.0-pre.7, item 81). */
+  expected_total_cents?: number;
+  /** What the sheet said she gets: `credits × count`. */
+  expected_credits?: number;
+  /** The months her "lasts until" line was drawn from. */
+  expected_expiry_months?: number;
 }
 
 /**
@@ -4553,20 +4619,106 @@ export interface PatchStaffCreditLotsRequest {
   note: string;
 }
 
+/** `GET /staff/credit-packages?location=` element (item 81), and the answer of `POST /staff/credit-packages`
+ *  and `PATCH /staff/credit-packages/:key`. Every pack on sale at the campus today, read from the database,
+ *  never from the shop's cache. Order as `GET /credit-packages`. A SUPERSET of `CreditPackageWire`: every
+ *  field of it but the owner-only `withheld_reason`, plus `version`. `upcoming` follows the same omit rule on
+ *  both types, so a `StaffCreditPackageWire` is assignable to a `CreditPackageWire` (the PATCH answered the
+ *  latter before item 81). 9.3.0-pre.7. */
+export interface StaffCreditPackageWire {
+  key: string;
+  location: LocationKey;
+  mode: BookingMode;
+  tier: CreditTier;
+  credits: number;
+  price_cents: number;
+  label: string;
+  is_popular: boolean;
+  single_day: boolean;
+  expiry_months: number;
+  /** OMITTED when no change is scheduled, as on `CreditPackageWire`. */
+  upcoming?: CreditPackageUpcomingWire;
+  /** Opaque. Changes on every write to this pack, and on the day a scheduled change starts selling. Send it
+   *  back as `PatchStaffCreditPackagesRequest.expected_version`. */
+  version: string;
+}
+
+/** `GET /staff/credit-packages` query (9.3.0-pre.7, item 81). `location` REQUIRED (400 without it). Any staff role. */
+export interface GetStaffCreditPackagesQuery {
+  location: LocationKey;
+}
+
+/** `POST /staff/credit-packages` body (9.3.0-pre.7, item 81). `.strict()`; `Idempotency-Key` REQUIRED; owner or manager.
+ *  Sells at once: the new pack is on sale from the moment of the 201 (her default 1, "a new pack … at once").
+ *  The server names the key. Response 201 `StaffCreditPackageWire`.
+ *  - `label` trimmed, 1..60 characters, not the label of another pack on sale or scheduled at this campus
+ *    (case ignored), else 409 `package_label_taken`.
+ *  - `credits` integer 2..100. A one-credit row is a single day, and single days are not made here.
+ *  - `price_cents` integer 100..1_000_000. `expiry_months` integer 1..120. `is_popular` omitted = false.
+ *  - `tier: 'alumni'` with `mode: 'school'` is 422 `pool_not_bookable` (alumni credits pay day care only).
+ *  - A program the campus does not offer (`day_program_settings`) is 422 `program_not_offered`. */
+export interface PostStaffCreditPackagesRequest {
+  location: LocationKey;
+  mode: BookingMode;
+  tier: CreditTier;
+  label: string;
+  credits: number;
+  price_cents: number;
+  expiry_months: number;
+  is_popular?: boolean;
+}
+
 /**
- * `PATCH /staff/credit-packages/:key` body: one row's expiry window (5.0.0-lg4.2;
- * design §1.1:1002-1004, §2.4:3099-3106; CRED-U08 narrowed to this one field).
- * `.strict()`; `Idempotency-Key` REQUIRED. Response 200 `CreditPackageWire`.
+ * `PATCH /staff/credit-packages/:key` body (5.0.0-lg4.2; design §1.1:1002-1004, §2.4:3099-3106;
+ * CRED-U08), WIDENED at 9.3.0-pre.7 (item 81). `.strict()`; `Idempotency-Key` REQUIRED. At least one of the
+ * five fields, else 400. Response 200 `StaffCreditPackageWire` (was `CreditPackageWire`; a superset).
  *
- * `expiry_months` is an integer, 1..120. It opens a new effective-dated row from
- * today in America/Chicago, or corrects today's row in place, so a second edit
- * the same day answers 200. The next purchase stamps the new months; lots already
- * sold keep their date. Price and credit count are reference data: no route edits
- * them. 403 `credit_edit_role_required` as above; a key with no live row is 404
- * `not_found`.
+ * Roles by field, each checked after the body parses:
+ *  - `expiry_months`: the credit hand-edit list, as before item 81 (403 `credit_edit_role_required`);
+ *  - any other field: owner or manager (403 `forbidden`);
+ *  - a body with both: both. A staff role that is neither owner, manager nor on the list is refused before
+ *    the body is read (403 `credit_edit_role_required`), a family 403 `forbidden`.
+ *
+ * AT ONCE (her default 1): `label`, `is_popular`, `expiry_months` (1..120). The next purchase takes them;
+ * lots already sold keep their date. A scheduled change takes them too. `expiry_months` opens a new
+ * effective-dated row from today in America/Chicago, or corrects today's row in place, so a second edit
+ * the same day answers 200.
+ *
+ * THE TERMS, 30 DAYS LATER: `price_cents` (100..1_000_000) and `credits` (2..100; a single-day row's stays
+ * 1, else 422 `invalid_payload`). A field left out keeps the scheduled value if a change is scheduled,
+ * else the selling one. Terms equal to the selling terms cancel a scheduled change. Terms equal to the
+ * scheduled terms change nothing. Any other terms are scheduled from today + 30 (Chicago), replacing a
+ * scheduled change.
+ *
+ * `expected_version` REQUIRED when any field other than `expiry_months` is present, else 400; optional on
+ * an `expiry_months`-only body (the shape before item 81, unchanged). A stale one is 409 `package_changed`
+ * (`PackageChangedDetails`). A key with nothing on sale today is 404 `not_found`; a label taken is 409
+ * `package_label_taken`.
  */
 export interface PatchStaffCreditPackagesRequest {
-  expiry_months: number;
+  /** Was required before item 81; optional now, so an old body is still valid. */
+  expiry_months?: number;
+  label?: string;
+  is_popular?: boolean;
+  price_cents?: number;
+  credits?: number;
+  expected_version?: string;
+}
+
+/** `POST /staff/credit-packages/:key/retire` response (9.3.0-pre.7, item 81). Body `{}` (`.strict()`, no wire type, as
+ *  `POST /requests/:id/confirm`). `Idempotency-Key` REQUIRED; owner or manager. Her "delete": the pack stops
+ *  selling at once. Nothing is erased; credits already bought keep their dates; a scheduled change on it is
+ *  cancelled. A single-day row is 422 `invalid_payload`; a key with nothing on sale today is 404 `not_found`. A pack
+ *  whose scheduled change began selling while the stop ran is 409 `package_changed` (nothing stopped; the pack as it
+ *  is now). */
+export interface RetiredStaffCreditPackageWire {
+  key: string;
+  location: LocationKey;
+  /** `YYYY-MM-DD` Chicago: the first day it is not sold (today). */
+  stopped_on: string;
+  /** The scheduled change this stop cancelled, as it stood when the stop ran. OMITTED when none was
+   *  scheduled. The server's word, so the portal says it even when its own read was older. */
+  cancelled_upcoming?: CreditPackageUpcomingWire;
 }
 
 /**

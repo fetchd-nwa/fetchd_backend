@@ -12,6 +12,31 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.7] — 2026-12-04
+
+ADDITIVE BY TYPE; TWO NAMED BEHAVIOUR CHANGES. Her item 81, "offerings should have a edit, create, delete - basic
+crud" (build DECISIONS 1095, 1275; `designs/o-offerings-crud.md` with its §14 and §15 amendments, adopted by the
+Endpoints branch, EP-37). Label provisional: written in the Endpoints branch clone; main names the label at landing.
+- Added `GET /staff/credit-packages` (`GetStaffCreditPackagesQuery`; any staff role), `POST /staff/credit-packages`
+  (`PostStaffCreditPackagesRequest`; owner and manager; sells at once) and `POST /staff/credit-packages/:key/retire`
+  (`RetiredStaffCreditPackageWire`; owner and manager; closes `effective_to`, never a delete).
+- Added `CreditPackageUpcomingWire`, `StaffCreditPackageWire`, `CreditPackageWire.upcoming?`, and the purchase's
+  `PostCreditPackagesPurchaseRequest.expected_total_cents?`, `.expected_credits?`, `.expected_expiry_months?`.
+- Added `ApiErrorCode` `'package_terms_changed'` (422, `PackageTermsChangedDetails`), `'package_changed'` (409,
+  `PackageChangedDetails`) and `'package_label_taken'` (409), appended last; both details join `ApiErrorDetailWire`.
+- Changed `PatchStaffCreditPackagesRequest`: `expiry_months` now optional; `label?`, `is_popular?`, `price_cents?`,
+  `credits?`, `expected_version?` added. A price or credit change sells 30 days later (Chicago); credits already
+  bought are untouched. `expiry_months` alone stays the credit hand-edit list's; every other field is owner and
+  manager.
+- Changed (behaviour, no shape break): the PATCH answers `StaffCreditPackageWire` (was `CreditPackageWire`; a
+  superset); a purchase with no `expected_*` is 422 `package_terms_changed` while the row on sale took effect today
+  or yesterday (Chicago).
+- Doc: build DECISIONS 216's "no total rides the body" goes; the stale-header sentence on `CreditPackageWire`'s
+  retirement goes; `StaffCapabilitiesWire.edit_prices`, `.edit_money_policy`, `.edit_credits` name the offerings
+  verbs. Resync both clients.
+- Changed the doc of 409 `package_changed` and of the retire response: the midnight straddle on a Stop or a cancelled
+  change (doc only; design §16 OF6).
+
 ## [9.3.0-pre.6] — 2026-12-04
 
 ADDITIVE. Her item 85, "allow CRUD for all booking types", part 1 (day school and day care), with item 60's
