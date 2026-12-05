@@ -93,6 +93,10 @@ test(
       // The table as it stood before the step, holding what seed-dev.ts wrote: every key
       // at both campuses on one `effective_from`.
       await client.query(`DROP TRIGGER credit_packages_audit ON credit_packages`);
+      // Nor had it item 81's terms trigger or its one-open-row index (M5.40): the rewind's two
+      // open `dev-pack` rows and M4.05's re-key `SET key` each need them gone.
+      await client.query(`DROP TRIGGER credit_packages_terms_fixed ON credit_packages`);
+      await client.query(`DROP INDEX credit_packages_one_open_row_uidx`);
       await client.query(`
         ALTER TABLE credit_packages
           DROP CONSTRAINT credit_packages_key_effective_from_key,

@@ -202,20 +202,24 @@ export async function lockPools(
 }
 
 /**
- * Per-key transaction-scoped advisory lock on one catalog row's versions: the
- * serializer of `PATCH /staff/credit-packages/:key`. The edit's statement reads the
- * row live today and closes or corrects it, so two edits of one key must not both read
- * the same row: the second would wait on it, then open the same successor and die on
- * `UNIQUE (key, effective_from)`, a 500. Under the lock the second reads what the first
- * committed and corrects it. Takes no other lock, and no path holds a booking lock
- * across it.
+ * Per-campus transaction-scoped advisory lock on the credit-package catalog (item 81;
+ * designs/o-offerings-crud.md §2.4): every catalog write takes it, the create, each
+ * `PATCH /staff/credit-packages/:key` and the stop. A key names one campus, so one lock
+ * per campus serialises both two edits of one key (each reads the rows live today, then
+ * closes, opens or corrects them; two that read the same rows would open the same
+ * successor and die on `UNIQUE (key, effective_from)` or the one-open-row index, a 500)
+ * and two creates of one name (the name is one per campus; two that both found it free
+ * would both insert it). Under the lock the second reads what the first committed. Takes
+ * no other lock, no path holds a booking lock across it, and a purchase never takes it:
+ * a purchase reads the row on sale, which a catalog write closes or opens but never
+ * reprices (the terms trigger, M5.40).
  */
-export async function withCreditPackageLock<T>(
+export async function withCreditCatalogLock<T>(
   tx: Tx,
-  key: string,
+  location: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`credit-package:${key}`}))`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`credit-catalog:${location}`}))`);
   return fn();
 }
 

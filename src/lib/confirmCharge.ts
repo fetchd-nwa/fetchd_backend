@@ -425,8 +425,11 @@ async function alarmOnDaysPastTheLot(
  * the claim, so whoever settled it, the request reads the same answer.
  *
  * Everything bought is read off the charge row, because the metadata is
- * `{order_id, charge_id}`. The lot expires the row's months after the PaymentIntent's
+ * `{order_id, charge_id}`. The lot expires the charge's months after the PaymentIntent's
  * created instant (§2.4:3003), so a webhook a day late stamps what the route would have.
+ * The months are frozen on the charge at tx1 (item 81, M5.40), so a same-day Lasts
+ * correction of the row never reaches a purchase still being paid; a charge written
+ * before M5.40 has none, and reads the row's.
  * This is the one writer of the grant: the old catch-up parser is gone.
  */
 async function settlePurchase(
@@ -464,7 +467,7 @@ async function settlePurchase(
     chargeId: charge.id,
     expiresAt: addChicagoMonths(
       live.createdAt ?? pgTimestampToDate(charge.createdAt),
-      pack.expiry_months,
+      charge.expiryMonths ?? pack.expiry_months,
     ),
   });
   if (lot === undefined) {
@@ -930,6 +933,8 @@ export interface ChargeTerms {
   /** What a pack or a top-up bought, frozen here: every settler reads these. */
   packageId?: string;
   creditsCount?: number;
+  /** The months its lot lasts, frozen beside them (item 81, M5.40). */
+  expiryMonths?: number;
   /**
    * The card the owner chose: ours, then what Stripe calls the two parties. It comes back
    * from tx1 so a caller can read it after its refusals: a `top_up` that does not fit never

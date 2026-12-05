@@ -123,6 +123,8 @@ export interface TopUpTerms {
   amountCents: number;
   packageId: string;
   creditsCount: number;
+  /** The months its lot lasts, frozen on the charge beside the credits (item 81, M5.40). */
+  expiryMonths: number;
 }
 
 export interface CreateDayProgramBookingsResult {
@@ -272,6 +274,7 @@ async function planCredits(
       amountCents: topUp.expected_total_cents,
       packageId: fit.row.id,
       creditsCount: topUp.count * fit.row.credits,
+      expiryMonths: fit.row.expiry_months,
     },
   };
 }

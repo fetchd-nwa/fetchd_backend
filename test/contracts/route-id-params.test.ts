@@ -52,6 +52,7 @@ const NOT_UUID_PARAMS: Readonly<Record<string, readonly string[]>> = {
   '/staff/dogs/:dogId/completed-programs/:program': ['program'],
   '/credit-packages/:key/purchase': ['key'],
   '/staff/credit-packages/:key': ['key'],
+  '/staff/credit-packages/:key/retire': ['key'],
   '/group-classes/:key': ['key'],
   '/group-classes/:key/cohorts': ['key'],
   '/device-tokens/:token': ['token'],

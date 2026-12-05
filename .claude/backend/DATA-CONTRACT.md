@@ -6181,3 +6181,24 @@ client, write no charge, invoice or refund, and `order.charge_status` is always 
 - **The locks:** the create takes her order's (`db/locks.ts`); the change takes claim → dog → both
   cells' capacity → the old order's charge → the old row → the dog rows `FOR SHARE` → one pool call,
   all before any write. Pinned by `test/contracts/staff-booking-lock-order.test.ts`.
+
+---
+
+## X. The offerings: create, edit, stop (wire 9.3.0-pre.7, 2026-12-04)
+
+Her item 81, "offerings should have a edit, create, delete - basic crud" (`designs/o-offerings-crud.md`; migration
+M5.40). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/:key` widened, and
+`POST /staff/credit-packages/:key/retire`; `CreditPackageWire.upcoming`; the purchase's three `expected_*`.
+
+- **A new pack, a name, Popular or Lasts apply at once; a price or credit change sells 30 days later**
+  (Chicago, her default 1), as a scheduled row the shop names as `upcoming`. Credits already bought keep
+  their date, price and count: a row's price, credits, key, campus, program, tier, single day and first day
+  are written once (trigger `credit_packages_terms_fixed`), and one row per key is open-ended.
+- **Stop selling** closes the row at today and cancels a scheduled change. Nothing is erased, but a
+  scheduled row cancelled or replaced before its first day (which no purchase can reference) is deleted;
+  the audit log keeps it whole with its staffer, and `created_by_staff_id` names who made each row.
+- **The purchase** compares what the app showed with the row on sale in tx1 (422 `package_terms_changed`),
+  refuses a body without the three while that row took effect today or yesterday, and freezes the row's
+  months on the charge (`charges.expiry_months`), which the settle stamps.
+- **Roles:** create and stop are owner and manager; a PATCH's `expiry_months` the credit hand-edit list, any
+  other field owner or manager; the staff read any staff role.

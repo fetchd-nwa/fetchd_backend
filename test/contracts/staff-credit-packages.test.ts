@@ -26,7 +26,7 @@ import {
 import { clearOrderRows } from './_orderFixture.js';
 import { makeStripeStub } from './_stripeStub.js';
 import type { Principal } from '../../src/auth/principal.js';
-import type { CreditPackageWire } from '../../src/contracts/wire.js';
+import type { CreditPackageWire, StaffCreditPackageWire } from '../../src/contracts/wire.js';
 
 /**
  * CRED-U08 narrowed to this one field (design §1.1:1002-1004, §2.4:3099-3106):
@@ -74,7 +74,11 @@ test(
   async () => {
     const res = await patchPackage(staffApp(), KEY, { expiry_months: 3 });
     assert.equal(res.statusCode, 200, res.body);
-    assert.deepEqual(res.json(), {
+    // Item 81: the answer is the staff row, the wire row and its `version` (no `upcoming`:
+    // nothing is scheduled).
+    const { version, ...wire } = res.json() as StaffCreditPackageWire;
+    assert.match(version, /^[0-9a-f]{16}$/);
+    assert.deepEqual(wire, {
       key: KEY,
       location: 'fayetteville',
       mode: 'school',
@@ -266,6 +270,7 @@ test('a bad body is 400 and a missing Idempotency-Key is 400', SKIP_WHEN_NO_DB, 
     { expiry_months: '3' },
     {},
     { expiry_months: 3, price_cents: 1 },
+    // Item 81: `credits` is a field now, and this body is 400 for its missing `expected_version`.
     { expiry_months: 3, credits: 2 },
   ]) {
     const res = await patchPackage(app, KEY, payload);
@@ -347,16 +352,16 @@ test(
 );
 
 test(
-  'two edits at once serialize on the key: the second waits, then corrects what the first opened',
+  'two edits at once serialize on the campus: the second waits, then corrects what the first opened',
   SKIP_WHEN_NO_DB,
   async () => {
     // Two connections, forced: the first edit is held uncommitted on its own client,
-    // holding the key's lock as the route does, until the route's edit is really
-    // waiting. Without the lock the route's statement reads the old row, waits on it,
-    // and then opens the same successor: 23505, a 500.
+    // holding the campus's catalog lock as the route does (item 81: `withCreditCatalogLock`,
+    // one lock per campus), until the route's edit is really waiting. Without the lock the
+    // route reads the old row, waits on it, and then opens the same successor: 23505, a 500.
     const first = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await first.connect();
-    const lockKey = `credit-package:${KEY}`;
+    const lockKey = 'credit-catalog:fayetteville';
     try {
       await first.query('BEGIN');
       await first.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lockKey]);

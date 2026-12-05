@@ -285,11 +285,29 @@ export const CATALOG_SEED_KEYS = [
 export const CATALOG_SEED_EFFECTIVE_FROM = '2026-01-01';
 
 /**
+ * The keys the catalog reset keeps (item 81): the thirteen live seed keys, M5.25's closed
+ * Fayetteville alumni seed key (`lg4-p18-steps.test.ts` and `rs2-steps.test.ts` read it), and
+ * this fixture's own three, which later tests in the same file read. Every other key is a
+ * pack a test made (a staff create, a hand INSERT), and the reset deletes it.
+ */
+export const CATALOG_KEPT_KEYS = [
+  ...CATALOG_SEED_KEYS,
+  'school-alumni-10-fayetteville',
+  FIXTURE_IDS.creditPackageSchool5Key,
+  FIXTURE_IDS.creditPackageSchool10Key,
+  FIXTURE_IDS.creditPackageRetiredKey,
+];
+
+/**
  * The thirteen live seed rows stay across files, as M3.05's two rates do. A test that edits one's
- * months opens a successor, or closes the seed row, so the successor goes and the seed
- * row comes back open at its seed. A missing one stays missing, so the suite says so.
+ * months or terms opens a successor or a scheduled row, or closes the seed row, so those go and
+ * the seed row comes back open at its seed. A missing one stays missing, so the suite says so.
+ * A pack whose key is not in {@link CATALOG_KEPT_KEYS} goes whole, so a pack a test creates never
+ * leaks into another file's shop read. Run it after `clearOrderRows` wherever a test bought:
+ * a charge or a lot still pointing at a row the reset deletes is the FK's refusal.
  */
 export async function resetCatalogSeed(): Promise<void> {
+  await db.delete(creditPackages).where(notInArray(creditPackages.key, CATALOG_KEPT_KEYS));
   await db
     .delete(creditPackages)
     .where(

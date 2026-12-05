@@ -13,6 +13,7 @@ import type {
 } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
 import { creditPackages } from '../../src/db/schema/schema.js';
+import { bucketChicagoToday } from '../../src/lib/chicagoDate.js';
 import { registerStaffCreditPackagesRoute } from '../../src/routes/staffCreditPackages.js';
 import { at } from './_checkinFixture.js';
 import {
@@ -47,9 +48,10 @@ import { plantLot, poolBalance } from './_poolFixture.js';
  * B22, B22b, B23, and B8 on each). Every case runs the check first and the POST after it
  * (`checkThenPost`), so each is also B8's "check = the POST, rows unchanged".
  *
- * Catalog edits are the staff route's (`expiry_months`) or a row's own price, and
- * `resetCatalogSeed` puts the months and the windows back after each test; a price edit is put
- * back in its own `finally`.
+ * Catalog edits are the staff route's (`expiry_months`) or a priced row of the alumni pack's key
+ * (`priceAlumniPack`: a row's price is written once since item 81), and `resetCatalogSeed` puts
+ * the months, the windows and the seed price back after each test, and in a price test's own
+ * `finally`.
  */
 
 registerFixtureHooks();
@@ -65,6 +67,27 @@ after(async () => {
 });
 
 const ALUMNI_PACK = 'daycare-alumni-10-bentonville';
+
+/**
+ * The alumni pack at `cents` from the order app's Chicago day on (item 81: a row's price is
+ * written once, M5.40's trigger, so a price is a new row, never an UPDATE). The seed row closes
+ * at that day and a row of the same key, every column the seed's but the price, opens on it;
+ * `resetCatalogSeed` deletes it and re-opens the seed.
+ */
+async function priceAlumniPack(o: { clock: { now: () => Date } }, cents: number): Promise<void> {
+  const day = bucketChicagoToday(o.clock.now());
+  await db.execute(sql`
+    UPDATE credit_packages SET effective_to = ${day}::date
+     WHERE key = ${ALUMNI_PACK} AND effective_to IS NULL`);
+  await db.execute(sql`
+    INSERT INTO credit_packages
+      (key, location, mode, credits, price_cents, label, is_popular, tier, single_day,
+       expiry_months, effective_from, effective_to)
+    SELECT key, location, mode, credits, ${cents}, label, is_popular, tier, single_day,
+           expiry_months, ${day}::date, NULL
+      FROM credit_packages
+     WHERE key = ${ALUMNI_PACK} AND effective_to = ${day}::date`);
+}
 const SINGLE_CARE = 'single-day-daycare-bentonville';
 const MON_TO_WED = [D.MON, D.TUE, D.WED];
 /** Inside the clock's month: a lot that pays November and early December only. */
@@ -243,21 +266,16 @@ test(
   async () => {
     const { waffles, lola } = await wafflesAndLola();
     await care({ credits: 6 });
-    const { app } = orderApp();
+    const o = orderApp();
+    const { app } = o;
     const order = { parts: [part({ dogs: [waffles, lola], dates: MON_TO_WED })] };
     assert.equal(alumniPool(await checkThenPost(app, order)).shortfall, 3, 'asked at $320.00');
 
-    await db
-      .update(creditPackages)
-      .set({ priceCents: 35000 })
-      .where(eq(creditPackages.key, ALUMNI_PACK));
+    await priceAlumniPack(o, 35000);
     try {
       assert.deepEqual(planOf(await checkThenPost(app, order)), REGULAR_FOR_BOTH(waffles, lola));
     } finally {
-      await db
-        .update(creditPackages)
-        .set({ priceCents: 32000 })
-        .where(eq(creditPackages.key, ALUMNI_PACK));
+      await resetCatalogSeed();
     }
   },
 );
@@ -660,11 +678,9 @@ test(
   async () => {
     const { waffles, lola } = await wafflesAndLola();
     await care({ credits: 5 });
-    const { app } = orderApp();
-    await db
-      .update(creditPackages)
-      .set({ priceCents: 35000 })
-      .where(eq(creditPackages.key, ALUMNI_PACK));
+    const o = orderApp();
+    const { app } = o;
+    await priceAlumniPack(o, 35000);
     try {
       const details = refused<CreditsShortDetails>(
         await checkThenPost(app, { parts: [part({ dogs: [waffles, lola], dates: MON_TO_WED })] }),
@@ -676,10 +692,7 @@ test(
       );
       assert.deepEqual(details.draws, [careDraw('regular', 5, 5, 1), careDraw('alumni', 0, 0, 0)]);
     } finally {
-      await db
-        .update(creditPackages)
-        .set({ priceCents: 32000 })
-        .where(eq(creditPackages.key, ALUMNI_PACK));
+      await resetCatalogSeed();
     }
   },
 );

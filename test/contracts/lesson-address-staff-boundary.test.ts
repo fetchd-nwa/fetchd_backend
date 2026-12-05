@@ -260,6 +260,8 @@ type Ids = {
 };
 const STAFF_FILL: Record<string, (ids: Ids) => string> = {
   '/staff/reports': (ids) => `/staff/reports?dog_id=${ids.dog}`,
+  // Item 81: the offerings read takes its campus (400 without it).
+  '/staff/credit-packages': () => `/staff/credit-packages?location=${LOCATIONS[0]}`,
   '/staff/settings/:domain': () => `/staff/settings/${SETTINGS_DOMAINS[0]}`,
   '/staff/settings/:domain/:location': () => `/staff/settings/${SETTINGS_DOMAINS[0]}/${LOCATIONS[0]}`,
   '/staff/dogs/:dogId/completed-programs': (ids) => `/staff/dogs/${ids.dog}/completed-programs`,
@@ -285,6 +287,7 @@ const WRITTEN_OFF: Record<string, string> = {
   '/staff/rates': 'the price list: no family rows',
   '/staff/rates/history': 'the price list over time: no family rows',
   '/staff/announcements': 'the staff announcement list: broadcast posts, no family rows',
+  '/staff/credit-packages': "the offerings (item 81): the campus's credit-package catalog, no family rows",
   '/staff/settings/manifest': 'the settings registry: no family rows',
   '/staff/settings/:domain': 'one settings domain: no family rows',
   '/staff/settings/:domain/:location': "one campus's settings: no family rows",

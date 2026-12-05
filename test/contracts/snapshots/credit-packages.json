@@ -21,7 +21,12 @@
     "label": "5 School Credits (fixture)",
     "is_popular": false,
     "single_day": false,
-    "expiry_months": 1
+    "expiry_months": 1,
+    "upcoming": {
+      "price_cents": 28000,
+      "credits": 5,
+      "starts_on": "2027-01-01"
+    }
   },
   {
     "key": "school-2x-weekly-fayetteville",

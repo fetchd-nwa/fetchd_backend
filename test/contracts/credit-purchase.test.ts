@@ -7,22 +7,35 @@ import { chargesRepository } from '../../src/db/repositories/chargesRepository.j
 import {
   charges,
   creditLedger,
+  creditPackages,
   creditSettings,
   orders,
   stripeCustomers,
 } from '../../src/db/schema/schema.js';
+import { invalidatePattern } from '../../src/lib/cache.js';
 import { registerCreditPackagesRoute } from '../../src/routes/creditPackages.js';
-import { FIXTURE_IDS, FIXTURE_NOW } from './_fixture.js';
+import { registerStaffCreditPackagesRoute } from '../../src/routes/staffCreditPackages.js';
+import { registerStripeWebhookRoute } from '../../src/routes/stripeWebhook.js';
+import { FIXTURE_IDS, FIXTURE_NOW, resetCatalogSeed } from './_fixture.js';
 import {
+  FIXTURE_MANAGER_PRINCIPAL,
   FIXTURE_OWNER_PRINCIPAL,
   FIXTURE_STAFF_PRINCIPAL,
   SKIP_WHEN_NO_DB,
   makeContractApp,
+  makeLogCapture,
   registerFixtureHooks,
 } from './_harness.js';
 import { clearOrderRows } from './_orderFixture.js';
-import { makeStripeStub } from './_stripeStub.js';
+import { signedIntentEvent, verifyingSignatures } from './_signedEvents.js';
+import { makeStripeStub, type StripeStub } from './_stripeStub.js';
 import type { Principal } from '../../src/auth/principal.js';
+import type {
+  ApiErrorEnvelope,
+  CreditPackageWire,
+  PackageTermsChangedDetails,
+  StaffCreditPackageWire,
+} from '../../src/contracts/wire.js';
 import type { StripePaymentIntentStatus } from '../../src/lib/stripe.js';
 
 /**
@@ -50,6 +63,12 @@ afterEach(async () => {
   await db.delete(creditLedger).where(isNotNull(creditLedger.chargeId));
   await clearOrderRows();
   await db.delete(orders).where(eq(orders.ownerId, FIXTURE_IDS.ownerId));
+  // Item 81's tests write catalog rows (a pack made, a price scheduled): after the rows that
+  // point at them, and with the shop's cache, which would serve them for 300 s more.
+  await resetCatalogSeed();
+  for (const location of ['fayetteville', 'bentonville']) {
+    await invalidatePattern(`creditpackages:${location}:*`);
+  }
 });
 
 /** Every lot a charge bought: the fixture's own lots carry no charge. */
@@ -581,5 +600,386 @@ test(
       false,
       'a settled purchase must not carry a reason it stopped',
     );
+  },
+);
+
+// ──────────────────────────────────────────────────────────────────────────
+// Item 81: what she was shown rides the purchase (designs/o-offerings-crud.md §2.3, §4.1
+// B5–B7, B18, B22). A price saved on the fixture's day, Tue 19 May 2026, sells from Thu 18
+// Jun 2026 at 00:00 CDT (05:00Z). `expected_*` present must equal the row on sale at tx1; a
+// body missing any is refused while that row took effect today or yesterday (Chicago).
+// ──────────────────────────────────────────────────────────────────────────
+
+const ITEM81_KEY = 'school-2x-weekly-fayetteville';
+const TURNOVER_DAY = '2026-06-18';
+const clockAt = (iso: string): (() => Date) => {
+  const at = new Date(iso);
+  return () => at;
+};
+const noonOf = (day: string): (() => Date) => clockAt(`${day}T17:00:00.000Z`);
+
+function staffApp(now: () => Date = FIXTURE_NOW) {
+  const { app, authenticate } = makeContractApp(FIXTURE_MANAGER_PRINCIPAL);
+  registerStaffCreditPackagesRoute(app, { authenticate, now });
+  return app;
+}
+
+async function staffVersion(key: string, now: () => Date = FIXTURE_NOW): Promise<string> {
+  const res = await staffApp(now).inject({
+    method: 'GET',
+    url: '/staff/credit-packages?location=fayetteville',
+  });
+  assert.equal(res.statusCode, 200, res.body);
+  const pack = (res.json() as StaffCreditPackageWire[]).find((p) => p.key === key);
+  assert.ok(pack, `${key} is not on sale`);
+  return pack.version;
+}
+
+/** A manager's PATCH of `key` at `now`, with the version read at the same clock. */
+async function editPack(
+  key: string,
+  body: Record<string, unknown>,
+  now: () => Date = FIXTURE_NOW,
+): Promise<StaffCreditPackageWire> {
+  const versioned = Object.keys(body).some((field) => field !== 'expiry_months');
+  const res = await staffApp(now).inject({
+    method: 'PATCH',
+    url: `/staff/credit-packages/${key}`,
+    headers: { 'idempotency-key': `cp81-edit-${randomUUID()}` },
+    payload: versioned ? { ...body, expected_version: await staffVersion(key, now) } : body,
+  });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json() as StaffCreditPackageWire;
+}
+
+/** A manager's New package at Fayetteville, day school, on `now`'s Chicago day. */
+async function makePack(
+  label: string,
+  terms: { credits: number; price_cents: number; expiry_months: number },
+  now: () => Date = FIXTURE_NOW,
+): Promise<StaffCreditPackageWire> {
+  const res = await staffApp(now).inject({
+    method: 'POST',
+    url: '/staff/credit-packages',
+    headers: { 'idempotency-key': `cp81-make-${randomUUID()}` },
+    payload: { location: 'fayetteville', mode: 'school', tier: 'regular', label, ...terms },
+  });
+  assert.equal(res.statusCode, 201, res.body);
+  return res.json() as StaffCreditPackageWire;
+}
+
+function purchaseApp(
+  now: () => Date,
+  stripe: StripeStub = verifyingSignatures(makeStripeStub()),
+  capture?: ReturnType<typeof makeLogCapture>,
+) {
+  const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL, capture);
+  stripe.setIntentsCreatedAt(now());
+  registerCreditPackagesRoute(app, { authenticate, stripe, now });
+  registerStripeWebhookRoute(app, { stripe });
+  return { app, stripe };
+}
+
+interface ShownTerms {
+  total?: number;
+  credits?: number;
+  months?: number;
+}
+const shown = (total: number, credits: number, months: number): ShownTerms => ({
+  total,
+  credits,
+  months,
+});
+/** An app build from before item 81: it sends none of the three. */
+const OLD_BUILD: ShownTerms = {};
+
+function purchase(
+  app: ReturnType<typeof purchaseApp>['app'],
+  key: string,
+  terms: ShownTerms,
+  idempotencyKey = `cp81-${randomUUID()}`,
+) {
+  return app.inject({
+    method: 'POST',
+    url: `/credit-packages/${key}/purchase`,
+    headers: { 'idempotency-key': idempotencyKey },
+    payload: {
+      payment_method_id: FIXTURE_IDS.paymentMethod1Id,
+      ...(terms.total !== undefined ? { expected_total_cents: terms.total } : {}),
+      ...(terms.credits !== undefined ? { expected_credits: terms.credits } : {}),
+      ...(terms.months !== undefined ? { expected_expiry_months: terms.months } : {}),
+    },
+  });
+}
+
+/** The row on sale at `now` as this owner reads it in the shop. */
+async function ownerRow(key: string, now: () => Date): Promise<CreditPackageWire> {
+  const { app } = purchaseApp(now);
+  const res = await app.inject({ method: 'GET', url: '/credit-packages?location=fayetteville' });
+  assert.equal(res.statusCode, 200, res.body);
+  const row = (res.json() as CreditPackageWire[]).find((p) => p.key === key);
+  assert.ok(row, `${key} is not in the shop`);
+  return row;
+}
+
+function termsRefusal(res: { statusCode: number; body: string }): PackageTermsChangedDetails {
+  assert.equal(res.statusCode, 422, res.body);
+  const { error } = JSON.parse(res.body) as ApiErrorEnvelope;
+  assert.equal(error.code, 'package_terms_changed', res.body);
+  const details = error.details as PackageTermsChangedDetails;
+  assert.equal(details.kind, 'package_terms_changed');
+  return details;
+}
+
+async function orderCount(): Promise<number> {
+  const rows = await db.select({ id: orders.id }).from(orders).where(eq(orders.ownerId, FIXTURE_IDS.ownerId));
+  return rows.length;
+}
+
+function warnsFor(capture: ReturnType<typeof makeLogCapture>, key: string): number {
+  return capture.lines.filter((line) => line.msg === 'purchase without expected terms' && line.key === key)
+    .length;
+}
+
+async function sellingRowId(key: string, day: string): Promise<string> {
+  const rows = await db.select().from(creditPackages).where(eq(creditPackages.key, key));
+  const live = rows.filter(
+    (r) => r.effectiveFrom <= day && (r.effectiveTo === null || r.effectiveTo > day),
+  );
+  assert.equal(live.length, 1, JSON.stringify(rows));
+  return live[0]!.id;
+}
+
+function deliverSucceeded(
+  app: ReturnType<typeof purchaseApp>['app'],
+  stripe: StripeStub,
+  intentId: string,
+) {
+  stripe.setIntentState(intentId, 'succeeded');
+  const event = signedIntentEvent({
+    type: 'payment_intent.succeeded',
+    intentId,
+    ...stripe.intentSnapshot(intentId),
+  });
+  return app.inject({
+    method: 'POST',
+    url: '/webhooks/stripe',
+    headers: { 'content-type': 'application/json', 'stripe-signature': event.signature },
+    payload: event.payload,
+  });
+}
+
+async function chargeOf(chargeId: string) {
+  const [row] = await db.select().from(charges).where(eq(charges.id, chargeId));
+  assert.ok(row);
+  return row;
+}
+
+async function lotOf(chargeId: string) {
+  const [lot] = await db
+    .select()
+    .from(creditLedger)
+    .where(and(eq(creditLedger.chargeId, chargeId), eq(creditLedger.reason, 'purchase')));
+  assert.ok(lot, 'the purchase wrote its lot');
+  return lot;
+}
+
+test(
+  'B5 (item 81): no read sells a scheduled price early: the coming price sent on the 19th is 422 with the row on sale, nothing written and no Stripe call; the price on sale is 201 on that row',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await editPack(ITEM81_KEY, { price_cents: 48_000 });
+    const sellingId = await sellingRowId(ITEM81_KEY, '2026-05-19');
+    const { app, stripe } = purchaseApp(FIXTURE_NOW);
+
+    const early = termsRefusal(await purchase(app, ITEM81_KEY, shown(48_000, 8, 1)));
+    assert.equal(early.package.price_cents, 45_600);
+    assert.deepEqual(early.package, await ownerRow(ITEM81_KEY, FIXTURE_NOW), 'her own view of the row');
+    assert.deepEqual(early.package.upcoming, { price_cents: 48_000, credits: 8, starts_on: TURNOVER_DAY });
+    assert.equal(await orderCount(), 0);
+    assert.equal(stripe.calls.length, 0);
+
+    const sold = await purchase(app, ITEM81_KEY, shown(45_600, 8, 1));
+    assert.equal(sold.statusCode, 201, sold.body);
+    const chargeId = (sold.json() as { charge_id: string }).charge_id;
+    const charge = await chargeOf(chargeId);
+    assert.deepEqual([charge.amountCents, charge.packageId], [45_600, sellingId]);
+    assert.equal((await lotOf(chargeId)).packageId, sellingId);
+  },
+);
+
+test(
+  'B6 (item 81): the turnover: at 00:00:20 on the 18th a purchase of the old price is 422 with the new; an old build that sends nothing is 422 that day and the next, logged; two days on it is sold (the residue, seen)',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await editPack(ITEM81_KEY, { price_cents: 48_000 });
+    // Her list, read at 23:59:50 CDT on Wed 17 Jun.
+    const listed = await ownerRow(ITEM81_KEY, clockAt('2026-06-18T04:59:50.000Z'));
+    assert.equal(listed.price_cents, 45_600);
+    assert.deepEqual(listed.upcoming, { price_cents: 48_000, credits: 8, starts_on: TURNOVER_DAY });
+
+    const capture = makeLogCapture();
+    const { app, stripe } = purchaseApp(
+      clockAt('2026-06-18T05:00:20.000Z'),
+      verifyingSignatures(makeStripeStub()),
+      capture,
+    );
+    const stale = termsRefusal(await purchase(app, ITEM81_KEY, shown(45_600, 8, 1)));
+    assert.equal(stale.package.price_cents, 48_000);
+    assert.equal('upcoming' in stale.package, false);
+    assert.equal(warnsFor(capture, ITEM81_KEY), 0, 'it said what it expected');
+
+    const oldBuild = termsRefusal(await purchase(app, ITEM81_KEY, OLD_BUILD));
+    assert.equal(oldBuild.package.price_cents, 48_000);
+    assert.equal(warnsFor(capture, ITEM81_KEY), 1, 'the old build is seen in the logs');
+    assert.equal(await orderCount(), 0);
+    assert.equal(stripe.calls.length, 0);
+
+    const nextDay = purchaseApp(noonOf('2026-06-19'));
+    termsRefusal(await purchase(nextDay.app, ITEM81_KEY, OLD_BUILD));
+    assert.equal(nextDay.stripe.calls.length, 0);
+    assert.equal(await orderCount(), 0);
+
+    const twoDaysOn = purchaseApp(noonOf('2026-06-20'));
+    const sold = await purchase(twoDaysOn.app, ITEM81_KEY, OLD_BUILD);
+    assert.equal(sold.statusCode, 201, sold.body);
+    assert.equal((await chargeOf((sold.json() as { charge_id: string }).charge_id)).amountCents, 48_000);
+  },
+);
+
+test(
+  'B7 (item 81): a key held across the turnover replays its own purchase whatever the retry expects, Stripe called once; a purchase still processing at midnight settles what it froze: 8 credits, its months, its row',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await editPack(ITEM81_KEY, { price_cents: 48_000 });
+    const sellingId = await sellingRowId(ITEM81_KEY, '2026-05-19');
+
+    const stripe = verifyingSignatures(makeStripeStub());
+    const key = `cp81-held-${randomUUID()}`;
+    const beforeMidnight = purchaseApp(clockAt('2026-06-18T04:59:58.000Z'), stripe);
+    const first = await purchase(beforeMidnight.app, ITEM81_KEY, shown(45_600, 8, 1), key);
+    assert.equal(first.statusCode, 201, first.body);
+    const afterMidnight = purchaseApp(clockAt('2026-06-18T05:00:30.000Z'), stripe);
+    for (const terms of [shown(45_600, 8, 1), shown(48_000, 8, 1)]) {
+      const replay = await purchase(afterMidnight.app, ITEM81_KEY, terms, key);
+      assert.equal(replay.statusCode, 201, replay.body);
+      assert.deepEqual(replay.json(), first.json());
+    }
+    assert.equal(stripe.calls.filter((c) => c.method === 'createUnconfirmedPaymentIntent').length, 1);
+    assert.equal(
+      (await chargeOf((first.json() as { charge_id: string }).charge_id)).amountCents,
+      45_600,
+    );
+
+    // Case D: processing at 23:59:58, then at 00:01 S sells and its Lasts is corrected to 3.
+    const slow = verifyingSignatures(makeStripeStub());
+    const pendingApp = purchaseApp(clockAt('2026-06-18T04:59:58.000Z'), slow);
+    slow.setNextIntentStatus('processing');
+    const pending = await purchase(pendingApp.app, ITEM81_KEY, shown(45_600, 8, 1));
+    assert.equal(pending.statusCode, 201, pending.body);
+    const body = pending.json() as { charge_id: string; stripe_payment_intent_id: string };
+    await editPack(ITEM81_KEY, { expiry_months: 3 }, clockAt('2026-06-18T05:01:00.000Z'));
+
+    const settled = await deliverSucceeded(pendingApp.app, slow, body.stripe_payment_intent_id);
+    assert.equal(settled.statusCode, 200, settled.body);
+    const lot = await lotOf(body.charge_id);
+    assert.equal(lot.delta, 8);
+    assert.equal(lot.packageId, sellingId);
+    assert.equal(new Date(lot.expiresAt ?? '').toISOString(), '2026-07-18T04:59:58.000Z', 'one month');
+    assert.equal((await chargeOf(body.charge_id)).expiryMonths, 1);
+  },
+);
+
+test(
+  'B18 (item 81): the old-build rule, every shape: refused on a row that took effect today or yesterday, sold from the day after; a body missing only the months counts as missing; all three is never refused by it',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const refusedOldBuild = async (
+      now: () => Date,
+      key: string,
+      terms: ShownTerms = OLD_BUILD,
+    ): Promise<PackageTermsChangedDetails> => {
+      const capture = makeLogCapture();
+      const { app, stripe } = purchaseApp(now, verifyingSignatures(makeStripeStub()), capture);
+      const ordersBefore = await orderCount();
+      const details = termsRefusal(await purchase(app, key, terms));
+      assert.deepEqual(details.package, await ownerRow(key, now), 'the row on sale, her view');
+      assert.equal(await orderCount(), ordersBefore, 'no order');
+      assert.equal(stripe.calls.length, 0, 'no Stripe call');
+      assert.equal(warnsFor(capture, key), 1, 'one warn');
+      return details;
+    };
+    const sold = async (now: () => Date, key: string, terms: ShownTerms = OLD_BUILD) => {
+      const { app } = purchaseApp(now);
+      const res = await purchase(app, key, terms);
+      assert.equal(res.statusCode, 201, res.body);
+      return res;
+    };
+
+    // A pack made today: refused today and tomorrow, sold the day after; all three sells today.
+    const made = await makePack('Fayetteville 4x Weekly', {
+      credits: 16,
+      price_cents: 86_400,
+      expiry_months: 1,
+    });
+    await refusedOldBuild(FIXTURE_NOW, made.key);
+    await refusedOldBuild(noonOf('2026-05-20'), made.key);
+    await sold(FIXTURE_NOW, made.key, shown(86_400, 16, 1));
+    await sold(noonOf('2026-05-21'), made.key);
+
+    // A Lasts edit today opens L′ today: an old build is refused on it.
+    const lasts = await editPack('school-3x-weekly-fayetteville', { expiry_months: 2 });
+    assert.equal(lasts.expiry_months, 2);
+    const onLasts = await refusedOldBuild(FIXTURE_NOW, 'school-3x-weekly-fayetteville');
+    assert.equal(onLasts.package.expiry_months, 2);
+
+    // A body with the total and the count but no months: refused on a row opened yesterday,
+    // sold on one opened two days ago.
+    const older = await makePack(
+      'Fayetteville Weekend',
+      { credits: 4, price_cents: 22_800, expiry_months: 1 },
+      noonOf('2026-05-17'),
+    );
+    const noMonths: ShownTerms = { total: 22_800, credits: 4 };
+    await refusedOldBuild(noonOf('2026-05-18'), older.key, noMonths);
+    await sold(FIXTURE_NOW, older.key, noMonths);
+
+    // A seed row (on sale since 2026-01-01) is sold to an old build.
+    await sold(FIXTURE_NOW, ITEM81_KEY);
+  },
+);
+
+test(
+  'B22 (item 81): the months are frozen on the charge: a pack opened today, bought while processing, its Lasts corrected 1 → 3 in place before the settle, stamps 1 month',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const made = await makePack('Fayetteville Trial 6', {
+      credits: 6,
+      price_cents: 30_000,
+      expiry_months: 1,
+    });
+    const [row] = await db.select().from(creditPackages).where(eq(creditPackages.key, made.key));
+    assert.ok(row);
+
+    const stripe = verifyingSignatures(makeStripeStub());
+    const { app } = purchaseApp(FIXTURE_NOW, stripe);
+    stripe.setNextIntentStatus('processing');
+    const pending = await purchase(app, made.key, shown(30_000, 6, 1));
+    assert.equal(pending.statusCode, 201, pending.body);
+    const body = pending.json() as { charge_id: string; stripe_payment_intent_id: string };
+
+    await editPack(made.key, { expiry_months: 3 });
+    const rows = await db.select().from(creditPackages).where(eq(creditPackages.key, made.key));
+    assert.deepEqual(
+      rows.map((r) => [r.id, r.expiryMonths]),
+      [[row.id, 3]],
+      'corrected in place',
+    );
+
+    const settled = await deliverSucceeded(app, stripe, body.stripe_payment_intent_id);
+    assert.equal(settled.statusCode, 200, settled.body);
+    assert.equal((await chargeOf(body.charge_id)).expiryMonths, 1);
+    const lot = await lotOf(body.charge_id);
+    assert.equal(new Date(lot.expiresAt ?? '').toISOString(), '2026-06-19T17:00:00.000Z', 'one month');
   },
 );

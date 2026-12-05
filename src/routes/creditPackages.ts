@@ -7,6 +7,7 @@ import type {
   CreditPackageWire,
   CreditPurchaseWire,
   GetCreditPackagesQuery,
+  PackageTermsChangedDetails,
   PostCreditPackagesPurchaseRequest,
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
@@ -16,7 +17,7 @@ import { creditsInvalidationPattern } from '../db/repositories/creditsRepository
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { LOCATION_SLUGS } from '../db/schema/schema.js';
 import { ApiError } from '../lib/errors.js';
-import { bucketChicagoToday } from '../lib/chicagoDate.js';
+import { addCalendarDays, bucketChicagoToday } from '../lib/chicagoDate.js';
 import { peekEngineClaim } from '../db/idempotency.js';
 import { hashRequestBody, requireIdempotencyKey } from '../db/mutation.js';
 import type { Tx } from '../db/tx.js';
@@ -53,13 +54,26 @@ type LocationKey = (typeof LOCATION_KEYS)[number];
  * Chicago day, read the same by owner and staff. Since 5.0.0 an owner's read adds
  * `withheld_reason` per row her household cannot buy, computed after the cache read and
  * never written into it; a staff read carries none (`lib/creditPackageGates.ts`).
- * Retirement closes the row's window — never DELETE; the filter is server-side so
- * retired packs never surface even if a stale client caches one.
+ * Retirement closes the row's window — never DELETE, with one exception: a scheduled
+ * row (first day after today) cancelled or replaced before its first day, which no
+ * purchase can reference (item 81; `routes/staffCreditPackages.ts`). The filter is
+ * server-side so retired packs never surface even if a stale client caches one. A
+ * scheduled row is never sold before its day: the list names its terms as `upcoming`.
  *
  * The purchase refuses the same rows with the matching 422 (`alumni_package_ineligible`)
  * inside tx1, beside `count_not_allowed`: after the claim, so a stored answer replays
  * whatever the household holds now (DECISIONS 128(a)), and as a throw that rolls tx1
  * back, so a refusal stores nothing and the same key re-asks once a dog is alumni.
+ *
+ * What she was shown rides the body (item 81, designs/o-offerings-crud.md §2.3):
+ * `expected_total_cents`, `expected_credits`, `expected_expiry_months`. In tx1, right
+ * after the row on sale is read, each one sent must equal it, else 422
+ * `package_terms_changed` with the row as she would read it now; and a body missing any
+ * of the three is refused the same way while that row took effect today or yesterday
+ * (Chicago), so an app too old to send them is never charged terms that changed while
+ * its list sat on screen. They are not in the request hash: a held key replays its own
+ * purchase whatever a retry expects. The charge freezes the row's months beside its
+ * amount and credits, and the settle stamps those.
  */
 
 // `CreditPackageWire` used to be declared right here. Since 1.13.0 it lives in
@@ -106,6 +120,10 @@ const purchaseBodySchema = z
     // Above `cred.single_day_purchase_max_count`, or on a pack, is 422
     // `count_not_allowed` from the row: only the shape is refused here.
     count: z.number().int().positive().optional(),
+    // What the sheet showed her (item 81): each compared with the row on sale in tx1.
+    expected_total_cents: z.number().int().min(0).optional(),
+    expected_credits: z.number().int().positive().optional(),
+    expected_expiry_months: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -156,7 +174,18 @@ export function registerCreditPackagesRoute(
       const body = parsePurchaseBody(request.body);
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       const endpoint = 'POST /credit-packages/:key/purchase';
-      const requestHash = hashRequestBody({ key, ...body });
+      // The purchase's identity, without what she expected (item 81): a held key replays
+      // its own purchase whatever a retry expects.
+      const requestHash = hashRequestBody({
+        key,
+        payment_method_id: body.payment_method_id,
+        ...(body.count !== undefined ? { count: body.count } : {}),
+      });
+      const expectsAll =
+        body.expected_total_cents !== undefined &&
+        body.expected_credits !== undefined &&
+        body.expected_expiry_months !== undefined;
+      if (!expectsAll) request.log.warn({ key }, 'purchase without expected terms');
 
       // A stored answer replays, a stored 402 included; an open claim is 409.
       const replay = await peekEngineClaim<CreditPurchaseWire | ApiErrorEnvelope>(
@@ -182,6 +211,13 @@ export function registerCreditPackagesRoute(
             if (pkg === undefined) {
               throw new ApiError('not_found', `credit package ${key} not found or retired`);
             }
+            await assertTermsAsShown(tx, {
+              pkg,
+              body,
+              expectsAll,
+              today,
+              ownerId: principal.ownerId,
+            });
             if (body.count !== undefined) await assertCountAllowed(tx, pkg, body.count);
             // The household's gate, read in tx1 and never cached: 422 before any order
             // commits, and nothing is stored, so the same key asks again (ALUM-U11).
@@ -200,6 +236,7 @@ export function registerCreditPackagesRoute(
               dogId: null,
               packageId: pkg.id,
               creditsCount: pkg.credits * count,
+              expiryMonths: pkg.expiry_months,
               card: { ...card, paymentMethodId: body.payment_method_id },
             };
           },
@@ -234,6 +271,63 @@ export function registerCreditPackagesRoute(
           );
       }
     },
+  );
+}
+
+/**
+ * Item 81's purchase guard (designs/o-offerings-crud.md §2.3), in tx1 right after the row
+ * on sale is read: each `expected_*` sent must equal the row's `price_cents × count`,
+ * `credits × count` and `expiry_months`; then, if any of the three is absent, the row must
+ * not have taken effect today or yesterday (Chicago; the old-build rule). Either refusal is
+ * 422 `package_terms_changed` with the row as this owner reads it now, thrown in tx1, so
+ * nothing is written and Stripe is not called. `count` multiplies both sides.
+ */
+async function assertTermsAsShown(
+  tx: Tx,
+  args: {
+    pkg: CreditPackageWire & { effective_from: string };
+    body: z.infer<typeof purchaseBodySchema>;
+    expectsAll: boolean;
+    today: string;
+    ownerId: string;
+  },
+): Promise<void> {
+  const { pkg, body, expectsAll, today, ownerId } = args;
+  const count = body.count ?? 1;
+  const differs =
+    (body.expected_total_cents !== undefined &&
+      body.expected_total_cents !== pkg.price_cents * count) ||
+    (body.expected_credits !== undefined && body.expected_credits !== pkg.credits * count) ||
+    (body.expected_expiry_months !== undefined &&
+      body.expected_expiry_months !== pkg.expiry_months);
+  const tooNew = !expectsAll && pkg.effective_from >= addCalendarDays(today, -1);
+  if (!differs && !tooNew) return;
+
+  const upcoming = await creditPackagesRepository.scheduledFor(tx, pkg.key, today);
+  const row: CreditPackageWire = {
+    key: pkg.key,
+    location: pkg.location,
+    mode: pkg.mode,
+    tier: pkg.tier,
+    credits: pkg.credits,
+    price_cents: pkg.price_cents,
+    label: pkg.label,
+    is_popular: pkg.is_popular,
+    single_day: pkg.single_day,
+    expiry_months: pkg.expiry_months,
+    ...(upcoming !== undefined ? { upcoming } : {}),
+  };
+  const [asShe] = withWithheldReasons([row], await readHouseholdGates(tx, ownerId));
+  const details: PackageTermsChangedDetails = {
+    kind: 'package_terms_changed',
+    package: asShe ?? row,
+  };
+  throw new ApiError(
+    'package_terms_changed',
+    differs
+      ? `credit package ${pkg.key} is not on sale at the terms the purchase expected`
+      : `credit package ${pkg.key} took effect on ${pkg.effective_from}: a purchase must say what it expects`,
+    details,
   );
 }
 

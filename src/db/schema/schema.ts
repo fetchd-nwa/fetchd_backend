@@ -1195,8 +1195,17 @@ export const creditPackages = pgTable("credit_packages", {
 	expiryMonths: integer("expiry_months").default(1).notNull(),
 	singleDay: boolean("single_day").default(false).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+	// M5.40 (item 81): who wrote the row; NULL for seed and migration rows.
+	createdByStaffId: uuid("created_by_staff_id"),
 }, (table) => {
 	return {
+		creditPackagesCreatedByStaffIdFkey: foreignKey({
+			columns: [table.createdByStaffId],
+			foreignColumns: [staff.id],
+			name: "credit_packages_created_by_staff_id_fkey"
+		}).onDelete("set null"),
+		// M5.40: at most one open row per key.
+		creditPackagesOneOpenRowUidx: uniqueIndex("credit_packages_one_open_row_uidx").using("btree", table.key.asc().nullsLast().op("text_ops")).where(sql`(effective_to IS NULL)`),
 		creditPackagesLocationFkey: foreignKey({
 			columns: [table.location],
 			foreignColumns: [locations.slug],
@@ -1406,6 +1415,8 @@ export const charges = pgTable("charges", {
 	// M4.10: the frozen purchase every settler reads; the metadata stays {order_id, charge_id}.
 	packageId: uuid("package_id"),
 	creditsCount: integer("credits_count"),
+	// M5.40 (item 81): the pack's or top-up's months, frozen at tx1; NULL before M5.40 and on charges that buy no credits.
+	expiryMonths: integer("expiry_months"),
 }, (table) => {
 	return {
 		ownerIdx: index("charges_owner_idx").using("btree", table.ownerId.asc().nullsLast().op("uuid_ops")),
@@ -1444,6 +1455,7 @@ export const charges = pgTable("charges", {
 		}),
 		chargesStripePaymentIntentIdKey: unique("charges_stripe_payment_intent_id_key").on(table.stripePaymentIntentId),
 		chargesAmountCentsCheck: check("charges_amount_cents_check", sql`amount_cents >= 0`),
+		chargesExpiryMonthsCheck: check("charges_expiry_months_check", sql`(expiry_months IS NULL) OR (expiry_months > 0)`),
 	}
 });
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, test } from 'node:test';
 import { eq } from 'drizzle-orm';
+import type { CreditPackageWire } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
 import { creditLedger, orders } from '../../src/db/schema/schema.js';
 import { registerCreditPackagesRoute } from '../../src/routes/creditPackages.js';
@@ -58,13 +59,27 @@ function buildApp() {
   return { owner: owner.app, staff: staff.app };
 }
 
-/** Buys one `key` and answers the `expires_at` of the lot it wrote, then clears it. */
+/**
+ * Buys one `key` and answers the `expires_at` of the lot it wrote, then clears it. It reads the
+ * row on sale at the same clock, as the app does, and sends its three `expected_*` (item 81: a
+ * purchase without them is refused on a row that took effect today or yesterday).
+ */
 async function stampOf(app: ReturnType<typeof buildApp>['owner'], key: string): Promise<string> {
+  const location = key.endsWith('-bentonville') ? 'bentonville' : 'fayetteville';
+  const list = await app.inject({ method: 'GET', url: `/credit-packages?location=${location}` });
+  assert.equal(list.statusCode, 200, list.body);
+  const row = (list.json() as CreditPackageWire[]).find((p) => p.key === key);
+  assert.ok(row, `${key} is not on sale at ${location}`);
   const res = await app.inject({
     method: 'POST',
     url: `/credit-packages/${key}/purchase`,
     headers: { 'idempotency-key': `stamp-${randomUUID()}` },
-    payload: { payment_method_id: FIXTURE_IDS.paymentMethod1Id },
+    payload: {
+      payment_method_id: FIXTURE_IDS.paymentMethod1Id,
+      expected_total_cents: row.price_cents,
+      expected_credits: row.credits,
+      expected_expiry_months: row.expiry_months,
+    },
   });
   assert.equal(res.statusCode, 201, res.body);
   const chargeId = (res.json() as { charge_id: string }).charge_id;

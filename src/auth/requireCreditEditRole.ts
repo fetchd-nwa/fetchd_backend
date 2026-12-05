@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { ApiError } from '../lib/errors.js';
 import { passesRoleList } from '../lib/staffCapabilities.js';
+import type { Principal } from './principal.js';
 
 /**
  * The guard on the credit editors, whose roles are data (STAFF-U07; design §2.1:2074,
@@ -12,17 +13,26 @@ import { passesRoleList } from '../lib/staffCapabilities.js';
  * through the same `passesRoleList`.
  */
 export async function requireCreditEditRole(request: FastifyRequest): Promise<void> {
-  if (!request.principal) {
+  await assertCreditEditRole(request.principal);
+}
+
+/**
+ * The same check on a principal, for a verb that judges it after the body parses: the
+ * catalog PATCH asks it only of a body that carries `expiry_months` (item 81;
+ * designs/o-offerings-crud.md §2.9).
+ */
+export async function assertCreditEditRole(principal: Principal | null | undefined): Promise<void> {
+  if (!principal) {
     throw new ApiError('unauthenticated', 'requireCreditEditRole used without authenticate');
   }
-  if (request.principal.kind !== 'staff') {
+  if (principal.kind !== 'staff') {
     throw new ApiError('forbidden', 'staff role required');
   }
   const { credit_hand_edit_roles: roles } = await settingsRepository.staff();
-  if (!passesRoleList(request.principal.role, roles)) {
+  if (!passesRoleList(principal.role, roles)) {
     throw new ApiError(
       'credit_edit_role_required',
-      `the ${request.principal.role} role is not on the credit edit list`,
+      `the ${principal.role} role is not on the credit edit list`,
     );
   }
 }

@@ -764,9 +764,10 @@ export const chargesRepository = {
       stripeCustomerId: string;
       stripePaymentMethodId: string;
       paymentMethodId: string;
-      /** A package or top-up charge's frozen purchase (M4.10). */
+      /** A package or top-up charge's frozen purchase (M4.10), its months since M5.40. */
       packageId?: string;
       creditsCount?: number;
+      expiryMonths?: number;
       at?: Date;
       leaseMs: number;
     },
@@ -789,6 +790,7 @@ export const chargesRepository = {
         paymentMethodId: args.paymentMethodId,
         ...(args.packageId !== undefined ? { packageId: args.packageId } : {}),
         ...(args.creditsCount !== undefined ? { creditsCount: args.creditsCount } : {}),
+        ...(args.expiryMonths !== undefined ? { expiryMonths: args.expiryMonths } : {}),
         attemptingUntil: sql`${leaseInstant(args.at)} + ${spanOf(args.leaseMs)}`,
       })
       .returning();

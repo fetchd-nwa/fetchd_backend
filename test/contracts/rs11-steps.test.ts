@@ -123,3 +123,114 @@ test(
     });
   },
 );
+
+/**
+ * Her item 81's step (designs/o-offerings-crud.md §3.1, §4.1 B19): who wrote each catalog row,
+ * one open row per key, a row's terms written once, and a purchase's months frozen on its
+ * charge. The id is a proposal: the orchestrator rules it at landing and renames the file and
+ * this test together (three branch notes propose M5.40). The rehearsal of record proves the
+ * step against `schema.sql`; here the step's bytes are replayed onto a database without them,
+ * in one transaction rolled back, and must give back what `schema.sql` made, name for name.
+ */
+
+const OFFERINGS_STEP = 'M5.40_offerings.sql';
+const OFFERINGS_STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs11', OFFERINGS_STEP);
+
+async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    await run(client);
+  } finally {
+    await client.query('ROLLBACK').catch(() => undefined);
+    await client.end();
+  }
+}
+
+/** Everything the step makes, each named, in one sorted list. */
+async function offeringsStepShape(client: pg.Client): Promise<string[]> {
+  const columns = await client.query<{ t: string; c: string; d: string; n: string; def: string | null }>(
+    `SELECT table_name AS t, column_name AS c, data_type AS d, is_nullable AS n, column_default AS def
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND ((table_name = 'credit_packages' AND column_name = 'created_by_staff_id')
+          OR (table_name = 'charges' AND column_name = 'expiry_months'))
+      ORDER BY 1, 2`,
+  );
+  const constraints = await client.query<{ name: string; def: string }>(
+    `SELECT conname AS name, pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE conname IN ('credit_packages_created_by_staff_id_fkey', 'charges_expiry_months_check')
+      ORDER BY 1`,
+  );
+  const indexes = await client.query<{ def: string }>(
+    `SELECT indexdef AS def FROM pg_indexes WHERE indexname = 'credit_packages_one_open_row_uidx'`,
+  );
+  const functions = await client.query<{ name: string; body: string }>(
+    `SELECT proname AS name, md5(prosrc) AS body FROM pg_proc WHERE proname = 'credit_packages_terms_fixed'`,
+  );
+  const triggers = await client.query<{ def: string }>(
+    `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgname = 'credit_packages_terms_fixed'`,
+  );
+  return [
+    ...columns.rows.map((r) => `column ${r.t}.${r.c} ${r.d} null=${r.n} default=${r.def}`),
+    ...constraints.rows.map((r) => `constraint ${r.name}: ${r.def}`),
+    ...indexes.rows.map((r) => `index ${r.def}`),
+    ...functions.rows.map((r) => `function ${r.name} ${r.body}`),
+    ...triggers.rows.map((r) => `trigger ${r.def}`),
+  ];
+}
+
+test("M5.40 runs inside the runner's transaction (no header directive)", () => {
+  const parsed = parseStep(OFFERINGS_STEP, fs.readFileSync(OFFERINGS_STEP_PATH));
+  assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
+  assert.equal(parsed.step.stepId, 'M5.40');
+  assert.equal(parsed.step.directives.size, 0);
+  assert.deepEqual(parsed.step.censusEmpty, []);
+});
+
+test(
+  "B19: M5.40 replayed onto a database without it gives back schema.sql's column, CHECK, index, function and trigger, name for name",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await withClient(async (client) => {
+      const born = await offeringsStepShape(client);
+      assert.deepEqual(
+        born.map((line) => line.split(' ').slice(0, 2).join(' ')),
+        [
+          'column charges.expiry_months',
+          'column credit_packages.created_by_staff_id',
+          'constraint charges_expiry_months_check:',
+          'constraint credit_packages_created_by_staff_id_fkey:',
+          'index CREATE',
+          'function credit_packages_terms_fixed',
+          'trigger CREATE',
+        ],
+        born.join('\n'),
+      );
+      // The reversal the step's header names.
+      await client.query(`
+        DROP TRIGGER credit_packages_terms_fixed ON credit_packages;
+        DROP FUNCTION credit_packages_terms_fixed();
+        DROP INDEX credit_packages_one_open_row_uidx;
+        ALTER TABLE credit_packages DROP COLUMN created_by_staff_id;
+        ALTER TABLE charges DROP COLUMN expiry_months`);
+      assert.deepEqual(await offeringsStepShape(client), [], 'the reversal left part of the step');
+      await client.query(fs.readFileSync(OFFERINGS_STEP_PATH, 'utf8'));
+      assert.deepEqual(await offeringsStepShape(client), born);
+    });
+  },
+);
+
+test(
+  'M5.40 on the seeded catalog: every key holds at most one open row, so the index lands (the pre-check the real run makes)',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await withClient(async (client) => {
+      const { rows } = await client.query(
+        `SELECT key FROM credit_packages WHERE effective_to IS NULL GROUP BY key HAVING count(*) > 1`,
+      );
+      assert.deepEqual(rows, []);
+    });
+  },
+);

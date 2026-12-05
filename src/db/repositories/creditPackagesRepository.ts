@@ -1,9 +1,18 @@
-import { and, asc, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { readThrough } from '../../lib/cache.js';
 import { db } from '../client.js';
 import { bookingMode, creditPackages, type LocationKey } from '../schema/schema.js';
-import { CREDIT_TIERS, type CreditTier } from '../../contracts/wire.js';
+import {
+  CREDIT_TIERS,
+  type CreditPackageUpcomingWire,
+  type CreditTier,
+  type StaffCreditPackageWire,
+} from '../../contracts/wire.js';
+import type { AtOnceFields } from '../../lib/catalogEdit.js';
+import { ApiError } from '../../lib/errors.js';
 import type { Tx } from '../tx.js';
 
 type BookingMode = (typeof bookingMode.enumValues)[number];
@@ -15,12 +24,14 @@ type Runner = Tx | typeof db;
  * key names one campus (M4.05). Effective-dated since the Δ 2026-06-08, mirroring
  * service_rates: each key tracks a sequence of rows with non-overlapping
  * `[effective_from, effective_to)` windows (`effective_to NULL` = open-ended
- * current). Repricing is "close the current row's effective_to + insert a new
- * one" — never edit, so a past purchase's `package_id` keeps pointing at the
- * exact price it bought. `expiry_months` is versioned the same way
- * ({@link creditPackagesRepository.setExpiryMonths}). Retiring a pack is just
- * closing effective_to with no replacement; the window filter is the retirement
- * switch (no separate `active` flag).
+ * current). A price or credit change is "close the selling row's effective_to at the
+ * day 30 days on + insert the scheduled row from it" — never an edit (the terms trigger,
+ * M5.40), so a past purchase's `package_id` keeps pointing at the exact price it bought.
+ * A name, Popular or `expiry_months` edit opens a successor today or corrects today's
+ * row in place. Retiring a pack is just closing effective_to at today with no
+ * replacement; the window filter is the retirement switch (no separate `active` flag).
+ * The writers below are item 81's (designs/o-offerings-crud.md §2.5–§2.7), each run by
+ * `routes/staffCreditPackages.ts` under `withCreditCatalogLock`.
  *
  * Ordering: `mode ASC, credits ASC`, then `key` so a tie has one answer. Postgres
  * orders enum columns by `pg_enum.enumsortorder` (declaration order), not
@@ -38,6 +49,8 @@ export interface CreditPackageRow {
   tier: CreditTier;
   single_day: boolean;
   expiry_months: number;
+  /** The scheduled row's terms, when one follows the selling row (item 81). Omitted when none. */
+  upcoming?: CreditPackageUpcomingWire;
 }
 
 /** `findByKey` additionally returns the surrogate `id` so the purchase path can
@@ -60,15 +73,33 @@ const PACKAGE_PROJECTION = {
   expiry_months: creditPackages.expiryMonths,
 } as const;
 
+/** One row of a key with its window, as the staff read and the writers read it (item 81). */
+export interface CatalogKeyRow extends CreditPackageWithId {
+  effective_from: string;
+  effective_to: string | null;
+}
+
+const KEY_ROW_PROJECTION = {
+  ...PACKAGE_PROJECTION,
+  effective_from: creditPackages.effectiveFrom,
+  effective_to: creditPackages.effectiveTo,
+} as const;
+
+/** A key's rows that sell today or later: the one selling (L) and the one scheduled after it (S). */
+export interface KeyRows {
+  selling?: CatalogKeyRow;
+  scheduled?: CatalogKeyRow;
+}
+
 /**
  * Read-through cache for the purchasable catalog. Reference data (rates +
  * packages), shared across every owner at a location, re-read on every
  * booking/credits screen — the classic cache-worthy shape. The key is
  * effective-dated by `today`, so it rolls over on its own at the Chicago
  * midnight boundary; a mid-day repricing (close-the-window + insert, rare)
- * is stale only until the TTL. `PATCH /staff/credit-packages/:key` is the one
- * mutation, and it wipes `creditPackagesInvalidationPattern(location)` in its own
- * request, so a shop opened one second later reads the new months.
+ * is stale only until the TTL. Every staff catalog write (item 81: the create, the
+ * PATCH and the stop) wipes `creditPackagesInvalidationPattern(location)` in its own
+ * request, so a shop opened one second later reads the change.
  */
 const CREDIT_PACKAGES_TTL_SEC = 300;
 
@@ -83,6 +114,10 @@ const CREDIT_PACKAGE_ROW_SCHEMA: z.ZodType<CreditPackageRow> = z.object({
   tier: z.enum(CREDIT_TIERS),
   single_day: z.boolean(),
   expiry_months: z.number(),
+  // Optional, so an entry cached before item 81 still parses (it has none until the next wipe).
+  upcoming: z
+    .object({ price_cents: z.number(), credits: z.number(), starts_on: z.string() })
+    .optional(),
 });
 const CREDIT_PACKAGE_ROWS_SCHEMA = CREDIT_PACKAGE_ROW_SCHEMA.array();
 
@@ -104,6 +139,118 @@ function effectiveAt(today: string) {
   );
 }
 
+/** A row that sells today or later: its window has not ended by `today`. */
+function notEndedBy(today: string) {
+  return or(isNull(creditPackages.effectiveTo), gt(creditPackages.effectiveTo, today));
+}
+
+/**
+ * A pack's version (item 81, §2.6 (a)): the first 16 hex characters of sha256 over the
+ * selling and scheduled rows' id, terms, at-once fields and window, in `effective_from`
+ * order. It changes on every write to the pack, and on the day a scheduled change starts
+ * selling (the set of rows changes).
+ */
+export function versionOf(rows: KeyRows): string {
+  const parts = [rows.selling, rows.scheduled]
+    .filter((row): row is CatalogKeyRow => row !== undefined)
+    .sort((a, b) => a.effective_from.localeCompare(b.effective_from))
+    .map((row) => [
+      row.id,
+      row.price_cents,
+      row.credits,
+      row.label,
+      row.is_popular,
+      row.expiry_months,
+      row.effective_from,
+      row.effective_to,
+    ]);
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
+}
+
+/**
+ * The coming terms of a pack, as every read names them (§2.10): only a scheduled row that
+ * starts the day the selling row stops, as the routes write it.
+ */
+export function upcomingOf(rows: KeyRows): CreditPackageUpcomingWire | undefined {
+  const { selling, scheduled } = rows;
+  if (selling === undefined || scheduled === undefined) return undefined;
+  if (scheduled.effective_from !== selling.effective_to) return undefined;
+  return {
+    price_cents: scheduled.price_cents,
+    credits: scheduled.credits,
+    starts_on: scheduled.effective_from,
+  };
+}
+
+/** The staff wire of a selling row and the row scheduled after it. */
+export function toStaffWire(rows: KeyRows & { selling: CatalogKeyRow }): StaffCreditPackageWire {
+  const { selling } = rows;
+  const upcoming = upcomingOf(rows);
+  return {
+    key: selling.key,
+    location: selling.location,
+    mode: selling.mode,
+    tier: selling.tier,
+    credits: selling.credits,
+    price_cents: selling.price_cents,
+    label: selling.label,
+    is_popular: selling.is_popular,
+    single_day: selling.single_day,
+    expiry_months: selling.expiry_months,
+    ...(upcoming !== undefined ? { upcoming } : {}),
+    version: versionOf(rows),
+  };
+}
+
+/** Splits a key's not-ended rows, read in `effective_from` order, into L and S. */
+function splitKeyRows(rows: readonly CatalogKeyRow[], today: string): KeyRows {
+  const out: KeyRows = {};
+  for (const row of rows) {
+    if (row.effective_from <= today) out.selling = row;
+    else if (out.scheduled === undefined) out.scheduled = row;
+  }
+  return out;
+}
+
+/**
+ * The key a new pack is given (§2.5 step 2): the label lowercased, each run of characters
+ * outside `[a-z0-9]` turned into `-`, `-` trimmed, cut to 40 (and trimmed again, so a cut
+ * never leaves a double dash before the campus), `pack` if empty; then `-` and the campus.
+ */
+export function keyStemOf(label: string, location: LocationKey): string {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  return `${slug === '' ? 'pack' : slug}-${location}`;
+}
+
+/** The suffixes tried after the stem itself: `-2` … `-99` (§2.5). */
+const KEY_SUFFIX_MAX = 99;
+
+/**
+ * A scheduled row's DELETE refused by a foreign key (23503): a purchase reached it in
+ * the instant its first day began (the midnight straddle, §2.4). The route answers 409
+ * `package_changed` with the pack as it then reads.
+ */
+export class ScheduledRowReferencedError extends Error {
+  constructor(readonly rowId: string) {
+    super(`credit_packages ${rowId} is referenced: a purchase reached it`);
+    this.name = 'ScheduledRowReferencedError';
+  }
+}
+
+function isForeignKeyViolation(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e !== null && typeof e === 'object' && depth < 4; depth++) {
+    if ((e as { code?: unknown }).code === '23503') return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+
 export const creditPackagesRepository = {
   /**
    * The catalog currently purchasable at `location` on `today` — the one
@@ -123,11 +270,17 @@ export const creditPackagesRepository = {
       CREDIT_PACKAGE_ROWS_SCHEMA,
       async () => {
         const current = db
-          .selectDistinctOn([creditPackages.key], PACKAGE_PROJECTION)
+          .selectDistinctOn([creditPackages.key], {
+            ...PACKAGE_PROJECTION,
+            effective_to: creditPackages.effectiveTo,
+          })
           .from(creditPackages)
           .where(and(eq(creditPackages.location, location), effectiveAt(today)))
           .orderBy(asc(creditPackages.key), desc(creditPackages.effectiveFrom))
           .as('current_packages');
+        // Item 81 (§2.10): the row scheduled right after the selling one, whose terms the
+        // shop names as `upcoming`. Information only: nothing here sells it before its day.
+        const next = alias(creditPackages, 'scheduled_packages');
 
         const rows = await db
           .select({
@@ -141,10 +294,28 @@ export const creditPackagesRepository = {
             tier: current.tier,
             single_day: current.single_day,
             expiry_months: current.expiry_months,
+            next_price_cents: next.priceCents,
+            next_credits: next.credits,
+            next_from: next.effectiveFrom,
           })
           .from(current)
+          .leftJoin(
+            next,
+            and(
+              eq(next.key, current.key),
+              eq(next.effectiveFrom, current.effective_to),
+              gt(next.effectiveFrom, today),
+            ),
+          )
           .orderBy(asc(current.mode), asc(current.credits), asc(current.key));
-        return rows;
+        return rows.map(({ next_price_cents, next_credits, next_from, ...row }) =>
+          next_price_cents !== null && next_credits !== null && next_from !== null
+            ? {
+                ...row,
+                upcoming: { price_cents: next_price_cents, credits: next_credits, starts_on: next_from },
+              }
+            : row,
+        );
       },
     );
   },
@@ -164,9 +335,11 @@ export const creditPackagesRepository = {
     runner: Runner,
     key: string,
     today: string,
-  ): Promise<CreditPackageWithId | undefined> {
+  ): Promise<(CreditPackageWithId & { effective_from: string }) | undefined> {
+    // `effective_from` for the purchase's old-build rule (item 81, §2.3); PACKAGE_PROJECTION
+    // itself is unchanged, so no shop or wire row gains the column.
     const [row] = await runner
-      .select(PACKAGE_PROJECTION)
+      .select({ ...PACKAGE_PROJECTION, effective_from: creditPackages.effectiveFrom })
       .from(creditPackages)
       .where(and(eq(creditPackages.key, key), effectiveAt(today)))
       .orderBy(desc(creditPackages.effectiveFrom))
@@ -196,59 +369,189 @@ export const creditPackagesRepository = {
       .orderBy(asc(creditPackages.key), desc(creditPackages.effectiveFrom));
   },
 
-  /**
-   * `PATCH /staff/credit-packages/:key` (CRED-U08, design §2.4:3099-3106), one
-   * statement. A row opened today is corrected in place, so a second correction the
-   * same Chicago day answers 200 and not 23505. Any other live row is closed at today
-   * and its successor opens today, carrying the row's `effective_to`, so a successor
-   * cannot overlap a window scheduled after it. Lots already sold keep their stamped
-   * date. `undefined` when no row of the key is live today.
-   *
-   * Under {@link withCreditPackageLock}: this statement's read and its writes are one
-   * snapshot, so a second edit that did not wait first would open the same successor.
-   */
-  async setExpiryMonths(
-    tx: Tx,
+  // ── Item 81: the staff catalog's reads and writers (designs/o-offerings-crud.md §2.5–§2.7) ──
+  // Every writer runs in the route's transaction under `withCreditCatalogLock`, so the
+  // audit trigger records the staffer (`withMutation`'s actor) on every UPDATE and DELETE.
+
+  /** The campus a key names (any row: a key names one campus, and the terms trigger keeps it so). */
+  async keyLocation(tx: Tx, key: string): Promise<LocationKey | undefined> {
+    const [row] = await tx
+      .select({ location: creditPackages.location })
+      .from(creditPackages)
+      .where(eq(creditPackages.key, key))
+      .limit(1);
+    return row?.location;
+  },
+
+  /** The key's row selling on `today` (L) and the first one scheduled after it (S). */
+  async rowsOfKey(runner: Runner, key: string, today: string): Promise<KeyRows> {
+    const rows = await runner
+      .select(KEY_ROW_PROJECTION)
+      .from(creditPackages)
+      .where(and(eq(creditPackages.key, key), notEndedBy(today)))
+      .orderBy(asc(creditPackages.effectiveFrom));
+    return splitKeyRows(rows, today);
+  },
+
+  /** The coming terms of a key on `today`, as the shop names them (the purchase's 422 details). */
+  async scheduledFor(
+    runner: Runner,
     key: string,
-    expiryMonths: number,
     today: string,
-  ): Promise<CreditPackageRow | undefined> {
-    const result = await tx.execute(sql`
-      WITH live AS (
-        SELECT * FROM credit_packages
-         WHERE key = ${key}
-           AND effective_from <= ${today}::date
-           AND (effective_to IS NULL OR effective_to > ${today}::date)
-         ORDER BY effective_from DESC
-         LIMIT 1
-      ), corrected AS (
-        UPDATE credit_packages p SET expiry_months = ${expiryMonths}
-          FROM live
-         WHERE p.id = live.id AND live.effective_from = ${today}::date
-        RETURNING p.*
-      ), closed AS (
-        UPDATE credit_packages p SET effective_to = ${today}::date
-          FROM live
-         WHERE p.id = live.id AND live.effective_from < ${today}::date
-      ), opened AS (
-        INSERT INTO credit_packages
-          (key, location, mode, credits, price_cents, label, is_popular, tier, single_day,
-           expiry_months, effective_from, effective_to)
-        SELECT key, location, mode, credits, price_cents, label, is_popular, tier, single_day,
-               ${expiryMonths}, ${today}::date, effective_to
-          FROM live
-         WHERE effective_from < ${today}::date
-        RETURNING *
+  ): Promise<CreditPackageUpcomingWire | undefined> {
+    return upcomingOf(await creditPackagesRepository.rowsOfKey(runner, key, today));
+  },
+
+  /**
+   * Whether another pack selling or scheduled at the campus has this label, trimmed and
+   * case ignored (§2.5 step 1). A stopped pack's label is free again.
+   */
+  async labelTaken(
+    tx: Tx,
+    location: LocationKey,
+    label: string,
+    today: string,
+    exceptKey?: string,
+  ): Promise<boolean> {
+    const [row] = await tx
+      .select({ key: creditPackages.key })
+      .from(creditPackages)
+      .where(
+        and(
+          eq(creditPackages.location, location),
+          notEndedBy(today),
+          sql`lower(btrim(${creditPackages.label})) = lower(btrim(${label}))`,
+          exceptKey !== undefined ? ne(creditPackages.key, exceptKey) : undefined,
+        ),
       )
-      SELECT key, location, mode, credits, price_cents, label, is_popular, tier, single_day,
-             expiry_months
-        FROM corrected
-      UNION ALL
-      SELECT key, location, mode, credits, price_cents, label, is_popular, tier, single_day,
-             expiry_months
-        FROM opened
-    `);
-    return result.rows[0] as CreditPackageRow | undefined;
+      .limit(1);
+    return row !== undefined;
+  },
+
+  /**
+   * The key a new pack is given: the stem, else `-2` … `-99` (any row of a key holds it, a
+   * stopped pack's included). Past that, 409 `package_label_taken`.
+   */
+  async nextFreeKey(tx: Tx, label: string, location: LocationKey): Promise<string> {
+    const stem = keyStemOf(label, location);
+    const candidates = [stem];
+    for (let n = 2; n <= KEY_SUFFIX_MAX; n++) candidates.push(`${stem}-${n}`);
+    const taken = new Set(
+      (
+        await tx
+          .selectDistinct({ key: creditPackages.key })
+          .from(creditPackages)
+          .where(inArray(creditPackages.key, candidates))
+      ).map((row) => row.key),
+    );
+    const free = candidates.find((key) => !taken.has(key));
+    if (free === undefined) {
+      throw new ApiError(
+        'package_label_taken',
+        `every key for "${label}" at ${location} is taken: choose another name`,
+      );
+    }
+    return free;
+  },
+
+  /**
+   * `GET /staff/credit-packages?location=`: every pack selling at the campus on `today`,
+   * with its coming terms and version, straight from the database (never the shop's
+   * cache), in the shop's order (mode, credits, key).
+   */
+  async findStaffCatalog(
+    runner: Runner,
+    location: LocationKey,
+    today: string,
+  ): Promise<StaffCreditPackageWire[]> {
+    const rows = await runner
+      .select(KEY_ROW_PROJECTION)
+      .from(creditPackages)
+      .where(and(eq(creditPackages.location, location), notEndedBy(today)))
+      .orderBy(
+        asc(creditPackages.mode),
+        asc(creditPackages.credits),
+        asc(creditPackages.key),
+        asc(creditPackages.effectiveFrom),
+      );
+    const byKey = new Map<string, CatalogKeyRow[]>();
+    for (const row of [...rows].sort((a, b) => a.effective_from.localeCompare(b.effective_from))) {
+      const list = byKey.get(row.key) ?? [];
+      list.push(row);
+      byKey.set(row.key, list);
+    }
+    const out: StaffCreditPackageWire[] = [];
+    for (const row of rows) {
+      if (row.effective_from > today) continue; // a scheduled row rides on its selling one
+      const split = splitKeyRows(byKey.get(row.key) ?? [], today);
+      if (split.selling?.id !== row.id) continue;
+      out.push(toStaffWire({ ...split, selling: split.selling }));
+    }
+    return out;
+  },
+
+  /** INSERT one catalog row, its staffer recorded; answers its id. */
+  async insertRow(
+    tx: Tx,
+    row: Omit<CatalogKeyRow, 'id'> & { created_by_staff_id: string },
+  ): Promise<string> {
+    const [inserted] = await tx
+      .insert(creditPackages)
+      .values({
+        key: row.key,
+        location: row.location,
+        mode: row.mode,
+        tier: row.tier,
+        singleDay: row.single_day,
+        credits: row.credits,
+        priceCents: row.price_cents,
+        label: row.label,
+        isPopular: row.is_popular,
+        expiryMonths: row.expiry_months,
+        effectiveFrom: row.effective_from,
+        effectiveTo: row.effective_to,
+        createdByStaffId: row.created_by_staff_id,
+      })
+      .returning({ id: creditPackages.id });
+    if (inserted === undefined) throw new Error('credit_packages INSERT returned no row');
+    return inserted.id;
+  },
+
+  /** UPDATE one row's `effective_to` (`at` null re-opens it: {@link reopen}). */
+  async closeAt(tx: Tx, id: string, at: string | null): Promise<void> {
+    await tx.update(creditPackages).set({ effectiveTo: at }).where(eq(creditPackages.id, id));
+  },
+
+  /** Re-opens one row (a cancelled change, T2): its window open-ended again. */
+  async reopen(tx: Tx, id: string): Promise<void> {
+    await creditPackagesRepository.closeAt(tx, id, null);
+  },
+
+  /** UPDATE one row's at-once fields in place: a row opened today, or a scheduled one. */
+  async updateAtOnce(tx: Tx, id: string, fields: AtOnceFields): Promise<void> {
+    await tx
+      .update(creditPackages)
+      .set({
+        ...(fields.label !== undefined ? { label: fields.label } : {}),
+        ...(fields.is_popular !== undefined ? { isPopular: fields.is_popular } : {}),
+        ...(fields.expiry_months !== undefined ? { expiryMonths: fields.expiry_months } : {}),
+      })
+      .where(eq(creditPackages.id, id));
+  },
+
+  /**
+   * DELETE a scheduled row (cancelled or replaced before its first day; the one DELETE in
+   * the catalog, §2.1). Refused by the FK if a purchase reached it (23503), which this maps
+   * to {@link ScheduledRowReferencedError}; the route answers 409 `package_changed`. The
+   * statement fails its transaction, so the route runs its writes in a savepoint.
+   */
+  async deleteScheduled(tx: Tx, id: string): Promise<void> {
+    try {
+      await tx.delete(creditPackages).where(eq(creditPackages.id, id));
+    } catch (err) {
+      if (isForeignKeyViolation(err)) throw new ScheduledRowReferencedError(id);
+      throw err;
+    }
   },
 
   /**
