@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.7';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.8';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -347,7 +347,9 @@ export type ApiErrorCode =
   | 'capacity_override_role_required' // staff booking blocked — a trainer listed a full day to book over (9.3.0-pre.6)
   | 'package_terms_changed' // credit purchase blocked — the pack on sale differs from what the app showed, or the app said nothing and the terms changed today or yesterday (9.3.0-pre.7)
   | 'package_changed' // offerings edit blocked — the pack changed after the staffer read it (9.3.0-pre.7)
-  | 'package_label_taken'; // offerings create or edit blocked — another pack at the campus has that name (9.3.0-pre.7)
+  | 'package_label_taken' // offerings create or edit blocked — another pack at the campus has that name (9.3.0-pre.7)
+  | 'signup_full' // an announcement sign-up blocked — her added dogs would take the live dogs past its capacity (9.3.0-pre.8, item 66)
+  | 'signup_closed'; // an announcement sign-up blocked — staff have closed sign-ups and she is adding a dog (9.3.0-pre.8, item 66)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -415,6 +417,8 @@ export const API_ERROR_CODES = [
   'package_terms_changed',
   'package_changed',
   'package_label_taken',
+  'signup_full',
+  'signup_closed',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -552,6 +556,10 @@ export const API_ERROR_STATUS = {
   package_terms_changed: 422,
   package_changed: 409,
   package_label_taken: 409,
+  // 9.3.0-pre.8 (new codes, so their status is set in the same bump; item 66). No `details` on either
+  // (the `event_full` precedent).
+  signup_full: 422,
+  signup_closed: 422,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -6691,6 +6699,11 @@ export interface AnnouncementCtaWire {
  * both campuses. It still drives the `?location=` filter server-side. Deliberately NOT emitted:
  * `is_pinned` (it drives the sort; clients render in returned order) and `created_at`/`expired_at`
  * (lifecycle metadata). Staff read all three on `StaffAnnouncementWire`.
+ *
+ * `signup` (9.3.0-pre.8, item 66) is present when the announcement takes sign-ups (Class and Event only): its
+ * state and capacity, the parts only a staff write changes, so they ride this cached read (each staff write bumps
+ * the generation). OMITTED when it takes none. The live count, `full` and her own sign-up are never cached:
+ * `GET /announcements/:id/signup`.
  */
 export interface AnnouncementWire {
   id: string;
@@ -6701,6 +6714,7 @@ export interface AnnouncementWire {
   deep_link_path?: string;
   cta?: AnnouncementCtaWire;
   location?: LocationKey;
+  signup?: AnnouncementSignupWire;
 }
 
 /**
@@ -6729,6 +6743,8 @@ export interface StaffAnnouncementCtaInput {
  * any staff role. `title` 1..120 characters after trim, no control character, blank when only whitespace and
  * zero-width characters are left; `body` at most 4000, no control character but tab and line breaks, blank stored as no body;
  * `target_location` null = both campuses; `is_pinned` defaults to false.
+ * `signup` (9.3.0-pre.8, item 66): Class or Event only (another category: 400 `bad_request`); the poster is stored as
+ * `created_by_staff_id`.
  * 201 `StaffAnnouncementWire`; 400 `bad_request`, 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
 export interface PostStaffAnnouncementRequest {
@@ -6738,6 +6754,7 @@ export interface PostStaffAnnouncementRequest {
   target_location: LocationKey | null;
   is_pinned?: boolean;
   cta?: StaffAnnouncementCtaInput;
+  signup?: StaffAnnouncementSignupInput;
 }
 
 /**
@@ -6746,7 +6763,13 @@ export interface PostStaffAnnouncementRequest {
  * `cta: null` clear. Last write wins; the audit trigger keeps the replaced row. A seeded `report` row takes
  * only `is_pinned` (any other key: 400 `bad_request`, the row unchanged). POST and PATCH alike: a retry under
  * a completed key replays its stored answer before any check of the body's class or address.
- * 200 `StaffAnnouncementWire`; 400, 401, 403, 404 `not_found` (unknown or removed), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ * `signup` (9.3.0-pre.8, item 66): only the keys sent change; on a row with none it adds one (`state` 'open',
+ * `capacity` null); `signup: null` removes it, 409 `conflict` while any family is signed up (close it instead).
+ * A capacity below the count is allowed and removes nobody. A `signup` on a row that is not Class or Event, or
+ * a category change away from Class or Event while it takes sign-ups: 400 `bad_request`. While any family is
+ * signed up, `target_location` may change only to null (both campuses), else 409 `conflict`; re-sending the
+ * value it holds is no change. Every PATCH locks the announcement and reads the live count under that lock.
+ * 200 `StaffAnnouncementWire`; 400, 401, 403, 404 `not_found` (unknown or removed), 409 `conflict` / `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
 export interface PatchStaffAnnouncementRequest {
   category?: StaffAnnouncementCategory;
@@ -6755,6 +6778,7 @@ export interface PatchStaffAnnouncementRequest {
   target_location?: LocationKey | null;
   is_pinned?: boolean;
   cta?: StaffAnnouncementCtaInput | null;
+  signup?: PatchStaffAnnouncementSignupInput | null;
 }
 
 /**
@@ -6770,12 +6794,17 @@ export interface GetStaffAnnouncementsQuery {
  * A staff row (9.3.0-pre.5): the family's shape plus what her read hides. `target_location` is the
  * never-omitted twin of the family's `location?` (null = both campuses). `removed_at` only on a
  * removed row. Not cached: staff see their own write on the next read.
+ * `created_by_staff_id` (9.3.0-pre.8): who posted it; OMITTED on rows posted before 9.3.0-pre.8 (and after that
+ * staffer's row is deleted). `signup` (9.3.0-pre.8) adds the live dogs and families, both counted by the one live rule
+ * (the sign-up row, its dog and its owner live); a removed announcement keeps it.
  */
 export interface StaffAnnouncementWire extends AnnouncementWire {
   target_location: LocationKey | null;
   is_pinned: boolean;
   created_at: string;
   removed_at?: string;
+  created_by_staff_id?: string;
+  signup?: AnnouncementSignupWire & { dogs_signed_up: number; families: number };
 }
 
 /**
@@ -6786,6 +6815,99 @@ export interface StaffAnnouncementWire extends AnnouncementWire {
 export interface DeleteStaffAnnouncementResponse {
   id: string;
   removed_at: string;
+}
+
+/** Whether an announcement takes sign-ups now (9.3.0-pre.8, item 66). */
+export type AnnouncementSignupState = 'open' | 'closed';
+
+/**
+ * `AnnouncementWire.signup` (9.3.0-pre.8, item 66): present when the announcement takes sign-ups. Only what a staff
+ * write changes lives here; the count and her own sign-up are `GET /announcements/:id/signup`, never cached.
+ * A sign-up moves no money and no credits, holds no class seat, and is not an enrolment.
+ */
+export interface AnnouncementSignupWire {
+  state: AnnouncementSignupState;
+  /** Dogs; OMITTED = no limit. */
+  capacity?: number;
+}
+
+/**
+ * `GET /announcements/:id/signup` 200 (family only; staff 403), and the 200 of `POST /announcements/:id/signup`
+ * (9.3.0-pre.8, item 66). Never cached. 404 `not_found` when the announcement is unknown, removed, or takes no
+ * sign-up. Every count passes the one live rule: the sign-up row, its dog and its owner live, so a dog removed
+ * from her account leaves the count and `mine` at once.
+ */
+export interface AnnouncementSignupStatusWire {
+  announcement_id: string;
+  state: AnnouncementSignupState;
+  capacity?: number;
+  /** Counted dogs, every family. */
+  dogs_signed_up: number;
+  /** `capacity` present and `dogs_signed_up >= capacity`. */
+  full: boolean;
+  /** Her counted dogs; `signed_up_at` = the earliest of them. OMITTED when she has none. */
+  mine?: { dog_ids: string[]; signed_up_at: string };
+}
+
+/**
+ * `POST /announcements/:id/signup` body (9.3.0-pre.8, item 66; `.strict()`, `Idempotency-Key` required), family only.
+ * It REPLACES her dogs for this announcement: `dog_ids` 1..10, distinct, each a live dog of hers (not hers or not
+ * existing: the same 404). Dogs she drops are withdrawn; dogs she keeps keep their `signed_up_at`. A change that only
+ * removes dogs is always allowed. A change that adds a dog: 422 `signup_closed` when staff have closed it; 422
+ * `signup_full` when the live dogs, less hers, plus her requested dogs would pass `capacity`. The count is read under
+ * the announcement's lock, so two families racing for the last place are served one at a time.
+ * 200 `AnnouncementSignupStatusWire`; 400, 401, 403 (staff), 404, 409 `idempotency_inflight` / 422 `idempotency_mismatch`,
+ * 422 `signup_closed` / `signup_full`.
+ */
+export interface PostAnnouncementSignupRequest {
+  dog_ids: string[];
+}
+
+/**
+ * `DELETE /announcements/:id/signup` 200 body (9.3.0-pre.8, item 66; `Idempotency-Key` required), family only.
+ * Withdraws her live sign-up whatever the announcement's state, removed included; a no-op when she has none.
+ * 404 only for an id that never existed.
+ */
+export interface DeleteAnnouncementSignupResponse {
+  ok: true;
+}
+
+/** `PostStaffAnnouncementRequest.signup` (9.3.0-pre.8, item 66): both keys required. `capacity` 1..500 dogs, null = no limit. */
+export interface StaffAnnouncementSignupInput {
+  state: AnnouncementSignupState;
+  capacity: number | null;
+}
+
+/**
+ * `PatchStaffAnnouncementRequest.signup` (9.3.0-pre.8, item 66; `.strict()`, at least one key): a key absent is
+ * unchanged, so a capacity edit never re-sends, and never reopens, the state.
+ */
+export interface PatchStaffAnnouncementSignupInput {
+  state?: AnnouncementSignupState;
+  capacity?: number | null;
+}
+
+/**
+ * `GET /staff/announcements/:id/signups` 200 (9.3.0-pre.8, item 66), any staff role; a removed announcement too.
+ * Families in the order of their earliest counted dog's `signed_up_at`; every number and name passes the one live
+ * rule. `state` 'none' when the announcement takes no sign-up. 400 (path), 401, 403 (a family), 404 (unknown id).
+ * Read fresh; never cached.
+ */
+export interface StaffAnnouncementSignupListWire {
+  announcement_id: string;
+  state: AnnouncementSignupState | 'none';
+  capacity?: number;
+  dogs_signed_up: number;
+  families: {
+    owner_id: string;
+    /** `owners.name` may be NULL. */
+    owner_name: string | null;
+    /** Her home campus. */
+    location: LocationKey | null;
+    /** Her earliest counted dog's. */
+    signed_up_at: string;
+    dogs: { dog_id: string; name: string }[];
+  }[];
 }
 
 /**

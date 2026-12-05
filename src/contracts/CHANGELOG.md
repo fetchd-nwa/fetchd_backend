@@ -12,6 +12,28 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.8] — 2026-12-05
+
+ADDITIVE, in shape and in behaviour. Her item 66, announcement sign-ups (build DECISIONS 845, 846, her "B";
+`designs/o-announce-signup.md` Part 2 and §12, adopted by the Endpoints branch, EP-14). Builds on 9.3.0-pre.5
+(Part 1). Label provisional: written in the Endpoints branch clone; main names the label at landing (pre.5, pre.6
+and pre.7 are the branch's other provisional labels).
+- Added `AnnouncementSignupState`, `AnnouncementSignupWire`, `AnnouncementSignupStatusWire`,
+  `PostAnnouncementSignupRequest`, `DeleteAnnouncementSignupResponse`, `StaffAnnouncementSignupInput`,
+  `PatchStaffAnnouncementSignupInput` and `StaffAnnouncementSignupListWire`, for `GET`, `POST`,
+  `DELETE /announcements/:id/signup` (family only; the writes take an `Idempotency-Key`; POST replaces her dogs)
+  and `GET /staff/announcements/:id/signups` (any staff role).
+- Added `AnnouncementWire.signup?` (state and capacity, on the cached read; omitted when the announcement takes none),
+  `StaffAnnouncementWire.signup?` (plus the live dogs and families) and `StaffAnnouncementWire.created_by_staff_id?`
+  (omitted on rows posted before it).
+- Added `PostStaffAnnouncementRequest.signup?` (Class or Event only) and `PatchStaffAnnouncementRequest.signup?`
+  (only the keys sent change; `null` removes it, 409 `conflict` while any family is signed up).
+- Added `ApiErrorCode` `signup_full` and `signup_closed`, both 422, no `details` (the `event_full` precedent):
+  only a change that adds a dog is refused; a change that only removes dogs is always allowed.
+- Changed the `PatchStaffAnnouncementRequest` doc: while any family is signed up, `target_location` may change only
+  to null (both campuses), else 409 `conflict`; re-sending the value it holds is no change.
+- Money and credits: none. A sign-up charges nothing, spends no credit, holds no class seat and is not an enrolment.
+
 ## [9.3.0-pre.7] — 2026-12-04
 
 ADDITIVE BY TYPE; TWO NAMED BEHAVIOUR CHANGES. Her item 81, "offerings should have a edit, create, delete - basic
