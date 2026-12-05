@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { afterEach, before, describe, test } from 'node:test';
 import type { FastifyInstance } from 'fastify';
-import { inArray } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import type { PostStaffOwnerBookingOrdersResponse } from '../../src/contracts/wire.js';
-import { db } from '../../src/db/client.js';
+import { lockPools } from '../../src/db/locks.js';
+import { checkinEventsRepository } from '../../src/db/repositories/checkinEventsRepository.js';
 import { dogCompletedPrograms } from '../../src/db/schema/schema.js';
 import { CURRICULUM_PROGRAMS } from '../../src/lib/alumni.js';
 import { registerDogsRoute } from '../../src/routes/dogs.js';
 import { registerStaffAlumniRoute } from '../../src/routes/staffAlumni.js';
+// The app's `db`, typed with `transaction`: the seventh arm holds a transaction of its own.
+import { db } from '../_poolBoundDb.js';
 import { restoreDaySeeds } from './_dayFixture.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import {
@@ -45,6 +48,12 @@ import {
  * the same session, and her dog edit. Each pair completes or refuses with its own code; a
  * deadlock (`40P01`) answers 500, and every pair has ten seconds. These run on real connections
  * but prove orderings, not how often they happen.
+ *
+ * The seventh arm is not a race: the pools come last for a check-in's sake (a holder of the dog
+ * row that then asks for the pool), and a race of the real re-check-in never reached that window
+ * (Opus seat r1, O4d). So a transaction in the check-in's shape holds Brodie's dog row, the rebook
+ * is seen queued on it, and only then does the holder ask for his pool. With the rebook's pools
+ * moved above its dog rows that is a `40P01`.
  */
 
 // First: a crashed earlier run's families would refuse the fixture's re-seed (their signatures).
@@ -52,6 +61,8 @@ before(removeLeftoverFamilies);
 registerFixtureHooks();
 
 const ROUNDS = 20;
+/** The seventh arm's rounds: each one forces the same order, so a few repeat it, not sample it. */
+const HELD_ROUNDS = 3;
 const BOUND_MS = 10_000;
 const MANAGER = FIXTURE_MANAGER_PRINCIPAL;
 const TRAINER = FIXTURE_STAFF_PRINCIPAL;
@@ -72,17 +83,22 @@ afterEach(async () => {
 
 type Answer = { statusCode: number; body: string };
 
-/** Both sends at once, each bounded; answers in send order. */
-async function race(a: () => Promise<Answer>, b: () => Promise<Answer>): Promise<[Answer, Answer]> {
+/** `work`, or a failure naming `what` once it runs past `BOUND_MS`. */
+async function within<T>(work: Promise<T>, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const bound = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`a pair ran past ${BOUND_MS} ms`)), BOUND_MS);
+    timer = setTimeout(() => reject(new Error(`${what} ran past ${BOUND_MS} ms`)), BOUND_MS);
   });
   try {
-    return await Promise.race([Promise.all([a(), b()]), bound]);
+    return await Promise.race([work, bound]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Both sends at once, each bounded; answers in send order. */
+function race(a: () => Promise<Answer>, b: () => Promise<Answer>): Promise<[Answer, Answer]> {
+  return within(Promise.all([a(), b()]), 'a pair');
 }
 
 function codeOf(answer: Answer): string {
@@ -297,3 +313,116 @@ describe('SB13: the rebook against each lock holder, twenty rounds each', () => 
   });
 });
 
+// ---- the seventh arm: a check-in's lock shape, pools last ------------------------------------------
+
+type Pool = { ownerId: string; location: string; mode: string; tier: string };
+
+/** The pool a session's debits drew from. */
+async function debitPoolOf(bookingId: string): Promise<Pool> {
+  const { rows } = await db.execute(sql`
+    SELECT owner_id::text AS "ownerId", location::text AS location, mode::text AS mode, tier
+      FROM credit_ledger WHERE booking_id = ${bookingId} AND reason = 'booking-debit' LIMIT 1`);
+  const pool = rows[0] as Pool | undefined;
+  assert.ok(pool !== undefined, `booking ${bookingId} has a debit`);
+  return pool;
+}
+
+/** What the pool's ledger rows sum to. */
+async function poolSum(pool: Pool): Promise<number> {
+  const { rows } = await db.execute(sql`
+    SELECT coalesce(sum(delta), 0)::int AS n FROM credit_ledger
+     WHERE owner_id = ${pool.ownerId} AND location::text = ${pool.location}
+       AND mode::text = ${pool.mode} AND tier = ${pool.tier}`);
+  return (rows[0] as { n: number }).n;
+}
+
+/** An error's words and, for a failed query, the database's own (drizzle wraps them as `cause`). */
+function failureOf(error: unknown): string {
+  const cause = (error as { cause?: unknown }).cause;
+  return cause === undefined ? String(error) : `${String(error)} (${String(cause)})`;
+}
+
+/**
+ * A check-in's locks without its verb (`lib/checkinVerbs.ts`): one transaction takes the dog row as
+ * the check-in's clock does (`lockDogClock`, `FOR NO KEY UPDATE`), keeps it until `askForPool`, then
+ * asks for the pool (`lockPools`) and commits. `pid` is its backend, once the row is held.
+ */
+function checkInShape(dogId: string, pool: Pool) {
+  let held!: (pid: number) => void;
+  const pid = new Promise<number>((resolve) => (held = resolve));
+  let askForPool!: () => void;
+  const asked = new Promise<void>((resolve) => (askForPool = resolve));
+  const ended = db
+    .transaction(async (tx) => {
+      const { rows } = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+      await checkinEventsRepository.lockDogClock(tx, dogId);
+      held((rows[0] as { pid: number }).pid);
+      await asked;
+      await lockPools(tx, [pool]);
+    })
+    .then(
+      () => 'committed',
+      (error: unknown) => `failed: ${failureOf(error)}`,
+    );
+  return { pid, askForPool, ended };
+}
+
+/** The statement that waits on backend `pid`'s locks, once one does (five seconds at most). */
+async function queuedBehind(pid: number): Promise<string | undefined> {
+  for (let tries = 0; tries < 500; tries += 1) {
+    const { rows } = await db.execute(sql`
+      SELECT query FROM pg_stat_activity
+       WHERE datname = current_database() AND ${pid}::int = ANY (pg_blocking_pids(pid))`);
+    const row = rows[0] as { query: string } | undefined;
+    if (row !== undefined) return row.query;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return undefined;
+}
+
+describe("SB13: the rebook against a check-in's lock shape (the dog row, then the pool)", () => {
+  test(
+    "a holder of Brodie's dog row that then asks for his pool: the rebook queues on the row, then both land",
+    SKIP_WHEN_NO_DB,
+    async () => {
+      const clock = makeClock(FRI_4_MORNING);
+      const manager = staffBookApp(MANAGER, { clock }).app;
+      for (let round = 0; round < HELD_ROUNDS; round += 1) {
+        const { family, s1 } = await familyWithS1(manager);
+        const [brodie] = family.dogIds as [string, string];
+        const pool = await debitPoolOf(s1);
+        const before = await poolSum(pool);
+        const holder = checkInShape(brodie, pool);
+        // The rebook starts only once the row is held, and the holder asks for the pool only once
+        // the rebook waits on that row; released on every path, so a failed round never strands it.
+        const parked = (async () => {
+          try {
+            const pid = await holder.pid;
+            const answer = rebook(manager, s1, toWed(family));
+            return { answer, queued: await queuedBehind(pid) };
+          } finally {
+            holder.askForPool();
+          }
+        })();
+        const { answer, queued } = await within(parked, `round ${round}: the hold`);
+        assert.match(
+          queued ?? 'nothing queued',
+          /from "dogs".*for share/is,
+          `round ${round}: the rebook waits on Brodie's dog row, at its FOR SHARE read`,
+        );
+        const [ended, rebooked] = await within(
+          Promise.all([holder.ended, answer]),
+          `round ${round}: the pair`,
+        );
+        assert.equal(ended, 'committed', `round ${round}: the holder`);
+        assert.equal(rebooked.statusCode, 200, `round ${round}: ${rebooked.body}`);
+        assert.equal(
+          await poolSum(pool),
+          before,
+          `round ${round}: a move in one pool returns what it spends`,
+        );
+        await endRound();
+      }
+    },
+  );
+});

@@ -820,6 +820,42 @@ describe('SB11: credit_moves at the grain her notices print', () => {
       );
     },
   );
+
+  test(
+    "(h) B-11a's quoted reason: one ending in '.', '!' or '?' takes no second stop, any other keeps the added one",
+    SKIP_WHEN_NO_DB,
+    async () => {
+      const w = world();
+      const family = await jordan();
+      let session = await booked(w.manager, family, both(family, [DAY.TUE_8]));
+      // Back and forth between Tue 8 and Wed 9 Dec: the same lot each way, so the credits line is fixed.
+      const there = { from: 'Tue 8 Dec', to: 'Wed 9 Dec', date: DAY.WED_9 };
+      const back = { from: 'Wed 9 Dec', to: 'Tue 8 Dec', date: DAY.TUE_8 };
+      const steps = [
+        { ...there, reason: 'Family asked.', quoted: '“Family asked.”' },
+        { ...back, reason: 'Closed for a burst pipe', quoted: '“Closed for a burst pipe”.' },
+        { ...there, reason: 'Can she come Wednesday?', quoted: '“Can she come Wednesday?”' },
+        { ...back, reason: 'Pipe burst!', quoted: '“Pipe burst!”' },
+      ];
+      for (const step of steps) {
+        const answer = ok<PostStaffBookingsRebookResponse>(
+          await rebook(
+            w.manager,
+            session,
+            moveTo(family, step.date, { extra: { reason: step.reason } }),
+          ),
+        );
+        const [next] = answer.sessions;
+        assert.ok(next !== undefined);
+        assert.equal(
+          (await feedOf(family.ownerId)).find((n) => n.deepLinkId === next.id)?.body,
+          `The school moved Brodie and Ollie's day care at Bentonville on ${step.from} to ${step.to}. ${step.quoted} Your credits didn't change.`,
+          step.reason,
+        );
+        session = next.id;
+      }
+    },
+  );
 });
 
 // ---- SB14: cancel plus book equals hers ----------------------------------------------------------

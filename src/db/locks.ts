@@ -53,8 +53,14 @@ import type { Tx } from './tx.js';
  * before the dog rows, as the board's verbs take them, so a verb holding a booking row and
  * then a dog row queues on the row or finishes first; and every pool comes last in one call,
  * because a pool taken by the returns before the dog rows would put a pool ahead of a dog
- * row, and a check-in holding that dog row and waiting for that pool is then a cycle. Pinned
- * on real connections by `staff-booking-lock-order.test.ts`.
+ * row, and a check-in holding that dog row and waiting for that pool is then a cycle.
+ * `staff-booking-lock-order.test.ts` (SB13) pins the pools-last order on real connections in a
+ * check-in's shape, not its verb: a transaction takes the dog row as the check-in's clock does
+ * (`lockDogClock`), the rebook queues behind it, and only then does it ask for the pool, a
+ * `40P01` once the rebook's pools move above its dog rows. The same file races the rebook
+ * against her create, the alumni record, a staff cancel of the same session, a hand credit on
+ * the same pool, her after-school removal and her dog edit; those six stay green under that
+ * move, and none of the seven runs a board verb.
  *
  * The board's verbs (P20, `lib/checkinVerbs.ts`) and the one-dog cancel take claim →
  * (the order's charge, on a top-up day: the cancel only) → the booking row (`lockById`,

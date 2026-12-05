@@ -205,6 +205,14 @@ export function creditMoveLines(moves: readonly CreditMoveWire[]): string[] {
 }
 
 /**
+ * B-11a's quoted reason, then a full stop: “Closed for a burst pipe”. A reason that already ends
+ * in `.`, `!` or `?` takes no second stop: "Family asked." reads “Family asked.” and no more.
+ */
+function quotedReason(reason: string): string {
+  return /[.!?]$/.test(reason) ? `“${reason}”` : `“${reason}”.`;
+}
+
+/**
  * B-11a then B-11b: "The school moved Brodie and Ollie's day care at Bentonville on Tue 8 Dec to
  * Wed 9 Dec.", each tick that changed, the staffer's reason quoted, then the credit lines.
  */
@@ -224,7 +232,7 @@ export function staffRebookNoticeBody(
         ? `${tick.dogName} now stays for after-school.`
         : `${tick.dogName} no longer stays for after-school.`,
     ),
-    ...(reason !== undefined ? [`“${reason}”.`] : []),
+    ...(reason !== undefined ? [quotedReason(reason)] : []),
     ...creditMoveLines(moves),
   ];
   return sentences.join(' ');

@@ -891,7 +891,7 @@ CREATE TABLE bookings (
   CONSTRAINT bookings_over_capacity_by_check
     CHECK (over_capacity_by_staff_id IS NULL OR over_capacity)
 );
-CREATE INDEX bookings_owner_idx      ON bookings (owner_id);
+CREATE INDEX bookings_owner_idx       ON bookings (owner_id);
 CREATE INDEX bookings_lead_dog_idx    ON bookings (lead_dog_id, scheduled_at);
 CREATE INDEX bookings_cohort_idx      ON bookings (cohort_id);
 CREATE INDEX bookings_status_time_idx ON bookings (status, scheduled_at);
