@@ -45,20 +45,37 @@ import {
 
 registerFixtureHooks();
 
+/** The announcements cache generation, as the read takes it (`ann:gen`, missing = '0'). */
+async function announcementsGeneration(): Promise<string> {
+  return (await redis.get('ann:gen')) ?? '0';
+}
+
+test('the announcements list key is `ann:v{generation}:{location|all}` (item 82)', () => {
+  assert.equal(announcementsCacheKey('0', null), 'ann:v0:all');
+  assert.equal(announcementsCacheKey('7', 'fayetteville'), 'ann:v7:fayetteville');
+  assert.equal(announcementsCacheKey('12', 'bentonville'), 'ann:v12:bentonville');
+});
+
 test(
   'announcements read-through: second call serves the cached value even after the DB row mutates',
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
     registerAnnouncementsRoute(app, { authenticate });
+    // Item 82: the list is keyed by the generation a staff write bumps (no write here).
+    const gen = await announcementsGeneration();
 
-    // 1. Cold call — populates `ann:all` from the fixture.
+    // 1. Cold call — populates `ann:v{gen}:all` from the fixture.
     const cold = await app.inject({ method: 'GET', url: '/announcements' });
     assert.equal(cold.statusCode, 200);
     const coldBody = cold.json() as { id: string; title: string }[];
     const fixtureTitle = coldBody.find((a) => a.id === FIXTURE_IDS.announcement1Id)?.title;
     assert.equal(fixtureTitle, 'Meet our new trainer Fed', 'fixture data sanity check');
-    assert.equal(await redis.exists(announcementsCacheKey(null)), 1, 'cold call must seed cache');
+    assert.equal(
+      await redis.exists(announcementsCacheKey(gen, null)),
+      1,
+      'cold call must seed cache',
+    );
 
     // 2. Mutate the DB row UNDER the cache. The cache key is untouched
     //    so the next read should still see the old value.
@@ -85,9 +102,9 @@ test(
       // 4. Invalidate the key — Day-9+ mutations will do this via the
       //    `withMutation` `keysToInvalidate` callback. After this, the next
       //    read MUST hit the DB again.
-      await invalidate([announcementsCacheKey(null)]);
+      await invalidate([announcementsCacheKey(gen, null)]);
       assert.equal(
-        await redis.exists(announcementsCacheKey(null)),
+        await redis.exists(announcementsCacheKey(gen, null)),
         0,
         'invalidate must drop the key',
       );
@@ -111,7 +128,8 @@ test(
         .update(announcements)
         .set({ title: 'Meet our new trainer Fed' })
         .where(eq(announcements.id, FIXTURE_IDS.announcement1Id));
-      await invalidatePattern('ann:*');
+      // `ann:v*`, never `ann:*`: that would take the generation key with it.
+      await invalidatePattern('ann:v*');
     }
   },
 );
@@ -390,7 +408,7 @@ test(
     // Plant a cached value with a missing required field. The schema is
     // strict — Zod rejects, cache.ts drops the key, queryFn re-queries.
     await redis.set(
-      announcementsCacheKey(null),
+      announcementsCacheKey(await announcementsGeneration(), null),
       JSON.stringify([{ id: 'not-a-uuid', completelyWrong: true }]),
       'EX',
       60,
@@ -403,5 +421,45 @@ test(
       result.every((r) => typeof r.id === 'string' && r.id.length === 36),
       'every returned row must have a real UUID id (fixture shape)',
     );
+  },
+);
+
+test(
+  'announcements read-through: a row cached in the shape before item 82 (no targetLocation) is dropped and re-read',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // The row validator requires `targetLocation`, so a list cached without it is a
+    // stale shape: never served (its rows would emit no `location`), always re-read.
+    const key = announcementsCacheKey(await announcementsGeneration(), null);
+    await redis.set(
+      key,
+      JSON.stringify([
+        {
+          id: FIXTURE_IDS.announcement1Id,
+          category: 'team',
+          title: 'Meet our new trainer Fed',
+          body: null,
+          publishedAt: '2026-05-15 15:00:00+00',
+          deepLinkPath: null,
+          ctaLabel: null,
+          ctaKind: null,
+          ctaTarget: null,
+        },
+      ]),
+      'EX',
+      60,
+    );
+
+    const rows = await announcementsRepository.findLive(null);
+    assert.equal(rows.length, 3, 'the three live fixture rows, re-read');
+    assert.ok(
+      rows.every((r) => 'targetLocation' in r),
+      `every row carries targetLocation: ${JSON.stringify(rows)}`,
+    );
+    assert.equal(
+      rows.find((r) => r.id === FIXTURE_IDS.announcement2Id)?.targetLocation,
+      'bentonville',
+    );
+    await invalidatePattern('ann:v*');
   },
 );

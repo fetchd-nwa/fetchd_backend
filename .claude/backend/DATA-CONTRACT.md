@@ -2798,7 +2798,9 @@ beyond R5 (absolute dates) and R6 (uuid ids). Δ 2026-06-01 (Day 19e):
 contract-guarded shape — `NotificationWire` (+ the `NotificationListResponse` /
 `UnreadCountResponse` envelopes, `NotificationPushData`, and the
 `NotificationDeepLink` / `deepLinkToPath` deep-link vocabulary) live in `wire.ts`
-v1.1.0, not hand-mirrored per-repo; see §A "Amendment 2026-07-25".
+v1.1.0, not hand-mirrored per-repo; see §A "Amendment 2026-07-25". Δ 9.3.0-pre.5
+(item 82): **Announcement** grew `location?` (the row's `target_location`, omitted
+when school-wide), and staff read `StaffAnnouncementWire` (§C).
 
 ## C. Mutation / endpoint surface
 
@@ -2890,7 +2892,8 @@ invisible to the repository layer.
 **Notifications & announcements**
 
 - `GET /notifications` · `GET /notifications/unread-count` · `POST /notifications/:id/read` · `POST /notifications/read-all` · `DELETE /notifications/:id` — **Notifications Phase 1 (2026-07-24)**: the three mutation verbs are owner-only, idempotent, bodyless **204**. `:id/read` / `read-all` set `read_at` (a read row stays in the feed, flagged `is_read`, and drops from `unread-count`); `DELETE` is a **soft-tombstone** (`dismissed_at`) — the row is retained for audit but filtered out of the feed + unread-count. 0-affected-rows (not-yours/unknown/staff) → 404; `read-all` for staff is a 204 no-op. See §A Amendment 2026-07-24.
-- `GET /announcements?location=`
+- `GET /announcements?location=` — every live row to every caller, family or staff: a bare read is never narrowed to a family's campus (9.3.0-pre.5, item 82, ruling 1 of `designs/o-announce-signup.md`). A row marked for a campus carries `location` (its `target_location`; omitted when school-wide). Cached 300 s under `ann:v{gen}:{location|all}`; every staff write bumps `ann:gen` after its commit, so the next read sees it (a lost bump is alarmed and bounded by the TTL, never retried).
+- `GET /staff/announcements?state=live|removed` [staff] · `POST /staff/announcements` [staff] · `PATCH /staff/announcements/:id` [staff] · `DELETE /staff/announcements/:id` [staff] — **9.3.0-pre.5 (item 82)**, any staff role, `Idempotency-Key` on each write. `POST` publishes now (201 `StaffAnnouncementWire`); categories urgent, team, class, event, promo (never `report`); a button is `enroll` (a class the catalog holds) or `external` (an https address), never `route`; no `deep_link_path`. `PATCH` changes only the keys sent, on a live row (a removed row is 404); `body: null` and `cta: null` clear; the audit trigger keeps the replaced row with the editor. `DELETE` is a soft remove (`expired_at`), 200 `{ id, removed_at }`; a second `DELETE` answers the first `removed_at`; nothing is hard-deleted and there is no restore. The staff read is uncached: `live` in the family's order, `removed` newest removal first; each row adds `target_location` (null = both campuses), `is_pinned`, `created_at`, and `removed_at` on a removed row.
 
 **Payments** [$] — built day one; Stripe **test mode** in dev/staging, **live** in prod (env split)
 

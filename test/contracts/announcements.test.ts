@@ -13,9 +13,14 @@ import {
 registerFixtureHooks();
 
 // --- GET /announcements (no filter) ------------------------------------
+//
+// AN1 (item 82, design o-announce-signup §4): a family's bare read is every live row,
+// whatever campus it is marked for (the Fayetteville fixture family reads the
+// Bentonville row too), and a row marked for a campus carries `location`; the
+// school-wide row carries none.
 
 test(
-  'GET /announcements byte-matches §B Announcement list — pinned first, then DESC by published_at, soft-expired row excluded',
+  'GET /announcements byte-matches §B Announcement list — every live row to a family whatever its campus, `location` on a campus-marked row, pinned first, then DESC by published_at, soft-expired row excluded',
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);

@@ -1012,7 +1012,7 @@ const AREAS = [
   ['programs', 'Group classes, enrollments, events, trainers', [/^\/group-classes/, /^\/cohorts/, /^\/enrollments/, /^\/events/, /^\/trainers/, /^\/dogs\/:id\/group-eligibility/, /^\/staff\/dogs\/:dogId\/completed-programs/]],
   ['credits', 'Credits & packages', [/^\/credits/, /^\/credit-packages/, /^\/staff\/credit-/, /^\/staff\/owners\/:id\/credit/]],
   ['payments', 'Payments, invoices, rates, refunds', [/^\/invoices/, /^\/payment-methods/, /^\/rates/, /^\/staff\/invoices/, /^\/staff\/payments/, /^\/staff\/orders/, /^\/staff\/refunds/, /^\/staff\/rates/, /^\/staff\/owners\/:id\/(invoices|payments|payment-methods)/]],
-  ['messaging', 'Messaging, notifications, announcements, live channel', [/^\/threads/, /^\/staff\/threads/, /^\/notifications/, /^\/staff\/notifications/, /^\/announcements/, /^\/realtime/]],
+  ['messaging', 'Messaging, notifications, announcements, live channel', [/^\/threads/, /^\/staff\/threads/, /^\/notifications/, /^\/staff\/notifications/, /^\/announcements/, /^\/staff\/announcements/, /^\/realtime/]],
   ['reports', 'Report cards & media', [/^\/reports/, /^\/dogs\/:id\/reports/, /^\/staff\/reports/, /^\/media/, /^\/uploads/]],
   ['settings', 'Settings', [/^\/settings/, /^\/staff\/settings/]],
   ['owners', 'Staff: owner directory', [/^\/staff\/owners$/]],

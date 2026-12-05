@@ -1,11 +1,20 @@
-import { and, asc, desc, eq, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { readThrough } from '../../lib/cache.js';
+import { bumpGeneration, generationOf, invalidate, readThrough } from '../../lib/cache.js';
 import { pgEnumTuple } from '../../lib/pgEnumTuple.js';
 import { db } from '../client.js';
-import { announcementCategory, announcements, type LocationKey } from '../schema/schema.js';
+import {
+  announcementCategory,
+  announcements,
+  LOCATION_SLUGS,
+  type LocationKey,
+} from '../schema/schema.js';
 import { live } from '../softExpire.js';
-import type { AnnouncementRowForWire } from '../../lib/announcementWire.js';
+import type { Tx } from '../tx.js';
+import type {
+  AnnouncementRowForWire,
+  StaffAnnouncementRowForWire,
+} from '../../lib/announcementWire.js';
 
 /**
  * Data-access seam for `announcements`. Day-7b addition; mirrors the
@@ -15,9 +24,14 @@ import type { AnnouncementRowForWire } from '../../lib/announcementWire.js';
  * Ordering: `is_pinned DESC, published_at DESC` per the schema comment
  * line 1050 (Public Pups + similar always-top items pin to the top of
  * the list, then newest published).
+ *
+ * Item 82 (wire 9.3.0-pre.5) adds the staff writes (`insertTx`, `patchLiveTx`,
+ * `removeTx`), the staff read (`findForStaff`, never cached) and the cache
+ * generation every write bumps (`bumpAnnouncements`).
  */
 
 export type AnnouncementRow = AnnouncementRowForWire;
+export type StaffAnnouncementRow = StaffAnnouncementRowForWire;
 
 const ANNOUNCEMENT_PROJECTION = {
   id: announcements.id,
@@ -29,17 +43,31 @@ const ANNOUNCEMENT_PROJECTION = {
   ctaLabel: announcements.ctaLabel,
   ctaKind: announcements.ctaKind,
   ctaTarget: announcements.ctaTarget,
+  targetLocation: announcements.targetLocation,
+} as const;
+
+/** The family's projection plus what only staff read (`StaffAnnouncementWire`). */
+const STAFF_ANNOUNCEMENT_PROJECTION = {
+  ...ANNOUNCEMENT_PROJECTION,
+  isPinned: announcements.isPinned,
+  createdAt: announcements.createdAt,
+  expiredAt: announcements.expiredAt,
 } as const;
 
 /**
  * Day-8 cache: announcements are a small, school-wide catalog that
- * changes only on staff publish/expire (Day 12+ portal verb). 5 minutes
- * is the right TTL — fast enough that a manual expire is reflected
- * shortly even before the writing-service invalidation lands, slow
- * enough that the cache earns its keep on the read traffic.
+ * changes only on a staff write. 5 minutes is the right TTL: since item 82
+ * every staff write bumps the generation, so the TTL is only what bounds a
+ * LOST bump (Redis down at the bump, or a process killed between commit and
+ * bump), and the read still earns its keep on the traffic.
  */
 const ANNOUNCEMENTS_TTL_SEC = 300;
 
+/**
+ * The cached row. `targetLocation` is REQUIRED (nullable): a list cached in the
+ * shape before item 82 has none, so it is refused as a stale shape and re-read
+ * (`lib/cache.ts` `lookup`), never served without its `location`.
+ */
 const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   id: z.string().uuid(),
   category: z.enum(pgEnumTuple(announcementCategory)),
@@ -50,13 +78,64 @@ const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   ctaLabel: z.string().nullable(),
   ctaKind: z.enum(['enroll', 'route', 'external']).nullable(),
   ctaTarget: z.string().nullable(),
+  targetLocation: z.enum(LOCATION_SLUGS).nullable(),
 });
 const ANNOUNCEMENT_ROWS_SCHEMA = ANNOUNCEMENT_ROW_SCHEMA.array();
 
-/** Cache key for `findLive`. `'all'` is the bare-query (no `?location=`). */
-export function announcementsCacheKey(location: LocationKey | null): string {
-  return `ann:${location ?? 'all'}`;
+// ---- the cache generation (item 82; design o-announce-signup §2.5) ------------------------
+//
+// A read takes the generation BEFORE it queries Postgres and keys its list with it. A staff
+// write bumps it after its commit, so a reader that missed before the commit and stores its
+// old rows after the bump stores them under a generation no later read takes.
+
+/** The generation counter. Never matched by the lists' pattern below. */
+const ANNOUNCEMENTS_GENERATION_KEY = 'ann:gen';
+
+/** Every generation's lists, and never the generation key itself. */
+const ANNOUNCEMENTS_LISTS_PATTERN = 'ann:v*';
+
+/**
+ * The keys a process from before item 82 reads and writes (`ann:{location|all}`). During a
+ * rolling deploy an old process still serves from them, and `ann:v*` does not match them,
+ * so every bump removes them too: after any write an old process misses once.
+ */
+const PRE_GENERATION_KEYS: readonly string[] = [
+  'ann:all',
+  ...LOCATION_SLUGS.map((location) => `ann:${location}`),
+];
+
+/** Cache key for `findLive`: `ann:v{generation}:{location|all}` (`'all'` = no `?location=`). */
+export function announcementsCacheKey(generation: string, location: LocationKey | null): string {
+  return `ann:v${generation}:${location ?? 'all'}`;
 }
+
+/**
+ * After a committed staff write (`withMutation`'s `postCommit`): move the generation on,
+ * wipe every generation's lists (memory only), and remove the pre-item-82 keys. Throws when
+ * Redis does, so `withMutation` alarms; it is never retried (a replay skips `postCommit`),
+ * and the 300 s TTL bounds what a lost bump leaves stale.
+ */
+export async function bumpAnnouncements(): Promise<void> {
+  await bumpGeneration(ANNOUNCEMENTS_GENERATION_KEY, ANNOUNCEMENTS_LISTS_PATTERN);
+  await invalidate([...PRE_GENERATION_KEYS]);
+}
+
+// ---- writes -------------------------------------------------------------------------------
+
+/** What a staff write sets. `deep_link_path` is never written (staff never set one). */
+export interface AnnouncementColumns {
+  category: AnnouncementRow['category'];
+  title: string;
+  body: string | null;
+  targetLocation: LocationKey | null;
+  isPinned: boolean;
+  ctaLabel: string | null;
+  ctaKind: 'enroll' | 'external' | null;
+  ctaTarget: string | null;
+}
+
+/** An edit: only the columns named change. */
+export type AnnouncementPatch = Partial<AnnouncementColumns>;
 
 export const announcementsRepository = {
   /**
@@ -69,13 +148,13 @@ export const announcementsRepository = {
    * the unfiltered and filtered reads — the location filter is selective
    * enough that the planner will still pick the same ORDER BY.
    *
-   * Day-8 read-through cached under `ann:{location|all}` for 5 min.
-   * Invalidated by Day-12+ announcement publish/expire mutations via
-   * `invalidate([announcementsCacheKey(loc)])`.
+   * Read-through cached under `ann:v{generation}:{location|all}` for 5 min,
+   * the generation taken before the query (item 82; see `bumpAnnouncements`).
    */
   async findLive(location: LocationKey | null): Promise<AnnouncementRow[]> {
+    const generation = await generationOf(ANNOUNCEMENTS_GENERATION_KEY);
     return readThrough(
-      announcementsCacheKey(location),
+      announcementsCacheKey(generation, location),
       ANNOUNCEMENTS_TTL_SEC,
       ANNOUNCEMENT_ROWS_SCHEMA,
       () => {
@@ -94,5 +173,78 @@ export const announcementsRepository = {
           );
       },
     );
+  },
+
+  /**
+   * The staff list (item 82), never cached. `live`: the family's order. `removed`: newest
+   * removal first.
+   */
+  async findForStaff(state: 'live' | 'removed'): Promise<StaffAnnouncementRow[]> {
+    const rows = db.select(STAFF_ANNOUNCEMENT_PROJECTION).from(announcements);
+    if (state === 'live') {
+      return rows
+        .where(live(announcements))
+        .orderBy(
+          desc(announcements.isPinned),
+          desc(announcements.publishedAt),
+          asc(announcements.id),
+        );
+    }
+    return rows
+      .where(isNotNull(announcements.expiredAt))
+      .orderBy(desc(announcements.expiredAt), asc(announcements.id));
+  },
+
+  /** A new announcement, published now (`published_at`, `created_at` default `now()`). */
+  async insertTx(tx: Tx, columns: AnnouncementColumns): Promise<StaffAnnouncementRow> {
+    const [row] = await tx
+      .insert(announcements)
+      .values(columns)
+      .returning(STAFF_ANNOUNCEMENT_PROJECTION);
+    if (row === undefined) throw new Error('INSERT INTO announcements … RETURNING returned no row');
+    return row;
+  },
+
+  /**
+   * Set the columns named on a LIVE row. `undefined` when the id names no live row (unknown,
+   * or removed: a removed announcement is not editable). The audit trigger keeps the row
+   * this replaces.
+   */
+  async patchLiveTx(
+    tx: Tx,
+    id: string,
+    patch: AnnouncementPatch,
+  ): Promise<StaffAnnouncementRow | undefined> {
+    const [row] = await tx
+      .update(announcements)
+      .set(patch)
+      .where(and(eq(announcements.id, id), live(announcements)))
+      .returning(STAFF_ANNOUNCEMENT_PROJECTION);
+    return row;
+  },
+
+  /**
+   * Remove (soft-expire) an announcement. Answers its removal whether this call removed it or
+   * an earlier one did (the first `expired_at` stands); `undefined` for an id naming no row.
+   * Two removals racing: the second `UPDATE` waits on the first's row lock, then matches no
+   * live row and reads the committed `expired_at`.
+   */
+  async removeTx(tx: Tx, id: string): Promise<{ id: string; removedAt: string } | undefined> {
+    const removal = { id: announcements.id, removedAt: announcements.expiredAt };
+    const [justRemoved] = await tx
+      .update(announcements)
+      .set({ expiredAt: sql`now()` })
+      .where(and(eq(announcements.id, id), live(announcements)))
+      .returning(removal);
+    const [row] =
+      justRemoved !== undefined
+        ? [justRemoved]
+        : await tx
+            .select(removal)
+            .from(announcements)
+            .where(and(eq(announcements.id, id), isNotNull(announcements.expiredAt)))
+            .limit(1);
+    if (row === undefined || row.removedAt === null) return undefined;
+    return { id: row.id, removedAt: row.removedAt };
   },
 };

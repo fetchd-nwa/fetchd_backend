@@ -27,7 +27,7 @@ import { unlinkMatching } from './redisPattern.js';
  *
  * | Cached entity              | Key shape                                | Invalidating mutation (Day#)     | Idiom                                                       |
  * |----------------------------|------------------------------------------|----------------------------------|-------------------------------------------------------------|
- * | Announcements feed         | `ann:{location\|all}`                    | publish / soft-expire (Day 12+)  | `invalidatePattern('ann:*')` (one row can be in 2+ caches)  |
+ * | Announcements feed         | `ann:v{gen}:{location\|all}`, `gen` = `ann:gen` | staff POST, PATCH, DELETE `/staff/announcements` (item 82) | `postCommit: bumpAnnouncements` — `bumpGeneration('ann:gen', 'ann:v*')`, then UNLINK the pre-item-82 `ann:{all,fayetteville,bentonville}` (never `ann:*`: it would take `ann:gen`) |
  * | Group-class catalog list   | `groupclasses:catalog`                   | catalog edit (Day 19 portal)     | `invalidatePattern('groupclasses:*')` (also drops per-key)  |
  * | Group-class by key         | `groupclasses:byKey:{classKey}`          | catalog edit (Day 19 portal)     | (covered by `groupclasses:*` wipe above)                    |
  * | Group-class prereqs        | `groupclasses:prereqs:{classKey}`        | prereq-options edit (Day 19)     | (covered by `groupclasses:*` wipe above)                    |
@@ -39,6 +39,14 @@ import { unlinkMatching } from './redisPattern.js';
  * prefix; (2) every mutation that touches the underlying table updates
  * its row in this table; (3) prefer pattern-wipes on the entity prefix
  * unless invalidation truly is one-key-precise.
+ *
+ * **Generation keys** (announcements, item 82; design o-announce-signup §2.5). A plain
+ * post-commit wipe leaves one race: a reader misses, queries Postgres BEFORE the write
+ * commits, the write commits and wipes, then the reader stores its old rows for the whole
+ * TTL. A generation-keyed family closes it: a read takes {@link generationOf} before its
+ * query and keys its value with it; a write calls {@link bumpGeneration} after its commit.
+ * A late reader's old rows land under a generation no later read takes. Every API process
+ * and the worker share the one Redis (`REDIS_URL`), so the bump is seen by all of them.
  */
 
 /**
@@ -105,6 +113,25 @@ export async function readThrough<T>(
 }
 
 /**
+ * The current generation of a generation-keyed family: `GET genKey`, a missing key reading
+ * as `'0'`. Take it BEFORE the query whose result is cached under it.
+ */
+export async function generationOf(genKey: string): Promise<string> {
+  return (await redis.get(genKey)) ?? '0';
+}
+
+/**
+ * Move a generation-keyed family on after a committed write: `INCR genKey`, then wipe
+ * `dataPattern`. The wipe only frees memory (every read that starts after the `INCR`
+ * misses already), so `dataPattern` must never match `genKey`: that would put the
+ * generation back to `'0'`. Throws when Redis does, so a `postCommit` caller is alarmed.
+ */
+export async function bumpGeneration(genKey: string, dataPattern: string): Promise<void> {
+  await redis.incr(genKey);
+  await invalidatePattern(dataPattern);
+}
+
+/**
  * Drop a list of cache keys. No-op when `keys` is empty (saves a pipeline
  * round-trip). Uses `UNLINK` rather than `DEL` so a multi-key wipe doesn't
  * block the Redis event loop — the free happens async server-side.
@@ -121,7 +148,7 @@ export async function invalidate(keys: string[]): Promise<void> {
  * with an entity prefix so a wildcard wipe can't accidentally drop the
  * wrong namespace.
  *
- * Per-entity-id invalidation is the load-bearing case (`ann:fayetteville`
+ * Per-entity-id invalidation is the load-bearing case (`groupclasses:catalog`
  * — pass to `invalidate([key])`); pattern wipes are escape hatches for
  * range caches where a single write affects many keys (a `day_capacity`
  * override write touches every range that spans that date).

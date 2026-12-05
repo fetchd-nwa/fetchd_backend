@@ -23,6 +23,14 @@ import { LOCATION_SLUGS } from '../db/schema/schema.js';
  *     exact location.
  *
  * Ordering: pinned first, then newest published.
+ *
+ * Every live row goes to every caller, family or staff, whatever campus it is
+ * marked for (item 82, design o-announce-signup §2.3, ruling 1): a bare read is
+ * never narrowed to a family's home campus, so a closure reaches a family booked
+ * at either campus. Since wire 9.3.0-pre.5 a row marked for a campus carries
+ * `location` (its `target_location`) so the app can label it; a school-wide row
+ * carries none. Staff write announcements through `/staff/announcements`
+ * (`staffAnnouncements.ts`), and each write bumps this read's cache generation.
  */
 
 const LOCATION_VALUES = LOCATION_SLUGS;

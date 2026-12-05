@@ -111,7 +111,7 @@ read-mostly things; invalidate on the write that changes them:
 | Day capacity overrides for a date range | `avail:{location}:{from}:{to}` | capacity override write (`PUT`/`DELETE /staff/day-capacity`), 5-min TTL. The booked count is not cached |
 | Group classes + cohort fill | `cohorts:{classKey}` | enroll txn; `bumpFilled` |
 | Per-dog credit balance | `credits:{dogId}:{mode}` | any `credit_ledger` insert for that dog |
-| Announcements feed | `ann:{location}` | announcement publish |
+| Announcements feed | `ann:v{gen}:{location\|all}`, `gen` = `ann:gen` | every staff write to `/staff/announcements` (item 82) bumps `ann:gen` post-commit and wipes `ann:v*` (`lib/cache.ts` `bumpGeneration`) |
 | Dog-profile read bundle | `dogprofile:{dogId}` | report publish / booking change for that dog |
 
 Rule: cache invalidation is the writing service's responsibility, in the same
