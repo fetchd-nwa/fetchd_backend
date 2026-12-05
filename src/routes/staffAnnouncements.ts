@@ -160,6 +160,8 @@ export function registerStaffAnnouncementsRoute(
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       if (body.cta !== undefined) await assertWritableCta(body.cta);
 
+      // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
+      // (INCR ann:gen, then unlink ann:v*; design §2.5), which keysToInvalidate cannot express.
       const outcome = await withMutation<StaffAnnouncementWire>(
         {
           principal,
@@ -189,6 +191,8 @@ export function registerStaffAnnouncementsRoute(
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       if (body.cta !== undefined && body.cta !== null) await assertWritableCta(body.cta);
 
+      // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
+      // (INCR ann:gen, then unlink ann:v*; design §2.5), which keysToInvalidate cannot express.
       const outcome = await withMutation<StaffAnnouncementWire>(
         {
           principal,
@@ -221,6 +225,8 @@ export function registerStaffAnnouncementsRoute(
       const { id } = parseOrThrow(idParamSchema, request.params, 'path');
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
 
+      // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
+      // (INCR ann:gen, then unlink ann:v*; design §2.5), which keysToInvalidate cannot express.
       const outcome = await withMutation<DeleteStaffAnnouncementResponse>(
         {
           principal,

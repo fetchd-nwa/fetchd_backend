@@ -284,6 +284,7 @@ const STAFF_FILL: Record<string, (ids: Ids) => string> = {
 const WRITTEN_OFF: Record<string, string> = {
   '/staff/rates': 'the price list: no family rows',
   '/staff/rates/history': 'the price list over time: no family rows',
+  '/staff/announcements': 'the staff announcement list: broadcast posts, no family rows',
   '/staff/settings/manifest': 'the settings registry: no family rows',
   '/staff/settings/:domain': 'one settings domain: no family rows',
   '/staff/settings/:domain/:location': "one campus's settings: no family rows",
