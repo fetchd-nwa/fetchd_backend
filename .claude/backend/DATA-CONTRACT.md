@@ -2841,6 +2841,8 @@ invisible to the repository layer.
 - `POST /bookings` — book Day School/Care (multi-dog body; credit-debit txn). Credits only (wire 4.0.0): short is 422 `insufficient_credits`, and no booking moves money. Since 6.0.0-lg5.2 the body takes the after-school opt-in, `after_school` (dog → dates), counted per date against `day.after_school_capacity_count` (422 `after_school_full`); §T.
 - `POST /bookings/:id/dogs/:dogId/after-school/remove` — **6.2.0** (P48; §V) — takes one dog's after-school off a booked day-school session; 200 `BookingWire`; moves no credit and no money.
 - `POST /bookings/:id/cancel` — cancel; every credit the row debited comes back, nothing is forfeited and no money moves (6.0.0-lg5.2, P21; the Day-13 forfeit and money-back branches are gone, §T); group-class returns 422 (cohort-withdraw is a separate verb)
+- `POST /staff/owners/:id/booking-orders` [staff, idempotent] · `POST /staff/owners/:id/booking-orders/check` [staff] — **9.3.0-pre.6** (items 85 and 60; §X) — book day school and day care for the family `:id`, spending her credits as her own order does; an owner or manager may book over a full open day
+- `POST /staff/bookings/:id/rebook` [staff, idempotent] · `POST /staff/bookings/:id/rebook/check` [staff] — **9.3.0-pre.6** (§X) — change one upcoming day session (day, campus, program, after-school) as cancel plus book, in one transaction
 - ~~`GET /staff/cancel-window` [staff] · `PATCH /staff/cancel-window/:category` [staff]~~ — **removed at 6.0.0-lg5.2** (P21, M5.08): both are 404, `cancel_window_settings` is dropped, and no route stamps `cancel_deadline_at`. The cancellation settings are the `cxl` settings domain, `GET|PATCH /staff/settings/cxl` (§T).
 
 **Pending requests**
@@ -6132,3 +6134,50 @@ moves money: each road makes 0 Stripe calls and writes no charge, invoice or led
   place staff suggested only while it waits. Her own place retyped (case, punctuation, spaces) is no new one.
 - **The lock:** the lesson approve, the lesson suggestion and her yes to one take `trainer:<staffId>`
   (`db/locks.ts`), pinned by `trainer-lock-order.test.ts`.
+
+---
+
+## X. Staff book and change day sessions for a family (wire 9.3.0-pre.6, 2026-12-04)
+
+Items 85 ("allow CRUD for all booking types") and 60 (a staff member can book, and an owner or
+manager can book over a full day); `designs/o-staff-book.md` with its §13 amendments; migration
+M5.40 (`bookings.booked_by_staff_id`, `.over_capacity`, `.over_capacity_by_staff_id`, the CHECK
+`bookings_over_capacity_by_check`). Nothing here moves money: the four routes take no Stripe
+client, write no charge, invoice or refund, and `order.charge_status` is always `'none'`.
+
+- **The create** (`POST /staff/owners/:id/booking-orders`, any staff role; a family principal is 403).
+  The body is hers (`PostBookingOrdersRequest`) plus `override_capacity`, `.strict()` (a body naming
+  the family is 400). The server runs HER order core (`lib/createDayProgramOrder.ts`) for the family
+  `:id`, which must be live (404): the same ownership check, gates, plan, lots and ledger rows as her
+  own Confirm, each `booking-debit` also naming the staffer (`credit_ledger.created_by_staff_id`) and
+  each session the booker (`bookings.booked_by_staff_id`). Two differences only: the same-day cutoff
+  does not bind staff (DAY-08), and a date that is today at or past its campus's pickup close is 409
+  `session_ended`. 201 is her answer plus `family_told`.
+- **The override** (`override_capacity`, owner and manager; a non-empty list from a trainer is 403
+  `capacity_override_role_required`; `GET /me` `capabilities.override_capacity`). A listed cell must
+  be one of the order's (campus, date) pairs, listed once (422). Under the cell's lock, a cap of 0 (a
+  closed day) still refuses `insufficient_capacity`; otherwise the dogs book, past the cap if they
+  must, and a session whose own insert went over is stamped `over_capacity` with the overrider
+  (`over_capacity_by_staff_id`). The cap is never written, `after_school_full` is never passed, and
+  every unlisted full cell refuses as before, one cell per answer.
+- **The change** (`POST /staff/bookings/:id/rebook`): one upcoming day-school or day-care session,
+  exactly its live dogs, exactly one date; it must change the day, the campus, the program or an
+  after-school tick. One transaction cancels the old session (every credit back through the one
+  return writer, no `booking-cancelled` row, its stored reason "Moved to …" / "Changed to …" /
+  "After-school changed") and books the new part through her core for the old row's family. The
+  new session carries the old one's booker; a change that keeps its day and campus re-takes its own
+  seats and never stamps `over_capacity` anew (it keeps the old stamp only while the day is still
+  over). 200 answers the cancelled row, the new order and session, `plan`, `returned` and
+  `credit_moves` (each unspent credit that changed pool, tier, printed date or liveness, read after
+  both writes). A refusal leaves the old session, its debits and its reminders as they were.
+- **The checks** run the write's whole transaction and roll it back, notice included; they share
+  one 60-a-minute throttle per staffer (`throttle:order-check:staff:<staffId>:<minute>`).
+- **The family is told** by one `booking-confirmed` feed row, "Booked by the school" or "Booking
+  moved" / "Booking changed", in its own savepoint (`lib/staffBookingNotices.ts`): a failed notice is
+  logged and answers `family_told: false`, never un-booking or un-spending.
+- **Staff reads only** (`GET /staff/bookings`, the staff answers): `booked_by_staff`,
+  `over_capacity: true`, `over_capacity_by_staff`. Her reads never carry them. `GET /availability`
+  and the day-capacity answers gain `booked_dogs`, the seat count not floored (17 of 15).
+- **The locks:** the create takes her order's (`db/locks.ts`); the change takes claim → dog → both
+  cells' capacity → the old order's charge → the old row → the dog rows `FOR SHARE` → one pool call,
+  all before any write. Pinned by `test/contracts/staff-booking-lock-order.test.ts`.

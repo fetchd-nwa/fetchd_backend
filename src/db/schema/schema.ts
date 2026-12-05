@@ -587,6 +587,12 @@ export const bookings = pgTable("bookings", {
 	orderId: uuid("order_id"),
 	// M5.21 (P49): a lesson's or a Board & Train's price, fixed at booking. Nothing charged.
 	quotedPriceCents: integer("quoted_price_cents"),
+	// M5.40 (O-STAFF-BOOK, items 85 and 60): the staffer who booked a day session for the family
+	// (carried forward by a staff change), whether an owner or manager booked it over its date's
+	// cap, and who did (AM6). NULL, false and NULL on her own bookings.
+	bookedByStaffId: uuid("booked_by_staff_id"),
+	overCapacity: boolean("over_capacity").default(false).notNull(),
+	overCapacityByStaffId: uuid("over_capacity_by_staff_id"),
 }, (table) => {
 	return {
 		cohortIdx: index("bookings_cohort_idx").using("btree", table.cohortId.asc().nullsLast().op("uuid_ops")),
@@ -637,11 +643,22 @@ export const bookings = pgTable("bookings", {
 			foreignColumns: [locations.slug],
 			name: "bookings_location_fkey"
 		}),
+		bookingsBookedByStaffIdFkey: foreignKey({
+			columns: [table.bookedByStaffId],
+			foreignColumns: [staff.id],
+			name: "bookings_booked_by_staff_id_fkey"
+		}).onDelete("set null"),
+		bookingsOverCapacityByStaffIdFkey: foreignKey({
+			columns: [table.overCapacityByStaffId],
+			foreignColumns: [staff.id],
+			name: "bookings_over_capacity_by_staff_id_fkey"
+		}).onDelete("set null"),
 		bookingsCheck: check("bookings_check", sql`(category = 'group-class'::service_category) = (cohort_id IS NOT NULL)`),
 		bookingsCheck1: check("bookings_check1", sql`(dropoff_at IS NULL) OR (category = ANY (ARRAY['boarding'::service_category, 'board-and-train'::service_category]))`),
 		bookingsQuotedPriceCentsCheck: check("bookings_quoted_price_cents_check", sql`quoted_price_cents > 0`),
 		bookingsLessonAddressWholeCheck: check("bookings_lesson_address_whole_check", sql`(lesson_address_line1 IS NOT NULL) OR ((lesson_address_line2 IS NULL) AND (lesson_address_city IS NULL) AND (lesson_address_state IS NULL) AND (lesson_address_zip IS NULL))`),
 		bookingsLessonAddressLessonCheck: check("bookings_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
+		bookingsOverCapacityByCheck: check("bookings_over_capacity_by_check", sql`(over_capacity_by_staff_id IS NULL) OR over_capacity`),
 	}
 });
 

@@ -53,6 +53,16 @@ export interface BookingRow extends LessonAddressColumns {
   orderId: string | null;
   /** A lesson's or a Board & Train's price fixed at booking (M5.21, wire 9.0.0). */
   quotedPriceCents: number | null;
+  /**
+   * M5.40 (O-STAFF-BOOK, items 85 and 60): the staffer who booked this day session for the
+   * family, carried forward by a staff change; NULL on her own. Read by `wireManyBookings` for
+   * the staff reader only (AM1).
+   */
+  bookedByStaffId: string | null;
+  /** M5.40: an owner or manager booked it over its date's cap (item 60). */
+  overCapacity: boolean;
+  /** M5.40 (AM6): the owner or manager who booked it over the cap; only with `overCapacity`. */
+  overCapacityByStaffId: string | null;
 }
 
 /**
@@ -129,6 +139,11 @@ const BOOKING_PROJECTION = {
   cohortId: bookings.cohortId,
   orderId: bookings.orderId,
   quotedPriceCents: bookings.quotedPriceCents,
+  // M5.40 (items 85 and 60; AM1, AM6): on every read, `lockById` and the create's RETURNING, so
+  // a rebook reads the old session's stamps under its lock. Only the staff reader emits them.
+  bookedByStaffId: bookings.bookedByStaffId,
+  overCapacity: bookings.overCapacity,
+  overCapacityByStaffId: bookings.overCapacityByStaffId,
 } as const;
 
 const BOOKING_FULL_PROJECTION = {
@@ -735,6 +750,11 @@ export const bookingsRepository = {
       /** The dogs of this row opted in to its after-school session (M5.04; only
        *  `createDayProgramBookings` passes it, for a day-school row). */
       afterSchoolDogIds?: readonly string[];
+      /** M5.40 (items 85 and 60): only the staff path of `createDayProgramOrder` passes these;
+       *  absent, the columns default (NULL, false, NULL). */
+      bookedByStaffId?: string | null;
+      overCapacity?: boolean;
+      overCapacityByStaffId?: string | null;
     },
   ): Promise<BookingRow> {
     const [bookingRow] = await tx
@@ -759,6 +779,11 @@ export const bookingsRepository = {
         dropoffAt: values.dropoffAt?.toISOString() ?? null,
         pickupAt: values.pickupAt?.toISOString() ?? null,
         ...(values.status !== undefined ? { status: values.status } : {}),
+        ...(values.bookedByStaffId != null ? { bookedByStaffId: values.bookedByStaffId } : {}),
+        ...(values.overCapacity === true ? { overCapacity: true } : {}),
+        ...(values.overCapacityByStaffId != null
+          ? { overCapacityByStaffId: values.overCapacityByStaffId }
+          : {}),
         // status defaults to 'upcoming' (schema); report_id/confirmed*/cancelled*/source
         // remain at their schema defaults (NULL / 'app' / false). The trainer, length,
         // quote and stay window are set only by the callers that pass them (9.0.0).

@@ -13,7 +13,7 @@ import {
 } from './bookingBucket.js';
 import type { BookingStatus, CancelFacts } from './bookingWire.js';
 import { foldCheckinLog } from './checkinFold.js';
-import { bucketToChicagoDate } from './chicagoDate.js';
+import { bucketChicagoToday, bucketToChicagoDate, chicagoTimeOnDate } from './chicagoDate.js';
 import { ApiError } from './errors.js';
 import { pgTimestampToDate } from './pgTimestamp.js';
 
@@ -40,6 +40,27 @@ export function dayHasEnded(
 ): boolean {
   const end = sessionEndTime(row, pickupClose);
   return end !== null && now.getTime() >= end.getTime();
+}
+
+/**
+ * A staff booking's clock (O-STAFF-BOOK, items 85 and 60; designs/o-staff-book.md §2.4): the
+ * same-day cutoff does not bind staff (DAY-08), but a date that is today once Chicago now is
+ * at or past the campus's `day.pickup_close_time` is 409 `session_ended`, the instant
+ * {@link dayHasEnded} moves a booked session to Past. No booking exists yet, so the message
+ * names the date alone.
+ */
+export function assertDayNotEnded(
+  dates: readonly string[],
+  now: Date,
+  pickupCloseTime: string,
+): void {
+  const today = bucketChicagoToday(now);
+  if (!dates.includes(today)) return;
+  if (now.getTime() < chicagoTimeOnDate(today, pickupCloseTime).getTime()) return;
+  throw new ApiError('session_ended', `today (${today}) has ended at this campus`, {
+    kind: 'session_ended',
+    date: today,
+  });
 }
 
 /** The session's Chicago date, `YYYY-MM-DD`. */

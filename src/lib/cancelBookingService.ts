@@ -26,15 +26,12 @@ import {
   statesByDog,
 } from './dayCancel.js';
 import { ApiError } from './errors.js';
+import { cancelUpcomingInTx } from './cancelUpcomingDay.js';
 import {
   noLiveDebit,
-  noticeBookingCancelled,
   noticeCreditReturned,
-  liveDogsLeadFirst,
-  returnDebitsToLots,
   tearDownBookingReminders,
   type CancellationWho,
-  type ReturnedCredit,
 } from './orderRows.js';
 import type { PendingStripeRefund } from './pendingRefund.js';
 import { pgTimestampToIso } from './pgTimestamp.js';
@@ -155,40 +152,18 @@ export async function cancelBookingInTx(
   //     `expected` it is the board's (an undone check-in does not count).
   const liveDogIds = isDayProgram(row.category) ? await refuseDayCancel(tx, row, now) : [];
 
-  // 4. Soft-cancel, nothing forfeited (P21: no cancel window exists, so a deadline
-  //    stamped before P21 is read by nothing). `cancelledBy` + `cancelReason` (R5)
-  //    record WHO/WHY for the banner.
-  await bookingsRepository.markCancelled(tx, { id, cancelledBy, cancelReason, now });
-
-  // 5. Every credit back, and no money (CXL-U04, D14; design.md:4151-4154). A day
-  //    session returns one credit per dog still on it, each to the lot its live debit
-  //    drew from (or a fresh lot when that lot can pay no later date), and a live share
-  //    with no live debit is a 500 and one alarm (design §2.3:2502-2505). Any other row
-  //    returns what it debited, which for a private lesson or an evaluation is nothing.
-  //    `now` is the caller's cancel instant, so a fresh lot is dated by the same clock.
-  const returned = isDayProgram(row.category)
-    ? await returnDayShares(tx, { bookingId: id, liveDogIds, now, log })
-    : await returnDebitsToLots(tx, { bookingIds: [id], now });
-  const creditRefundedOwnerId = returned[0]?.ownerId;
-
-  // 7. booking-cancelled notification to the booking's owner (dog chips
-  //    resolved from booking_dogs), in its own savepoint: a notice never un-records
-  //    the credits returned above.
-  await noticeBookingCancelled(tx, {
-    bookingId: id,
-    ownerId: row.ownerId,
-    category: row.category,
-    scheduledAt: row.scheduledAt,
-    who:
-      cancelledBy === 'owner'
-        ? { by: 'owner' }
-        : { by: 'staff', ...(cancelReason !== undefined ? { reason: cancelReason } : {}) },
-    dogIds: (await liveDogsLeadFirst(tx, [id])).get(id) ?? [],
-    returnIds: returned.map((r) => r.returnId),
+  // 4-7. The upcoming arm, in its own module since O-STAFF-BOOK (the staff rebook runs it
+  //      too): soft-cancel, every credit back, her `booking-cancelled` notice, the reminders.
+  const returned = await cancelUpcomingInTx(tx, {
+    row,
+    liveDogIds,
+    cancelledBy,
+    ...(cancelReason !== undefined ? { cancelReason } : {}),
+    notify: true,
+    now,
     log,
   });
-
-  await tearDownBookingReminders(tx, id);
+  const creditRefundedOwnerId = returned[0]?.ownerId;
 
   // 8. Wire the updated row for the response.
   return {
@@ -242,35 +217,6 @@ function refuseStartedService(
 
 function viewerOf(requireOwnerId: string | null): 'owner' | 'staff' {
   return requireOwnerId === null ? 'staff' : 'owner';
-}
-
-/**
- * A day session's credits back, one per dog still on it, each through the one return
- * writer to the lot its live debit drew from. A live share with no live debit is the
- * alarm (design §2.3:2502-2505), never "moves nothing". Answers each return written.
- */
-async function returnDayShares(
-  tx: Tx,
-  args: { bookingId: string; liveDogIds: readonly string[]; now: Date; log: EngineLog },
-): Promise<ReturnedCredit[]> {
-  const debits = await creditLedgerRepository.findLiveDebits(tx, { bookingId: args.bookingId });
-  const owed = args.liveDogIds.map((dogId) => {
-    const debit = debits.find((d) => d.dogId === dogId);
-    if (debit === undefined) throw noLiveDebit(args.log, { bookingId: args.bookingId, dogId });
-    return debit;
-  });
-  await lockPools(tx, owed);
-  const returned: ReturnedCredit[] = [];
-  for (const debit of owed) {
-    // A cancel's return names no check-in event (M5.10's link is the board verbs').
-    const { id } = await creditLedgerRepository.refundForBooking(tx, {
-      ...debit,
-      now: args.now,
-      checkinEventId: null,
-    });
-    returned.push({ bookingId: debit.bookingId, dogId: debit.dogId, ownerId: debit.ownerId, returnId: id });
-  }
-  return returned;
 }
 
 async function wireOne(

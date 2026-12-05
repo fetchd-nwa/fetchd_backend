@@ -96,6 +96,10 @@ export function campusAfterSchoolCapacity(
  * seats has no day school and so no after-school, 0 and 0; any other date offers the
  * campus's places ({@link campusAfterSchoolCapacity}: 0 where day school is not offered),
  * less the places taken, floored at 0 like the seats.
+ *
+ * `booked_dogs` (9.3.0-pre.6, item 60; designs/o-staff-book.md §2.6) is `booked` itself, never
+ * floored: an owner's or manager's override can put a day past its cap, and the staff count
+ * tells the truth while `remaining_dogs` stays at 0.
  */
 export function dayCapacityWire(
   location: LocationKey,
@@ -112,6 +116,8 @@ export function dayCapacityWire(
     remaining_dogs: Math.max(0, capacity - booked),
     after_school_capacity: afterSchoolCapacity,
     after_school_remaining: Math.max(0, afterSchoolCapacity - afterSchool.booked),
+    // 9.3.0-pre.6 (item 60): the same count, not floored, so an over-full day reads 17 of 15.
+    booked_dogs: booked,
   };
 }
 

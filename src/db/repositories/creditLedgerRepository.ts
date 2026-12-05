@@ -149,6 +149,9 @@ export const creditLedgerRepository = {
    * re-debit names its own check-in event (M5.10's link), and every booking-time debit
    * passes `null`. `null` type-checks at a verb too, so the tests that each verb's row
    * names its event are what hold the value (designs/p20-event-ledger-link.md §9 (d)).
+   *
+   * `createdByStaffId` (M5.40, items 85 and 60): the staffer who booked on the family's behalf,
+   * written to `created_by_staff_id`; her own booking and every other writer omit it (NULL).
    */
   async debitLot(
     tx: Tx,
@@ -157,6 +160,7 @@ export const creditLedgerRepository = {
       dogId: string;
       bookingId: string;
       checkinEventId: string | null;
+      createdByStaffId?: string;
     },
   ): Promise<void> {
     await tx.insert(creditLedger).values({
@@ -170,6 +174,7 @@ export const creditLedgerRepository = {
       bookingId: args.bookingId,
       lotId: args.lotId,
       checkinEventId: args.checkinEventId,
+      ...(args.createdByStaffId !== undefined ? { createdByStaffId: args.createdByStaffId } : {}),
     });
   },
 

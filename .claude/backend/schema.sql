@@ -863,6 +863,16 @@ CREATE TABLE bookings (
   -- the family said yes to. Nothing is charged at booking (P51 bills it after).
   quoted_price_cents integer CONSTRAINT bookings_quoted_price_cents_check
                        CHECK (quoted_price_cents > 0),
+  -- M5.40 (O-STAFF-BOOK, items 85 and 60): the staffer who booked this day session for the
+  -- family (`POST /staff/owners/:id/booking-orders`), carried forward by a staff change, never
+  -- re-stamped with the changer. NULL on her own bookings and once that staff row is gone.
+  booked_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,
+  -- M5.40 (O-STAFF-BOOK, items 85 and 60): an owner or manager booked it over its date's cap,
+  -- on a full open day the staffer listed (`override_capacity`). The cap is never written.
+  over_capacity      boolean NOT NULL DEFAULT false,
+  -- M5.40 (O-STAFF-BOOK, items 85 and 60; AM6): the owner or manager who booked it over the
+  -- cap. Only with `over_capacity` (the named CHECK below); NULL once that staff row is gone.
+  over_capacity_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,
   -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
   -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
   -- no migration step. A place is a private lesson's, with its setting. Named, so a database
@@ -875,9 +885,13 @@ CREATE TABLE bookings (
     lesson_address_line1 IS NULL OR (category = 'private-lesson' AND lesson_setting IS NOT NULL)),
   -- #7 cross-column guards: cohort iff group-class; stay window only for stays.
   CHECK ((category = 'group-class') = (cohort_id IS NOT NULL)),
-  CHECK (dropoff_at IS NULL OR category IN ('boarding','board-and-train'))
+  CHECK (dropoff_at IS NULL OR category IN ('boarding','board-and-train')),
+  -- M5.40 (AM6): an overrider's name only on a session stamped over the cap. Named, so a
+  -- database born here and one that took M5.40 hold the same name.
+  CONSTRAINT bookings_over_capacity_by_check
+    CHECK (over_capacity_by_staff_id IS NULL OR over_capacity)
 );
-CREATE INDEX bookings_owner_idx       ON bookings (owner_id);
+CREATE INDEX bookings_owner_idx      ON bookings (owner_id);
 CREATE INDEX bookings_lead_dog_idx    ON bookings (lead_dog_id, scheduled_at);
 CREATE INDEX bookings_cohort_idx      ON bookings (cohort_id);
 CREATE INDEX bookings_status_time_idx ON bookings (status, scheduled_at);
@@ -1857,7 +1871,7 @@ CREATE TABLE credit_ledger (
   created_at  timestamptz NOT NULL DEFAULT now(),
   owner_id    uuid NOT NULL REFERENCES owners(id) ON DELETE RESTRICT,  -- M4.10
   tier        text NOT NULL DEFAULT 'regular' CHECK (tier IN ('regular', 'alumni')),  -- M4.10
-  created_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,  -- M4.12: a hand edit's staffer
+  created_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,  -- M4.12: the staffer who wrote the row: a hand edit, a refund's removal (M5.10), a staff booking's debit (M5.40)
   -- M5.10: the refund a removal answers (its FK is added after `refunds`, below), and the
   -- one `booking-debit` a `settlement-return` reverses. `refund_id` has three writers, each
   -- an `adjustment` row naming its staffer (P22): the staff refund's removal at the mint

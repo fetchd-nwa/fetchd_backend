@@ -4,6 +4,8 @@ import {
   MAX_DOG_DATES_PER_ORDER,
   type BookingMode,
   type PostBookingOrdersRequest,
+  type PostStaffBookingsRebookRequest,
+  type PostStaffOwnerBookingOrdersRequest,
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { LOCATION_SLUGS } from '../db/schema/schema.js';
@@ -353,3 +355,56 @@ export function validateBookingOrderBody(
 
   return { parts, dogOrder, consent };
 }
+
+// ---- Staff booking on a family's behalf (9.3.0-pre.6, items 85 and 60) ------------------------
+
+/**
+ * The staff routes' hostile-body ceiling on `override_capacity` (wire: "caps
+ * `override_capacity` at 60 entries"): two months of one campus. More is the parse's 400.
+ */
+export const MAX_OVERRIDE_CELLS = 60;
+
+/** One (campus, date) the staffer was shown full and chose to book over (`CapacityOverrideCell`). */
+const capacityOverrideCellSchema = z
+  .object({ location: z.enum(LOCATION_KEYS), date: calendarDate })
+  .strict();
+
+/**
+ * `POST /staff/owners/:id/booking-orders` and its check (designs/o-staff-book.md §3.1): her
+ * order body, every rule of it, plus `override_capacity`. `.strict()`, so a body naming the
+ * family (`owner_id`) is 400: the family is the path's. Whether each listed cell is one of the
+ * order's, listed once, is the staff route's 422, after the role check.
+ */
+export const postStaffOwnerBookingOrdersBodySchema = postBookingOrdersBodySchema
+  .extend({
+    override_capacity: z.array(capacityOverrideCellSchema).max(MAX_OVERRIDE_CELLS).optional(),
+  })
+  .strict();
+
+export type PostStaffOwnerBookingOrdersBody = z.infer<typeof postStaffOwnerBookingOrdersBodySchema>;
+
+/** §5.1.3 pin: the wire's `PostStaffOwnerBookingOrdersRequest` IS this schema's input type. */
+export type PostStaffOwnerBookingOrdersBodyConformance = Expect<
+  Equal<z.input<typeof postStaffOwnerBookingOrdersBodySchema>, PostStaffOwnerBookingOrdersRequest>
+>;
+
+/**
+ * `POST /staff/bookings/:id/rebook` and its check: one part (her part's parse), her consent,
+ * the override list and an optional reason (1..500 characters once trimmed). Exactly one date
+ * and at most one cell, the part's own, are the route's 422s, after the role check.
+ */
+export const postStaffBookingsRebookBodySchema = z
+  .object({
+    part: bookingOrderPartSchema,
+    alumni_on_regular: z.array(alumniOnRegularSchema).optional(),
+    override_capacity: z.array(capacityOverrideCellSchema).max(MAX_OVERRIDE_CELLS).optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+
+export type PostStaffBookingsRebookBody = z.infer<typeof postStaffBookingsRebookBodySchema>;
+
+/** §5.1.3 pin: the wire's `PostStaffBookingsRebookRequest` IS this schema's input type. */
+export type PostStaffBookingsRebookBodyConformance = Expect<
+  Equal<z.input<typeof postStaffBookingsRebookBodySchema>, PostStaffBookingsRebookRequest>
+>;

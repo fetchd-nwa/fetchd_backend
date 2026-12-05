@@ -64,6 +64,8 @@ const STAFF_CAPABILITY_KEYS = [
   'custom_invoice',
   'desk_sale',
   'cash_day_totals',
+  // O-STAFF-BOOK (items 85 and 60; wire 9.3.0-pre.6): book a day session past its date's cap.
+  'override_capacity',
 ];
 
 /** What the seeded lists give each role (s18, SIGNOFF.md:121; §1.1:695-709).
@@ -79,6 +81,7 @@ const SEEDED_CAPABILITIES = {
     custom_invoice: true,
     desk_sale: true,
     cash_day_totals: true,
+    override_capacity: true,
   },
   manager: {
     edit_prices: false,
@@ -90,6 +93,7 @@ const SEEDED_CAPABILITIES = {
     custom_invoice: true,
     desk_sale: true,
     cash_day_totals: true,
+    override_capacity: true,
   },
   // Fed opening Tomi's ledger (s18): no Refund, no Add or remove credits, no
   // Edit expiry, no New invoice, no Charge card — but the desk sale and the
@@ -104,6 +108,7 @@ const SEEDED_CAPABILITIES = {
     custom_invoice: false,
     desk_sale: true,
     cash_day_totals: true,
+    override_capacity: false,
   },
 } as const;
 

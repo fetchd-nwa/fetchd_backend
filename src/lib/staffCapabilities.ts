@@ -33,6 +33,19 @@ export function passesRoleList(role: StaffRole, list: readonly StaffRole[]): boo
 /** Owner and manager: the money reports (STAFF-12) and payment history (STAFF-13). */
 const MONEY_READERS: ReadonlySet<StaffRole> = new Set<StaffRole>(['owner', 'manager']);
 
+/** Owner and manager: booking over a full day's cap (item 60; build DECISIONS 845). */
+const CAPACITY_OVERRIDERS: ReadonlySet<StaffRole> = new Set<StaffRole>(['owner', 'manager']);
+
+/**
+ * Whether this role may send a NON-EMPTY `override_capacity` on the staff booking routes
+ * (O-STAFF-BOOK, items 85 and 60; designs/o-staff-book.md §2.3): a fixed rule, no settings
+ * list. The routes call it after the parse and `staffCapabilities()` reads it for the flag,
+ * so the guard and the portal's button cannot drift.
+ */
+export function mayOverrideCapacity(role: StaffRole): boolean {
+  return CAPACITY_OVERRIDERS.has(role);
+}
+
 export type RoleLists = Pick<
   StaffSettingsWire,
   | 'refund_roles'
@@ -58,5 +71,6 @@ export function staffCapabilities(
     custom_invoice: passesRoleList(role, lists.custom_invoice_roles),
     desk_sale: passesRoleList(role, lists.desk_sale_roles),
     cash_day_totals: passesRoleList(role, lists.cash_day_totals_roles),
+    override_capacity: mayOverrideCapacity(role),
   };
 }

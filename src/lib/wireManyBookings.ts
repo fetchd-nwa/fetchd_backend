@@ -80,18 +80,30 @@ export async function wireManyBookings(
     .filter((r) => SERVICE_CATEGORIES.has(r.category) && r.trainerStaffId !== null)
     .map((r) => r.trainerStaffId as string);
   const classBookingIds = rows.filter((r) => r.cohortId !== null).map((r) => r.id);
+  // 9.3.0-pre.6 (items 85 and 60; AM1, AM6): who booked a session for the family and who booked
+  // it over the cap, named for the staff reader only. Her read never asks.
+  const stampStaffIds =
+    context.viewer === 'staff'
+      ? rows.flatMap((r) =>
+          [r.bookedByStaffId, r.overCapacity ? r.overCapacityByStaffId : null].filter(
+            (id): id is string => typeof id === 'string',
+          ),
+        )
+      : [];
   const [
     shareRows,
     trainerName,
     classNamesByCohort,
     placeLabelByBooking,
     serviceTrainerNames,
+    stampStaffNames,
   ] = await Promise.all([
     bookingsRepository.findSharesByBookingIds(runner, ids),
     staffRepository.resolveTrainerNames(rows, runner),
     cohortsRepository.resolveClassNamesByIds(cohortIds, runner),
     classMeetingsRepository.findPlaceLabels(classBookingIds, runner),
     staffRepository.findAnyNamesByIds(serviceTrainerIds, runner),
+    staffRepository.findAnyNamesByIds(stampStaffIds, runner),
   ]);
   const dogsByBooking = groupBookingDogs(shareRows);
   const factsByBooking = await dayCancelFacts(
@@ -137,8 +149,36 @@ export async function wireManyBookings(
     // 9.3.0-pre.4 (her #110): this week's own place, when staff gave the class one.
     const placeLabel = placeLabelByBooking.get(row.id);
     if (placeLabel !== undefined) wire.place_label = placeLabel;
+    if (context.viewer === 'staff') addStaffStamps(wire, row, stampStaffNames);
     return wire;
   });
+}
+
+/**
+ * The staff reader's three stamps (9.3.0-pre.6, items 85 and 60; designs/o-staff-book.md §13
+ * AM1, AM6): `booked_by_staff` while the booker's row and name are on file, `over_capacity:
+ * true` on a session booked over its date's cap, and `over_capacity_by_staff` beside it while
+ * the overrider's name is on file. Never called for her read.
+ */
+function addStaffStamps(
+  wire: BookingWire,
+  row: BookingRow,
+  names: ReadonlyMap<string, string>,
+): void {
+  const bookerName =
+    typeof row.bookedByStaffId === 'string' ? names.get(row.bookedByStaffId) : undefined;
+  if (typeof row.bookedByStaffId === 'string' && bookerName !== undefined) {
+    wire.booked_by_staff = { staff_id: row.bookedByStaffId, name: bookerName };
+  }
+  if (row.overCapacity !== true) return;
+  wire.over_capacity = true;
+  const overriderName =
+    typeof row.overCapacityByStaffId === 'string'
+      ? names.get(row.overCapacityByStaffId)
+      : undefined;
+  if (typeof row.overCapacityByStaffId === 'string' && overriderName !== undefined) {
+    wire.over_capacity_by_staff = { staff_id: row.overCapacityByStaffId, name: overriderName };
+  }
 }
 
 /**

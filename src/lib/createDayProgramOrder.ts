@@ -21,6 +21,7 @@ import {
   afterSchoolFullError,
   alreadyBookedError,
   alumniNoDaySchoolError,
+  insufficientCapacityError,
   type AlreadyBookedConflict,
 } from './bookingErrors.js';
 import { checkBookingGates } from './bookingGatePreCheck.js';
@@ -29,6 +30,7 @@ import { computeDayProgramScheduledAt } from './bookingSchedule.js';
 import type { BookingWire } from './bookingWire.js';
 import { assertBeforeSameDayCutoff, assertProgramOffered } from './createDayProgramBookings.js';
 import type { ValidatedBookingOrder } from './dayBookingBody.js';
+import { assertDayNotEnded } from './dayCancel.js';
 import { enqueueBookingReminders } from './enqueueBookingReminders.js';
 import { ApiError } from './errors.js';
 import { insertBookingWithGateMapping } from './insertBookingWithGateMapping.js';
@@ -66,7 +68,50 @@ import { sortBookingsByScheduledAt, wireManyBookings } from './wireManyBookings.
  *      plan's, read in step 7 before any write; the check answers it beside the `plan`.
  * Every refusal is a throw, so the transaction writes nothing: no booking, debit, order,
  * reminder or stored answer.
+ *
+ * **Who books** (`bookedBy`; O-STAFF-BOOK, items 85 and 60; designs/o-staff-book.md §2.4, §2.6,
+ * §13 AM6). Her route passes `{kind: 'owner'}` and runs exactly the protocol above. The staff
+ * routes pass `{kind: 'staff', …}`, and five things differ, nothing else:
+ *   - Step 4: the same-day cutoff does not bind staff (DAY-08); a date that is today at or past
+ *     the campus's pickup close is 409 `session_ended` instead (`assertDayNotEnded`).
+ *   - Steps 6 and 8, the seats: a cell the staffer LISTED (`overrideCells`, an owner's or
+ *     manager's; the route checks the role) or the rebook's SAME cell (`sameCell`) is read, not
+ *     asserted (`readCapacityWithinLock`): a cap of 0 still refuses `insufficient_capacity`,
+ *     and otherwise it books, past the cap if it must. Every other cell asserts as above, and
+ *     `after_school_full` is never passed.
+ *   - The stamps on each session: `booked_by_staff_id` is the staffer on a create, and on a
+ *     rebook the old session's own value carried forward (`rebookOf`). `over_capacity` and
+ *     `over_capacity_by_staff_id` (the caller) are stamped when a LISTED cell's floor read goes
+ *     over (`used + n > capacity`, read before this insert's own dogs count); a same cell never
+ *     stamps anew: it keeps the old session's two stamps while the day is still over, and
+ *     drops both once it is back under.
+ *   - Each debit names the caller (`created_by_staff_id`).
+ *   - The sessions are wired for the staff reader.
  */
+
+/** A cell's key in `overrideCells` and `sameCell`: `${location}|${date}`. */
+export function capacityCellKey(location: LocationKey, date: string): string {
+  return `${location}|${date}`;
+}
+
+/** Who is booking: the family herself, or a staffer on her behalf. */
+export type BookedBy =
+  | { kind: 'owner' }
+  | {
+      kind: 'staff';
+      /** The caller: written on every debit, and as the overrider when a listed cell goes over. */
+      staffId: string;
+      /** The cells an owner or manager listed in `override_capacity` ({@link capacityCellKey}). */
+      overrideCells: ReadonlySet<string>;
+      /** A rebook that keeps its day and campus: that one cell ({@link capacityCellKey}). */
+      sameCell?: string;
+      /** A rebook: the old session's three stamps, read under its row lock. */
+      rebookOf?: {
+        bookedByStaffId: string | null;
+        overCapacity: boolean;
+        overCapacityByStaffId: string | null;
+      };
+    };
 
 export interface DayProgramOrderResult {
   order: OrderRow;
@@ -98,6 +143,67 @@ async function assertAfterSchoolAt(
   }
 }
 
+/**
+ * One cell's seats, under its capacity lock. `assert`: exactly `assertCapacityWithinLock`.
+ * `listed` or `same` (staff only, designs/o-staff-book.md §2.6): the cap and the seats held are
+ * read; a cap of 0 (a closed day) refuses as the assert does, and otherwise the dogs book, past
+ * the cap if they must. Answers whether this insert goes over (`used + n > capacity`, read
+ * before its own dogs count); `false` on an asserted cell, which never goes over.
+ */
+async function assertSeats(
+  tx: Tx,
+  args: {
+    location: LocationKey;
+    date: string;
+    rule: DayProgramCampusSettingsWire;
+    requestedCount: number;
+    seatRule: 'assert' | 'listed' | 'same';
+  },
+): Promise<boolean> {
+  if (args.seatRule === 'assert') {
+    await dayCapacityRepository.assertCapacityWithinLock(tx, args);
+    return false;
+  }
+  const { capacity, used } = await dayCapacityRepository.readCapacityWithinLock(tx, args);
+  if (capacity === 0) {
+    throw insufficientCapacityError({
+      location: args.location,
+      date: args.date,
+      openings_remaining: 0,
+      requested: args.requestedCount,
+    });
+  }
+  return used + args.requestedCount > capacity;
+}
+
+/**
+ * A session's three stamps (designs/o-staff-book.md §2.4 item 3, §2.6; §13 AM6). Hers: none
+ * (the columns default). A staff create: the staffer as booker; on a LISTED cell that went
+ * over, `over_capacity` and the caller as overrider. A rebook: the old session's booker carried
+ * forward; a listed cell stamps as a create does; the same cell keeps the old stamps only while
+ * still over, and never stamps a session that was not stamped.
+ */
+function stampsOf(
+  staff: Extract<BookedBy, { kind: 'staff' }> | undefined,
+  seatRule: 'assert' | 'listed' | 'same',
+  over: boolean,
+): { bookedByStaffId?: string | null; overCapacity?: boolean; overCapacityByStaffId?: string | null } {
+  if (staff === undefined) return {};
+  const bookedByStaffId =
+    staff.rebookOf !== undefined ? staff.rebookOf.bookedByStaffId : staff.staffId;
+  if (seatRule === 'listed' && over) {
+    return { bookedByStaffId, overCapacity: true, overCapacityByStaffId: staff.staffId };
+  }
+  if (seatRule === 'same' && over && staff.rebookOf?.overCapacity === true) {
+    return {
+      bookedByStaffId,
+      overCapacity: true,
+      overCapacityByStaffId: staff.rebookOf.overCapacityByStaffId,
+    };
+  }
+  return { bookedByStaffId };
+}
+
 /** The plan the debits of these bookings spell, in the wire's order (mechanic 8). */
 async function planFromDebits(
   tx: Tx,
@@ -124,9 +230,17 @@ async function planFromDebits(
 
 export async function createDayProgramOrder(
   tx: Tx,
-  args: { ownerId: string; order: ValidatedBookingOrder; now: Date },
+  args: { ownerId: string; order: ValidatedBookingOrder; now: Date; bookedBy: BookedBy },
 ): Promise<DayProgramOrderResult> {
   const { parts, dogOrder, consent } = args.order;
+  const staff = args.bookedBy.kind === 'staff' ? args.bookedBy : undefined;
+  /** How a cell's seats are judged: asserted (hers, and every unlisted staff cell), or read. */
+  const seatRule = (location: LocationKey, date: string): 'assert' | 'listed' | 'same' => {
+    if (staff === undefined) return 'assert';
+    const key = capacityCellKey(location, date);
+    if (staff.sameCell === key) return 'same';
+    return staff.overrideCells.has(key) ? 'listed' : 'assert';
+  };
 
   // 0. The ceiling, then ownership (the protocol above).
   const { max_dogs_per_booking_count: maxDogs } = await settingsRepository.dayGlobal(tx);
@@ -168,7 +282,11 @@ export async function createDayProgramOrder(
         const campus = campusOf(part.location);
         assertProgramOffered(campus, part.category);
         assertDatesBookable(part.sortedDates, args.now, global.booking_horizon_months);
-        assertBeforeSameDayCutoff(part.sortedDates, args.now, campus.same_day_cutoff_time);
+        if (staff === undefined) {
+          assertBeforeSameDayCutoff(part.sortedDates, args.now, campus.same_day_cutoff_time);
+        } else {
+          assertDayNotEnded(part.sortedDates, args.now, campus.pickup_close_time);
+        }
         await checkBookingGates(tx, {
           ownerId: args.ownerId,
           dogIds: part.allDogIds,
@@ -219,11 +337,12 @@ export async function createDayProgramOrder(
         }
       }
       for (const cell of census) {
-        await dayCapacityRepository.assertCapacityWithinLock(tx, {
+        await assertSeats(tx, {
           location: cell.location,
           date: cell.date,
           rule: campusOf(cell.location),
           requestedCount: cell.dogs,
+          seatRule: seatRule(cell.location, cell.date),
         });
       }
       for (const cell of census) {
@@ -258,11 +377,12 @@ export async function createDayProgramOrder(
       for (const [partIndex, part] of parts.entries()) {
         const campus = campusOf(part.location);
         for (const date of part.sortedDates) {
-          await dayCapacityRepository.assertCapacityWithinLock(tx, {
+          const over = await assertSeats(tx, {
             location: part.location,
             date,
             rule: campus,
             requestedCount: part.allDogIds.length,
+            seatRule: seatRule(part.location, date),
           });
           const staying = part.allDogIds.filter((dogId) => part.afterSchool.get(dogId)?.has(date));
           await assertAfterSchoolAt(tx, {
@@ -282,6 +402,7 @@ export async function createDayProgramOrder(
             additionalDogIds: part.additionalDogIds,
             orderId: order.id,
             afterSchoolDogIds: staying,
+            ...stampsOf(staff, seatRule(part.location, date), over),
           });
           for (const dogId of part.allDogIds) {
             const slot = paidAt.get(`${partIndex}:${date}:${dogId}`);
@@ -298,6 +419,7 @@ export async function createDayProgramOrder(
               bookingId: inserted.id,
               // A creation debit names no check-in event (designs/p20-event-ledger-link.md §9 (d)).
               checkinEventId: null,
+              ...(staff !== undefined ? { createdByStaffId: staff.staffId } : {}),
             });
           }
           await enqueueBookingReminders(tx, {
@@ -319,7 +441,7 @@ export async function createDayProgramOrder(
       );
       const sessions = await wireManyBookings(sortBookingsByScheduledAt(created, 'asc'), {
         now: args.now,
-        viewer: 'owner',
+        viewer: staff === undefined ? 'owner' : 'staff',
         runner: tx,
       });
       return { order, sessions, plan, draws };

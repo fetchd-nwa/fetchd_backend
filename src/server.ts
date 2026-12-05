@@ -32,6 +32,7 @@ import { registerSettingsRoute } from './routes/settings.js';
 import { registerTrainersRoute } from './routes/trainers.js';
 import { registerStaffAlumniRoute } from './routes/staffAlumni.js';
 import { registerStaffAnnouncementsRoute } from './routes/staffAnnouncements.js';
+import { registerStaffBookingOrdersRoute } from './routes/staffBookingOrders.js';
 import { registerStaffBookingsRoute } from './routes/staffBookings.js';
 import { registerStaffCheckinRoute } from './routes/staffCheckin.js';
 import { registerStaffDayCapacityRoute } from './routes/staffDayCapacity.js';
@@ -168,6 +169,7 @@ export function buildApp(): FastifyInstance {
   registerStaffRatesRoute(app); // [staff] — per-location service-rate editor (2026-06-20)
   registerStaffDogsRoute(app); // [staff] — Day-19b portal dog directory (name resolution)
   registerStaffBookingsRoute(app); // [staff] — Day-19 portal verb 4 (confirm / cancel / one dog)
+  registerStaffBookingOrdersRoute(app); // [staff] — book and change day sessions for a family, no Stripe (items 85 and 60, 9.3.0-pre.6)
   registerStaffCheckinRoute(app); // [staff] — the check-in board and its verbs (6.0.0-lg5.1)
   registerStaffThreadsRoute(app); // [staff] — Day-19 portal verb 3 (thread queue + staff reply)
   registerStaffReportsRoute(app); // [staff] — Day-19 portal verb 2 (report authoring)

@@ -81,11 +81,21 @@ test('dayCapacityWire: remaining is the cap minus the booked, floored at 0', () 
     remaining_dogs: 1,
     after_school_capacity: 5,
     after_school_remaining: 5,
+    booked_dogs: 14,
   });
   assert.equal(
     dayCapacityWire('bentonville', '2026-05-18', 2, 3, NO_ONE_STAYING).remaining_dogs,
     0,
   );
+});
+
+test('dayCapacityWire (9.3.0-pre.6, item 60): booked_dogs is the count itself, never floored, so an over-full day reads 17 of 15', () => {
+  const overFull = dayCapacityWire('bentonville', '2037-12-08', 15, 17, NO_ONE_STAYING);
+  assert.equal(overFull.booked_dogs, 17);
+  assert.equal(overFull.capacity_dogs, 15);
+  assert.equal(overFull.remaining_dogs, 0, 'remaining stays floored');
+  assert.equal(dayCapacityWire('bentonville', '2037-12-08', 0, 2, NO_ONE_STAYING).booked_dogs, 2, 'a closed day still counts');
+  assert.equal(dayCapacityWire('bentonville', '2037-12-08', 15, 0, NO_ONE_STAYING).booked_dogs, 0);
 });
 
 test('dayCapacityWire (6.2.0, P48): the after-school places, the campus count minus those staying, floored at 0', () => {

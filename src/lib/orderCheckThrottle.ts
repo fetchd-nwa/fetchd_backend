@@ -4,9 +4,11 @@ import { rateLimitedError } from './bookingErrors.js';
 
 /**
  * The `POST /booking-orders/check` throttle (wire 9.1.0; designs/credits-joint-booking.md §3.2
- * "Throttle", Amendment A1; contract-notes mechanic 16). A fixed window per owner and clock
- * minute: the key is `throttle:order-check:<ownerId>:<epoch-minute>`, and the 61st check in
- * one minute is 429 `rate_limited`.
+ * "Throttle", Amendment A1; contract-notes mechanic 16). A fixed window per subject and clock
+ * minute: the key is `throttle:order-check:<subject>:<epoch-minute>`, and the 61st check in
+ * one minute is 429 `rate_limited`. Her route's subject is her owner id, so her key is the
+ * bytes it always was; the two staff checks (O-STAFF-BOOK, items 85 and 60) share one bucket
+ * per staffer, `staff:<staffId>`, never the family's id.
  *
  * The window is `SET <key> 0 EX 60 NX` then `INCR`, in ONE `MULTI`, so a key is never left
  * without its expiry and nothing needs Redis 7's `EXPIRE … NX`.
@@ -40,8 +42,8 @@ export const redisCheckThrottleStore: CheckThrottleStore = {
   },
 };
 
-export function orderCheckThrottleKey(ownerId: string, now: Date): string {
-  return `throttle:order-check:${ownerId}:${Math.floor(now.getTime() / 60_000)}`;
+export function orderCheckThrottleKey(subject: string, now: Date): string {
+  return `throttle:order-check:${subject}:${Math.floor(now.getTime() / 60_000)}`;
 }
 
 /**
@@ -50,11 +52,12 @@ export function orderCheckThrottleKey(ownerId: string, now: Date): string {
  */
 export async function assertCheckUnderThrottle(args: {
   store: CheckThrottleStore;
-  ownerId: string;
+  /** Whose minute this check counts in: her owner id, or `staff:<staffId>`. */
+  subject: string;
   now: Date;
   log: FastifyBaseLogger;
 }): Promise<void> {
-  const key = orderCheckThrottleKey(args.ownerId, args.now);
+  const key = orderCheckThrottleKey(args.subject, args.now);
   let timer: NodeJS.Timeout | undefined;
   const budget = new Promise<never>((_, reject) => {
     timer = setTimeout(

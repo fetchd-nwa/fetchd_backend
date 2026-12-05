@@ -9,15 +9,16 @@ import type { Tx } from './tx.js';
  *     → dog, every dog ascending (`withDogLocks`; the alumni record takes its one dog's, her #43)
  *      → the trainer a lesson is with (`lockTrainer`, her #103)
  *       → `(campus, date)` capacity locks, every key ascending (or the run lock)
- *         → dog rows, `FOR SHARE`, ascending id (the order's alumni read,
- *           `dogsRepository.alumniAmong`; it takes nothing below but the pools)
  *         → cohort, `FOR NO KEY UPDATE` (enrollment and the withdraw)
  *           → charge (the order's)
  *             → the invoice the charge settles
  *               → bookings, in id order
- *                 → dog row, `FOR NO KEY UPDATE` (the check-in's `last_seen_on` and its
- *                   undo's recompute, `checkinEventsRepository.lockDogClock`; the alumni
- *                   record's `lockForAlumniUpdate`)
+ *                 → dog rows: `FOR SHARE`, ascending id (the order's alumni read,
+ *                   `dogsRepository.alumniAmong`, and the staff rebook's; each takes nothing
+ *                   below but the pools) or `FOR NO KEY UPDATE` (the board's clock: the
+ *                   check-in's `last_seen_on` and its undo's recompute,
+ *                   `checkinEventsRepository.lockDogClock`; the alumni record's
+ *                   `lockForAlumniUpdate`)
  *                   → pool `(owner, location, mode, tier)`, the credit-lot slot, the alumni
  *                     pool before the regular one (`lockPools`)
  *                     → refunds
@@ -37,6 +38,23 @@ import type { Tx } from './tx.js';
  * the order takes its dog rows before any pool and never asks for a booking row, and a verb
  * that holds a dog row takes nothing after it but a pool, which the order then waits on
  * only once the verb has left. Pinned on real connections by `checkin-lock-order.test.ts`.
+ *
+ * The order core takes no cohort, charge, invoice or booking row, so moving its `FOR SHARE`
+ * line below them (O-STAFF-BOOK) changes nothing it does: it still takes a subsequence of the
+ * list. The staff order routes (items 85 and 60, `routes/staffBookingOrders.ts`) run that same
+ * core and take exactly its locks.
+ *
+ * The staff rebook (`POST /staff/bookings/:id/rebook`, items 85 and 60; designs/o-staff-book.md
+ * §2.8, `lib/rebookDayProgram.ts`) takes claim → advisory `dog:` (the old session's live dogs)
+ * → capacity (the old cell and the new) → the old order's engine charge → the old booking row
+ * (`lockById`) → the new part's dog rows `FOR SHARE` → ONE `lockPools` over the old debits'
+ * pools and both tiers of the new part's campus and program, all before any write; then the
+ * cancel and her core re-take only keys and rows it already holds. The booking row comes
+ * before the dog rows, as the board's verbs take them, so a verb holding a booking row and
+ * then a dog row queues on the row or finishes first; and every pool comes last in one call,
+ * because a pool taken by the returns before the dog rows would put a pool ahead of a dog
+ * row, and a check-in holding that dog row and waiting for that pool is then a cycle. Pinned
+ * on real connections by `staff-booking-lock-order.test.ts`.
  *
  * The board's verbs (P20, `lib/checkinVerbs.ts`) and the one-dog cancel take claim →
  * (the order's charge, on a top-up day: the cancel only) → the booking row (`lockById`,

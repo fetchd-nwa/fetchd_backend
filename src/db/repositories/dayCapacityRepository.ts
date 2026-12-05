@@ -447,6 +447,29 @@ export const dayCapacityRepository = {
     },
   ): Promise<void> {
     if (args.requestedCount <= 0) return;
+    const { capacity, used } = await dayCapacityRepository.readCapacityWithinLock(tx, args);
+    const remaining = capacity - used;
+    if (remaining < args.requestedCount) {
+      throw insufficientCapacityError({
+        location: args.location,
+        date: args.date,
+        openings_remaining: Math.max(0, remaining),
+        requested: args.requestedCount,
+      });
+    }
+  },
+
+  /**
+   * The two reads of {@link assertCapacityWithinLock}, moved out unchanged (O-STAFF-BOOK,
+   * items 85 and 60; designs/o-staff-book.md §2.6): the date's cap (`dayCapacityFor`, the
+   * per-date row over the weekday rule) and the seats held on it, under the caller's capacity
+   * lock. The staff order core reads a listed cell (an owner's or manager's override) and a
+   * rebook's same cell here and decides itself; every other caller asserts.
+   */
+  async readCapacityWithinLock(
+    tx: Tx,
+    args: { location: LocationKey; date: string; rule: DayCapacityRule },
+  ): Promise<{ capacity: number; used: number }> {
     const [override] = await tx
       .select({ capacity_dogs: dayCapacity.capacityDogs })
       .from(dayCapacity)
@@ -466,16 +489,7 @@ export const dayCapacityRepository = {
       .innerJoin(bookings, eq(bookings.id, bookingDogs.bookingId))
       .innerJoin(dogs, eq(dogs.id, bookingDogs.dogId))
       .where(and(...holdsASeat(args.location, args.date)));
-    const used = usage?.used ?? 0;
-    const remaining = capacity - used;
-    if (remaining < args.requestedCount) {
-      throw insufficientCapacityError({
-        location: args.location,
-        date: args.date,
-        openings_remaining: Math.max(0, remaining),
-        requested: args.requestedCount,
-      });
-    }
+    return { capacity, used: usage?.used ?? 0 };
   },
 
   /**

@@ -108,6 +108,7 @@ export function registerBookingOrdersRoute(
             ownerId: principal.ownerId,
             order,
             now: nowFactory(),
+            bookedBy: { kind: 'owner' },
           });
           return {
             status: 201,
@@ -139,7 +140,7 @@ export function registerBookingOrdersRoute(
       requireOwner(principal, 'check an order');
       await assertCheckUnderThrottle({
         store: throttle,
-        ownerId: principal.ownerId,
+        subject: principal.ownerId,
         now: nowFactory(),
         log: request.log,
       });
@@ -152,6 +153,7 @@ export function registerBookingOrdersRoute(
             ownerId: principal.ownerId,
             order,
             now: nowFactory(),
+            bookedBy: { kind: 'owner' },
           });
           throw new CheckRollback(result.plan, result.draws);
         });

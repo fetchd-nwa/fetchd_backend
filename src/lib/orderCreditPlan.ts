@@ -297,6 +297,23 @@ function groupsOf(parts: readonly OrderPlanPart[]): Group[] {
 const distinct = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
 /**
+ * The pools an order's credit plan takes: both tiers of every campus and program it books.
+ * Exported so the staff rebook (O-STAFF-BOOK, items 85 and 60; `lib/rebookDayProgram.ts`)
+ * takes these with its old debits' pools in ONE `lockPools` call, before any write, and the
+ * two sets cannot drift (`db/locks.ts`: two calls would be two orders).
+ */
+export function orderPlanPools(ownerId: string, parts: readonly OrderPlanPart[]): CreditPool[] {
+  return groupsOf(parts).flatMap((group) =>
+    (['alumni', 'regular'] as const).map((tier) => ({
+      ownerId,
+      location: group.location,
+      mode: group.mode,
+      tier,
+    })),
+  );
+}
+
+/**
  * The plan of a whole order, under its locks, or the first credit refusal. Answers every
  * paid day with its lot and tier, and each pool's draw (`draws`, 9.2.0-pre.1), which every
  * credit refusal carries too.
@@ -320,10 +337,7 @@ export async function planOrderCredits(
     tier,
   });
   // Both tiers of every campus and program, before any lot is read (`lockPools` sorts).
-  await lockPools(
-    tx,
-    groups.flatMap((group) => [poolOf(group, 'alumni'), poolOf(group, 'regular')]),
-  );
+  await lockPools(tx, orderPlanPools(args.ownerId, args.parts));
 
   const settings = await settingsRepository.credit(tx);
   const binds = lotDatesBind(settings);
