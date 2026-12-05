@@ -6391,8 +6391,10 @@ export type StaffAnnouncementCategory = Exclude<AnnouncementCategory, 'report'>;
 /**
  * The button a staff write may put on an announcement (9.3.0-pre.5). `route` is not writable: its
  * one allowlisted target lives in the app, and seeded rows keep theirs.
- * `label` 1..40 characters after trim. `target`: for `enroll`, a group-class key in the catalog;
- * for `external`, an https:// URL of at most 2000 characters (400 `bad_request` otherwise).
+ * `label` 1..40 characters after trim, no control character, and blank when only whitespace and zero-width
+ * characters are left. `target`: for `enroll`, a group-class key in the catalog; for `external`, a URL that
+ * starts with a literal lowercase `https://`, parses, names no user name or password, holds no control
+ * character, and is at most 2000 characters, so the app draws every button it accepts (400 `bad_request` otherwise).
  */
 export interface StaffAnnouncementCtaInput {
   label: string;
@@ -6402,7 +6404,8 @@ export interface StaffAnnouncementCtaInput {
 
 /**
  * `POST /staff/announcements` body (9.3.0-pre.5, item 82; `.strict()`, `Idempotency-Key` required),
- * any staff role. `title` 1..120 characters after trim; `body` at most 4000, `''` stored as no body;
+ * any staff role. `title` 1..120 characters after trim, no control character, blank when only whitespace and
+ * zero-width characters are left; `body` at most 4000, no control character but tab and line breaks, blank stored as no body;
  * `target_location` null = both campuses; `is_pinned` defaults to false.
  * 201 `StaffAnnouncementWire`; 400 `bad_request`, 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
@@ -6418,7 +6421,9 @@ export interface PostStaffAnnouncementRequest {
 /**
  * `PATCH /staff/announcements/:id` body (9.3.0-pre.5; `.strict()`, at least one key,
  * `Idempotency-Key` required), any staff role. A key absent = unchanged; `body: null` and
- * `cta: null` clear. Last write wins; the audit trigger keeps the replaced row.
+ * `cta: null` clear. Last write wins; the audit trigger keeps the replaced row. A seeded `report` row takes
+ * only `is_pinned` (any other key: 400 `bad_request`, the row unchanged). POST and PATCH alike: a retry under
+ * a completed key replays its stored answer before any check of the body's class or address.
  * 200 `StaffAnnouncementWire`; 400, 401, 403, 404 `not_found` (unknown or removed), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
 export interface PatchStaffAnnouncementRequest {

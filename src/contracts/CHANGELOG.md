@@ -14,6 +14,11 @@ where one exists.
 
 ## [9.3.0-pre.5] — 2026-12-04
 
+- **Doc-only, review round 2 (before landing):** the staff-announcement input rules are written down as the server
+  enforces them: control characters refused (a message keeps tab and line breaks); zero-width-only text is blank; a website
+  button needs a literal lowercase `https://` and no user name or password; a seeded `report` row takes only `is_pinned`;
+  a retry under a completed key replays before any body check. No type changed.
+
 ADDITIVE, in shape and in behaviour. Her item 82, "announcements should have crud functionality as
 well", with item 66's "add location like fay or bentonville location" (build DECISIONS 845, 846,
 1095, 1275; `designs/o-announce-signup.md` Part 1 and §12, adopted by the Endpoints branch, EP-14).
