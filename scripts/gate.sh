@@ -31,11 +31,17 @@
 #      function with the wrong shape and nothing said so. Both tsc steps are
 #      read from their own output as well as their exit code: any
 #      `error TS<n>` line fails the step, and the count is in the summary.
+#   5. It fails on a stale route index (O-ROUTES-INDEX). `check:routes-index`
+#      boots the app (no listen, no connection; `scripts/routes-index/`) and
+#      checks `.claude/backend/ENDPOINTS.md` against what this tree generates:
+#      a route, a guard or the wire version changed without `npm run
+#      routes:index` fails it. Read from its output too: no `check:routes-index
+#      OK` line fails the step whatever its exit code.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
 
-STEPS=(typecheck typecheck:tests lint build)
+STEPS=(typecheck typecheck:tests lint build check:routes-index)
 NAMES=()
 CODES=()
 # Per step: "" or why the step fails although it exited 0; and a note for the
@@ -58,6 +64,13 @@ for step in "${STEPS[@]}"; do
       errors=$(grep -cE 'error TS[0-9]+:' "$LOGDIR/$step.log" || true)
       note="$errors type error(s)"
       [ "$errors" -ne 0 ] && output_fail="its output holds $errors type error(s)"
+      ;;
+    check:routes-index)
+      # gen.mjs prints `check:routes-index OK — N routes, index current` only
+      # when the index matched and the boot dump was complete.
+      ok_line=$(grep -E '^check:routes-index OK — ' "$LOGDIR/$step.log" | tail -1 || true)
+      note="${ok_line#check:routes-index OK — }"
+      [ -z "$ok_line" ] && output_fail="its output has no 'check:routes-index OK' line"
       ;;
   esac
   NAMES+=("$step")
@@ -121,9 +134,9 @@ failed=0
 for i in "${!NAMES[@]}"; do
   note="${NOTES[$i]:+  (${NOTES[$i]})}"
   if [ "${CODES[$i]}" -eq 0 ] && [ -z "${OUTPUT_FAILS[$i]}" ]; then
-    printf '  %-16s exit 0   PASS%s\n' "${NAMES[$i]}" "$note"
+    printf '  %-18s exit 0   PASS%s\n' "${NAMES[$i]}" "$note"
   else
-    printf '  %-16s exit %-3s FAIL%s\n' "${NAMES[$i]}" "${CODES[$i]}" "$note"
+    printf '  %-18s exit %-3s FAIL%s\n' "${NAMES[$i]}" "${CODES[$i]}" "$note"
     if [ "${CODES[$i]}" -eq 0 ]; then
       printf '  ⚠ %s exited 0 but %s\n' "${NAMES[$i]}" "${OUTPUT_FAILS[$i]}"
     fi

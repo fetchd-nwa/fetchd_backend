@@ -27,6 +27,10 @@ client repo — a candidate for extraction to the umbrella alongside
 4. `.claude/backend/schema.sql` — the canonical DDL. Drizzle never owns
    migrations; `src/db/schema/` is a hand-edited mirror of it (lint-ignored,
    committed).
+5. `.claude/backend/ENDPOINTS.md` — generated index of every route (auth, in,
+   out, `file:line`, flags); after any route or `wire.ts` edit, even one that
+   only moves lines, run `npm run routes:index` (the gate's `check:routes-index`
+   fails on a stale index).
 
 ## Locked invariants
 

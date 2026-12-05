@@ -32,6 +32,8 @@
     "migrate:rehearse": "bash scripts/migrate-rehearse.sh",
     "staff:provision": "tsx scripts/staff-provision.ts",
     "gate": "bash scripts/gate.sh",
+    "routes:index": "f=$(mktemp) && trap 'rm -f \"$f\" \"$f.md\"' EXIT && bash scripts/routes-index/boot-routes.sh \"$f\" && node scripts/routes-index/gen.mjs --routes \"$f\" > \"$f.md\" && mv \"$f.md\" .claude/backend/ENDPOINTS.md",
+    "check:routes-index": "f=$(mktemp) && trap 'rm -f \"$f\"' EXIT && bash scripts/routes-index/boot-routes.sh \"$f\" && node scripts/routes-index/gen.mjs --routes \"$f\" --check .claude/backend/ENDPOINTS.md",
     "probe:stripe": "tsx scripts/probe-stripe-thrown-confirm.ts"
   },
   "dependencies": {
