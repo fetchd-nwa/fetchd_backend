@@ -6187,7 +6187,7 @@ client, write no charge, invoice or refund, and `order.charge_status` is always 
 ## X. The offerings: create, edit, stop (wire 9.3.0-pre.7, 2026-12-04)
 
 Her item 81, "offerings should have a edit, create, delete - basic crud" (`designs/o-offerings-crud.md`; migration
-M5.40). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/:key` widened, and
+M5.41). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/:key` widened, and
 `POST /staff/credit-packages/:key/retire`; `CreditPackageWire.upcoming`; the purchase's three `expected_*`.
 
 - **A new pack, a name, Popular or Lasts apply at once; a price or credit change sells 30 days later**

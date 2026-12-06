@@ -62,7 +62,7 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * records its staffer (`created_by_staff_id` on each INSERT; the audit trigger, with
  * `withMutation`'s actor, on each UPDATE and DELETE), and wipes the campus's cached shop in
  * the request. A row's price, credits, key, campus, program, tier, single_day and first day
- * are written once (the M5.40 trigger), so credits already bought keep what they bought.
+ * are written once (the M5.41 trigger), so credits already bought keep what they bought.
  * Never DELETE, with one exception: a scheduled row (first day after today) cancelled or
  * replaced before its first day, which no purchase can reference (the FK refuses if one
  * did, the midnight straddle: 409 `package_changed`); the audit trigger keeps it whole.

@@ -26,7 +26,7 @@ type Runner = Tx | typeof db;
  * `[effective_from, effective_to)` windows (`effective_to NULL` = open-ended
  * current). A price or credit change is "close the selling row's effective_to at the
  * day 30 days on + insert the scheduled row from it" — never an edit (the terms trigger,
- * M5.40), so a past purchase's `package_id` keeps pointing at the exact price it bought.
+ * M5.41), so a past purchase's `package_id` keeps pointing at the exact price it bought.
  * A name, Popular or `expiry_months` edit opens a successor today or corrects today's
  * row in place. Retiring a pack is just closing effective_to at today with no
  * replacement; the window filter is the retirement switch (no separate `active` flag).

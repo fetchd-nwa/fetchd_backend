@@ -70,7 +70,7 @@ const ALUMNI_PACK = 'daycare-alumni-10-bentonville';
 
 /**
  * The alumni pack at `cents` from the order app's Chicago day on (item 81: a row's price is
- * written once, M5.40's trigger, so a price is a new row, never an UPDATE). The seed row closes
+ * written once, M5.41's trigger, so a price is a new row, never an UPDATE). The seed row closes
  * at that day and a row of the same key, every column the seed's but the price, opens on it;
  * `resetCatalogSeed` deletes it and re-opens the seed.
  */

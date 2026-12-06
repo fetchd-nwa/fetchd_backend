@@ -764,7 +764,7 @@ export const chargesRepository = {
       stripeCustomerId: string;
       stripePaymentMethodId: string;
       paymentMethodId: string;
-      /** A package or top-up charge's frozen purchase (M4.10), its months since M5.40. */
+      /** A package or top-up charge's frozen purchase (M4.10), its months since M5.41. */
       packageId?: string;
       creditsCount?: number;
       expiryMonths?: number;

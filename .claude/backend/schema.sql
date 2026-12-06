@@ -1825,10 +1825,10 @@ CREATE TABLE credit_packages (
   expiry_months  integer NOT NULL DEFAULT 1 CHECK (expiry_months > 0),
   single_day     boolean NOT NULL DEFAULT false,          -- one credit, sold by `count`
   created_at     timestamptz NOT NULL DEFAULT now(),
-  created_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,  -- M5.40: who wrote the row; NULL for seed and migration rows
+  created_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,  -- M5.41: who wrote the row; NULL for seed and migration rows
   UNIQUE (key, effective_from)
 );
--- M5.40 (her item 81; designs/o-offerings-crud.md §2.1, §2.3): one open row per key, and a row's terms
+-- M5.41 (her item 81; designs/o-offerings-crud.md §2.1, §2.3): one open row per key, and a row's terms
 -- written once, so no code path and no hand edit can reprice a row a purchase points at. A price or credit
 -- change is a new row; name, Popular, expiry_months and effective_to may move.
 CREATE UNIQUE INDEX credit_packages_one_open_row_uidx
@@ -2115,7 +2115,7 @@ CREATE TABLE charges (
   -- to grant exactly what was paid for. The metadata stays {order_id, charge_id}.
   package_id               uuid REFERENCES credit_packages(id),
   credits_count            integer,
-  -- M5.40 (her item 81): the pack's or top-up's months, frozen at tx1 beside credits_count; NULL on charges
+  -- M5.41 (her item 81): the pack's or top-up's months, frozen at tx1 beside credits_count; NULL on charges
   -- written before it and on charges that buy no credits, where the settle reads the row's months.
   expiry_months            integer CHECK (expiry_months IS NULL OR expiry_months > 0)
 );

@@ -123,7 +123,7 @@ export interface TopUpTerms {
   amountCents: number;
   packageId: string;
   creditsCount: number;
-  /** The months its lot lasts, frozen on the charge beside the credits (item 81, M5.40). */
+  /** The months its lot lasts, frozen on the charge beside the credits (item 81, M5.41). */
   expiryMonths: number;
 }
 

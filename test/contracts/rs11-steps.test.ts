@@ -133,7 +133,7 @@ test(
  * in one transaction rolled back, and must give back what `schema.sql` made, name for name.
  */
 
-const OFFERINGS_STEP = 'M5.40_offerings.sql';
+const OFFERINGS_STEP = 'M5.41_offerings.sql';
 const OFFERINGS_STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs11', OFFERINGS_STEP);
 
 async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
@@ -181,16 +181,16 @@ async function offeringsStepShape(client: pg.Client): Promise<string[]> {
   ];
 }
 
-test("M5.40 runs inside the runner's transaction (no header directive)", () => {
+test("M5.41 runs inside the runner's transaction (no header directive)", () => {
   const parsed = parseStep(OFFERINGS_STEP, fs.readFileSync(OFFERINGS_STEP_PATH));
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
-  assert.equal(parsed.step.stepId, 'M5.40');
+  assert.equal(parsed.step.stepId, 'M5.41');
   assert.equal(parsed.step.directives.size, 0);
   assert.deepEqual(parsed.step.censusEmpty, []);
 });
 
 test(
-  "B19: M5.40 replayed onto a database without it gives back schema.sql's column, CHECK, index, function and trigger, name for name",
+  "B19: M5.41 replayed onto a database without it gives back schema.sql's column, CHECK, index, function and trigger, name for name",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -223,7 +223,7 @@ test(
 );
 
 test(
-  'M5.40 on the seeded catalog: every key holds at most one open row, so the index lands (the pre-check the real run makes)',
+  'M5.41 on the seeded catalog: every key holds at most one open row, so the index lands (the pre-check the real run makes)',
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {

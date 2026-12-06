@@ -1,4 +1,4 @@
--- M5.40 (her item 81; wire 9.3.0-pre.7; designs/o-offerings-crud.md §2.1, §2.3) — who wrote each catalog row, one
+-- M5.41 (her item 81; wire 9.3.0-pre.7; designs/o-offerings-crud.md §2.1, §2.3) — who wrote each catalog row, one
 -- open row per key, a row's terms written once, and a purchase's months frozen on its charge. The id is a proposal; the orchestrator rules it at landing and
 -- renames this file and rs11-steps.test.ts together.
 -- Additive: no column dropped, no row moved. Existing rows get created_by_staff_id NULL (seed and migration
