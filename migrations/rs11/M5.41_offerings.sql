@@ -6,7 +6,10 @@
 -- database that breaks it fails here and nothing is applied.
 -- Rev.: DROP TRIGGER credit_packages_terms_fixed ON credit_packages; DROP FUNCTION credit_packages_terms_fixed();
 --       DROP INDEX credit_packages_one_open_row_uidx; ALTER TABLE credit_packages DROP COLUMN created_by_staff_id;
---       ALTER TABLE charges DROP COLUMN expiry_months (its CHECK goes with it).
+--       ALTER TABLE charges DROP COLUMN expiry_months (its CHECK goes with it); and the table's COMMENT as it read
+--       before: 'Effective-dated catalog of purchasable credit packages: each row names one campus, program and tier,
+--       and a key names one campus. Repricing or retiring closes effective_to; an expiry_months edit opens a new row,
+--       or corrects a row opened that same Chicago day in place. Never edit a price.'
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE credit_packages
@@ -40,3 +43,8 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER credit_packages_terms_fixed BEFORE UPDATE ON credit_packages
   FOR EACH ROW EXECUTE FUNCTION credit_packages_terms_fixed();
+-- As every function a step creates (M4.08, M5.01, M5.29): EXECUTE is PUBLIC's by default, and no API role may hold it.
+REVOKE ALL ON FUNCTION credit_packages_terms_fixed() FROM PUBLIC, anon, authenticated;
+
+-- schema.sql's wording: the catalog says what this step made it.
+COMMENT ON TABLE credit_packages IS 'Effective-dated catalog of purchasable credit packages: each row names one campus, program and tier, and a key names one campus. Price, credits, key, campus, program, tier, single_day and effective_from are written once (trigger credit_packages_terms_fixed); a price or credit change is a new row selling 30 days on; a name, Popular or expiry_months edit opens a new row today or corrects today''s row in place; a stop closes effective_to. Rows are never deleted, with one exception: a scheduled row (effective_from after today) that is cancelled or replaced before its first day, which no purchase can reference; the audit trigger keeps it whole with its staffer.';

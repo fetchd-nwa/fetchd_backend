@@ -328,23 +328,40 @@ export const creditPackagesRepository = {
    * and unknown keys collapse to one shape (no enumeration of retired catalog
    * entries).
    *
-   * Tx-scoped so the same-tx INSERT into `charges` + `credit_ledger` sees a
-   * consistent snapshot of the package row.
+   * Read in tx1 `FOR KEY SHARE` (item 81, designs/o-offerings-crud.md §16 OF2), so a purchase
+   * never meets a half-gone row: the one DELETE a catalog write runs (a scheduled row cancelled
+   * or replaced, the midnight straddle of §2.4) waits for a purchase that read that row, then
+   * fails its foreign key and answers 409 `package_changed`, where it would otherwise commit
+   * first and leave the purchase's charge INSERT a 23503, a 500. `KEY SHARE` conflicts with no
+   * other catalog write: none moves a key column (the terms trigger), so a stop, a close, a
+   * re-open and an at-once edit never wait on a purchase.
+   *
+   * Nothing found is read once more (§16 OF2b, EP-137). A cancel whose DELETE has not committed
+   * when this read starts makes it wait on the deleted row and then skip it, and this
+   * statement's snapshot predates the row the cancel re-opened, so the pack on sale reads as
+   * gone. A second statement (READ COMMITTED: a fresh snapshot) sees what the cancel
+   * committed, and the purchase's guard then compares her terms with it. Once only: a key with
+   * nothing on sale reads nothing twice and stays 404.
    */
   async findByKey(
-    runner: Runner,
+    tx: Tx,
     key: string,
     today: string,
   ): Promise<(CreditPackageWithId & { effective_from: string }) | undefined> {
     // `effective_from` for the purchase's old-build rule (item 81, §2.3); PACKAGE_PROJECTION
     // itself is unchanged, so no shop or wire row gains the column.
-    const [row] = await runner
-      .select({ ...PACKAGE_PROJECTION, effective_from: creditPackages.effectiveFrom })
-      .from(creditPackages)
-      .where(and(eq(creditPackages.key, key), effectiveAt(today)))
-      .orderBy(desc(creditPackages.effectiveFrom))
-      .limit(1);
-    return row;
+    const read = () =>
+      tx
+        .select({ ...PACKAGE_PROJECTION, effective_from: creditPackages.effectiveFrom })
+        .from(creditPackages)
+        .where(and(eq(creditPackages.key, key), effectiveAt(today)))
+        .orderBy(desc(creditPackages.effectiveFrom))
+        .limit(1)
+        .for('key share');
+    const [row] = await read();
+    if (row !== undefined) return row;
+    const [again] = await read();
+    return again;
   },
 
   /**

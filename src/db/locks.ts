@@ -212,7 +212,9 @@ export async function lockPools(
  * would both insert it). Under the lock the second reads what the first committed. Takes
  * no other lock, no path holds a booking lock across it, and a purchase never takes it:
  * a purchase reads the row on sale, which a catalog write closes or opens but never
- * reprices (the terms trigger, M5.41).
+ * reprices (the terms trigger, M5.41). It reads that row `FOR KEY SHARE` in tx1
+ * (`creditPackagesRepository.findByKey`, §16 OF2), which only a scheduled row's DELETE waits
+ * for; the purchase waits on no catalog write, so nothing crosses.
  */
 export async function withCreditCatalogLock<T>(
   tx: Tx,

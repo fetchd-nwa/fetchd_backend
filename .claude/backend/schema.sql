@@ -1853,6 +1853,7 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER credit_packages_terms_fixed BEFORE UPDATE ON credit_packages
   FOR EACH ROW EXECUTE FUNCTION credit_packages_terms_fixed();
+REVOKE ALL ON FUNCTION credit_packages_terms_fixed() FROM PUBLIC, anon, authenticated;
 -- M4.06: the ten rows of the catalog; then M5.25 (plan one-off O-CREDITS, her 553 (b)):
 -- the Fayetteville day-school alumni pack closed (`effective_to = effective_from`, no live
 -- day) and "Alumni Bentonville 10 Visits" live at Bentonville day care. Reference data, so

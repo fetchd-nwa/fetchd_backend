@@ -983,3 +983,66 @@ test(
     assert.equal(new Date(lot.expiresAt ?? '').toISOString(), '2026-06-19T17:00:00.000Z', 'one month');
   },
 );
+
+test(
+  'B23 (item 81; §16 OF5 (a), the Fable seat`s F-B3): a week of edits with Maria buying between them: $480.00 scheduled Mon 4 Jan 2027, Lasts 1 → 3 Tue 5 Jan, a rename Wed 6 Jan, $470.00 rescheduled Thu 14 Jan, the change cancelled Fri 15 Jan; a Confirm still showing 1 month after Lasts became 3 is refused with $0, and each purchase is charged the $456.00, credits and months she was shown',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const bought: string[] = [];
+    const sold = async (now: () => Date, terms: ShownTerms): Promise<void> => {
+      const res = await purchase(purchaseApp(now).app, ITEM81_KEY, terms);
+      assert.equal(res.statusCode, 201, res.body);
+      bought.push((res.json() as { charge_id: string }).charge_id);
+    };
+
+    const mon = clockAt('2027-01-04T16:15:00.000Z');
+    await editPack(ITEM81_KEY, { price_cents: 48_000 }, mon);
+    await sold(mon, shown(45_600, 8, 1));
+
+    // Amber sets Lasts to 3 months on Tue 5 Jan; Maria's sheet still says 1 month.
+    const tue = clockAt('2027-01-05T16:00:00.000Z');
+    const lasts = await editPack(ITEM81_KEY, { expiry_months: 3 }, tue);
+    assert.deepEqual(lasts.upcoming, { price_cents: 48_000, credits: 8, starts_on: '2027-02-03' });
+    const ordersBefore = await orderCount();
+    const stale = purchaseApp(tue);
+    const refused = termsRefusal(await purchase(stale.app, ITEM81_KEY, shown(45_600, 8, 1)));
+    assert.deepEqual(
+      [refused.package.price_cents, refused.package.credits, refused.package.expiry_months],
+      [45_600, 8, 3],
+      'the row on sale now: only the months moved',
+    );
+    assert.equal(stale.stripe.calls.length, 0, 'no Stripe call');
+    assert.equal(await orderCount(), ordersBefore, 'no order');
+    await sold(tue, shown(45_600, 8, 3));
+
+    const wed = clockAt('2027-01-06T16:00:00.000Z');
+    const renamed = await editPack(ITEM81_KEY, { label: 'Fayetteville Twice Weekly' }, wed);
+    assert.equal(renamed.upcoming?.starts_on, '2027-02-03');
+
+    const thu = clockAt('2027-01-14T16:00:00.000Z');
+    const again = await editPack(ITEM81_KEY, { price_cents: 47_000 }, thu);
+    assert.deepEqual(again.upcoming, { price_cents: 47_000, credits: 8, starts_on: '2027-02-13' });
+    // Wed 3 Feb, the first change's day: $456.00 still sells (the clock restarted on the 14th).
+    await sold(clockAt('2027-02-03T18:00:00.000Z'), shown(45_600, 8, 3));
+
+    const fri = clockAt('2027-01-15T16:00:00.000Z');
+    const cancelled = await editPack(ITEM81_KEY, { price_cents: 45_600, credits: 8 }, fri);
+    assert.equal(cancelled.upcoming, undefined);
+    // Sat 13 Feb, the cancelled change's day: $456.00, 3 months, under the new name.
+    await sold(clockAt('2027-02-13T18:00:00.000Z'), shown(45_600, 8, 3));
+
+    const paid = await Promise.all(bought.map((id) => chargeOf(id)));
+    assert.deepEqual(
+      paid.map((c) => [c.amountCents, c.creditsCount, c.expiryMonths]),
+      [
+        [45_600, 8, 1],
+        [45_600, 8, 3],
+        [45_600, 8, 3],
+        [45_600, 8, 3],
+      ],
+    );
+    const rows = await db.select().from(creditPackages).where(eq(creditPackages.key, ITEM81_KEY));
+    assert.deepEqual([...new Set(rows.map((r) => r.priceCents))], [45_600], 'no row of the key sells another price');
+    assert.equal(rows.filter((r) => r.effectiveTo === null).length, 1, 'one open row');
+  },
+);

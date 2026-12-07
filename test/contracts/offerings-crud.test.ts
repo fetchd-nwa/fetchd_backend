@@ -9,6 +9,7 @@ import type {
   ApiErrorEnvelope,
   CreditPackageWire,
   PackageChangedDetails,
+  PackageTermsChangedDetails,
   RetiredStaffCreditPackageWire,
   StaffCreditPackageWire,
   StaffMeWire,
@@ -33,7 +34,9 @@ import {
   FIXTURE_STAFF_PRINCIPAL,
   SKIP_WHEN_NO_DB,
   makeContractApp,
+  makeLogCapture,
   registerFixtureHooks,
+  type LogCapture,
 } from './_harness.js';
 import { clearOrderRows } from './_orderFixture.js';
 import { waitForBlockedBackends } from './_poolFixture.js';
@@ -101,8 +104,8 @@ function shopApp(now = FIXTURE_NOW): App {
   return app;
 }
 
-function ownerApp(now = FIXTURE_NOW) {
-  const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
+function ownerApp(now = FIXTURE_NOW, capture?: LogCapture) {
+  const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL, capture);
   const stripe = makeStripeStub();
   stripe.setIntentsCreatedAt(now());
   registerCreditPackagesRoute(app, { authenticate, stripe, now });
@@ -694,6 +697,197 @@ test(
   },
 );
 
+/**
+ * A raw connection holding the fixture card's row `FOR UPDATE`: a purchase's tx1 reads its pack,
+ * then waits at the charge INSERT's foreign key to that card, still inside tx1.
+ */
+async function holdCard(): Promise<pg.Client> {
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  await client.query('BEGIN');
+  await client.query('SELECT id FROM payment_methods WHERE id = $1 FOR UPDATE', [
+    FIXTURE_IDS.paymentMethod1Id,
+  ]);
+  return client;
+}
+
+async function releaseCard(client: pg.Client): Promise<void> {
+  await client.query('ROLLBACK').catch(() => undefined);
+  await client.end();
+}
+
+/** Whether `p` settles within `ms`. */
+async function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let done = false;
+  void p.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  const until = Date.now() + ms;
+  while (!done && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  return done;
+}
+
+const intentsOf = (stripe: ReturnType<typeof makeStripeStub>): number =>
+  stripe.calls.filter((c) => c.method === 'createUnconfirmedPaymentIntent').length;
+
+test(
+  'B11b (§16 OF2; the Opus seat`s P07e): the straddle with the DELETE second: a purchase at 00:00:05 CDT Thu 18 Jun has read the $480.00 row that began selling at 00:00; a Cancel price change whose transaction reads Wed 17 Jun waits for it, then answers 409 package_changed; she pays $480.00 on that row, and nothing pages a human',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await schedule(KEY, { price_cents: 48_000 });
+    const [, s] = await rowsOf(KEY);
+    assert.ok(s);
+    // Shanthi's sheet, read at 23:59:59 CDT Wed 17 Jun: $456.00 selling, $480.00 from the 18th.
+    const lastSecond = instant(`${D}T04:59:59.000Z`);
+    const version = (await staffPack(KEY, 'fayetteville', lastSecond)).version;
+    const before = await rowsOf(KEY);
+    const capture = makeLogCapture();
+    const { app, stripe } = ownerApp(instant(`${D}T05:00:05.000Z`), capture);
+
+    const hold = await holdCard();
+    let bought: Promise<Response> | undefined;
+    let cancel: Promise<Response> | undefined;
+    let cancelWaited = false;
+    try {
+      bought = buy(app, KEY, { total: 48_000, credits: 8, months: 1 });
+      await waitForBlockedBackends(1);
+      cancel = patch(staffApp(FIXTURE_MANAGER_PRINCIPAL, lastSecond), KEY, {
+        price_cents: 45_600,
+        credits: 8,
+        expected_version: version,
+      });
+      cancelWaited = !(await settlesWithin(cancel, 1_500));
+    } finally {
+      await releaseCard(hold);
+    }
+    const [purchase, cancelled] = await Promise.all([bought, cancel]);
+
+    assert.equal(purchase.statusCode, 201, `her purchase: ${purchase.body}`);
+    refused(cancelled, 409, 'package_changed');
+    const errorLines = capture.lines.filter((l) => (l.level as number) >= 50).map((l) => l.msg);
+    assert.deepEqual(errorLines, [], 'no error-level line: nothing pages a human');
+    assert.equal(cancelWaited, true, 'the DELETE waited for the purchase that read the row');
+    const [charge] = await db
+      .select({ amountCents: charges.amountCents, packageId: charges.packageId })
+      .from(charges)
+      .where(eq(charges.id, (purchase.json() as { charge_id: string }).charge_id));
+    assert.deepEqual(charge, { amountCents: 48_000, packageId: s.id }, '$480.00, on the row selling on the 18th');
+    assert.equal(intentsOf(stripe), 1);
+    assert.deepEqual(await rowsOf(KEY), before, 'the cancel changed nothing');
+  },
+);
+
+test(
+  'B11c (§16 OF2; the Opus seat`s P06, P07a, P07b): the purchase`s KEY SHARE holds up no other write: while a purchase that read Fayetteville 2x Weekly at $456.00 is held in tx1, a Lasts edit, a price scheduled and Stop selling each answer at once; released, she pays the $456.00, 8 credits and 1 month she read, on that row',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const [l] = await rowsOf(KEY);
+    assert.ok(l);
+    const { app, stripe } = ownerApp();
+    const writes: Array<{ what: string; send: () => Promise<Response> }> = [
+      { what: 'Lasts 1 → 2', send: () => patch(staffApp(), KEY, { expiry_months: 2 }) },
+      {
+        what: '$480.00 from 18 Jun',
+        send: async () =>
+          patch(staffApp(), KEY, { price_cents: 48_000, expected_version: await versionOf(KEY) }),
+      },
+      { what: 'Stop selling', send: () => retire(staffApp(), KEY) },
+    ];
+
+    const hold = await holdCard();
+    let bought: Promise<Response> | undefined;
+    try {
+      bought = buy(app, KEY, { total: 45_600, credits: 8, months: 1 });
+      await waitForBlockedBackends(1);
+      for (const { what, send } of writes) {
+        const sent = send();
+        assert.equal(await settlesWithin(sent, 5_000), true, `${what} never waits on a purchase`);
+        const res = await sent;
+        assert.equal(res.statusCode, 200, `${what}: ${res.body}`);
+      }
+    } finally {
+      await releaseCard(hold);
+    }
+    const purchase = await bought;
+    assert.equal(purchase.statusCode, 201, purchase.body);
+    const [charge] = await db
+      .select({
+        amountCents: charges.amountCents,
+        creditsCount: charges.creditsCount,
+        expiryMonths: charges.expiryMonths,
+        packageId: charges.packageId,
+      })
+      .from(charges)
+      .where(eq(charges.id, (purchase.json() as { charge_id: string }).charge_id));
+    assert.deepEqual(charge, { amountCents: 45_600, creditsCount: 8, expiryMonths: 1, packageId: l.id });
+    assert.equal(intentsOf(stripe), 1);
+    refused(await buy(ownerApp().app, KEY, { total: 45_600, credits: 8, months: 2 }), 404, 'not_found');
+  },
+);
+
+async function ownerChargeCount(): Promise<number> {
+  const rows = await db.select({ id: charges.id }).from(charges).where(eq(charges.ownerId, FIXTURE_IDS.ownerId));
+  return rows.length;
+}
+
+test(
+  'B11d (§16 OF2b, EP-137): the straddle with the cancel mid-commit: its DELETE of the $480.00 row is not committed when a purchase at 00:00:05 CDT Thu 18 Jun reads by key; the read waits, finds that row gone, reads once more and finds $456.00 re-opened: shown $480.00 she is told 422 package_terms_changed with $456.00 and pays nothing; shown $456.00 she pays it on that row; never a 404 for a pack on sale',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const atMidnight = instant(`${D}T05:00:05.000Z`);
+    for (const shown of [48_000, 45_600]) {
+      await schedule(KEY, { price_cents: 48_000 });
+      const [l, s] = await rowsOf(KEY);
+      assert.ok(l && s);
+      assert.equal(s.effectiveFrom, D);
+      const chargesBefore = await ownerChargeCount();
+      const capture = makeLogCapture();
+      const { app, stripe } = ownerApp(atMidnight, capture);
+      // Shanthi's Cancel price change, written by hand so it can be held before its COMMIT: the
+      // rows the planner's T2 writes (the scheduled row deleted, the selling row re-opened).
+      const cancel = new pg.Client({ connectionString: process.env.DATABASE_URL });
+      await cancel.connect();
+      let bought: Promise<Response> | undefined;
+      try {
+        await cancel.query('BEGIN');
+        await cancel.query('DELETE FROM credit_packages WHERE id = $1', [s.id]);
+        await cancel.query('UPDATE credit_packages SET effective_to = NULL WHERE id = $1', [l.id]);
+        bought = buy(app, KEY, { total: shown, credits: 8, months: 1 });
+        await waitForBlockedBackends(1);
+        await cancel.query('COMMIT');
+      } finally {
+        await cancel.end();
+      }
+      const res = await bought;
+      const errorLines = capture.lines.filter((x) => (x.level as number) >= 50).map((x) => x.msg);
+      assert.deepEqual(errorLines, [], `shown ${shown}: nothing pages a human`);
+
+      if (shown === 48_000) {
+        refused(res, 422, 'package_terms_changed');
+        const details = (res.json() as ApiErrorEnvelope).error.details as PackageTermsChangedDetails;
+        assert.equal(details.kind, 'package_terms_changed');
+        assert.deepEqual(
+          [details.package.key, details.package.price_cents, details.package.credits, details.package.expiry_months],
+          [KEY, 45_600, 8, 1],
+          'the terms on sale now',
+        );
+        assert.equal('upcoming' in details.package, false, 'the cancelled change is gone');
+        assert.equal(await ownerChargeCount(), chargesBefore, 'nothing charged');
+        assert.equal(stripe.calls.length, 0, 'no Stripe call');
+      } else {
+        assert.equal(res.statusCode, 201, res.body);
+        const [charge] = await db
+          .select({ amountCents: charges.amountCents, packageId: charges.packageId })
+          .from(charges)
+          .where(eq(charges.id, (res.json() as { charge_id: string }).charge_id));
+        assert.deepEqual(charge, { amountCents: 45_600, packageId: l.id }, '$456.00 on the re-opened row');
+        assert.equal(intentsOf(stripe), 1);
+      }
+    }
+  },
+);
+
 // ── B12 ─────────────────────────────────────────────────────────────────────────────
 
 test(
@@ -851,7 +1045,7 @@ async function expectAnswer(
 }
 
 test(
-  'B14: each role under each hand-edit list: create and stop are owner and manager; a name or price PATCH is owner and manager after the editor guard; Lasts follows the list; a mixed body needs both; GET /me says the same',
+  'B14: each role under each hand-edit list: create and stop are owner and manager; a name, Popular or price PATCH is owner and manager after the editor guard; Lasts follows the list; a mixed body needs both; GET /me says the same',
   SKIP_WHEN_NO_DB,
   async () => {
     let n = 0;
@@ -884,8 +1078,13 @@ test(
             ownerOrManager ? { status: 200 } : { status: 403, code: 'forbidden' },
           );
 
-          // A price PATCH and a name PATCH: the editor guard, then owner or manager.
-          for (const body of [{ price_cents: 48_000 }, { label: `Fayetteville 2x B14 ${n}` }]) {
+          // A price, a name and a Popular PATCH: the editor guard, then owner or manager (§16 OF5 (b):
+          // a trainer on the list who sends `{is_popular}` alone is refused, as for a name).
+          for (const body of [
+            { price_cents: 48_000 },
+            { label: `Fayetteville 2x B14 ${n}` },
+            { is_popular: !(await staffPack(KEY)).is_popular },
+          ]) {
             await expectAnswer(
               `${who} PATCH ${Object.keys(body)[0]}`,
               async () => patch(app, KEY, { ...body, expected_version: await versionOf(KEY) }),

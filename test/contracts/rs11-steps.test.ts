@@ -172,14 +172,31 @@ async function offeringsStepShape(client: pg.Client): Promise<string[]> {
   const triggers = await client.query<{ def: string }>(
     `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgname = 'credit_packages_terms_fixed'`,
   );
+  // §16 OF1: the rehearsal's privilege step (no function the group creates is EXECUTE-able by an
+  // API role, PUBLIC's default grant included) and the table comment its fingerprint reads.
+  const execute = await client.query<{ role: string; can: boolean }>(
+    `SELECT r AS role, has_function_privilege(r, p.oid, 'EXECUTE') AS can
+       FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'public']) AS r
+      WHERE p.proname = 'credit_packages_terms_fixed'
+      ORDER BY 1`,
+  );
+  const comment = await client.query<{ text: string | null }>(
+    `SELECT obj_description('public.credit_packages'::regclass, 'pg_class') AS text`,
+  );
   return [
     ...columns.rows.map((r) => `column ${r.t}.${r.c} ${r.d} null=${r.n} default=${r.def}`),
     ...constraints.rows.map((r) => `constraint ${r.name}: ${r.def}`),
     ...indexes.rows.map((r) => `index ${r.def}`),
     ...functions.rows.map((r) => `function ${r.name} ${r.body}`),
+    ...execute.rows.map((r) => `execute ${r.role}=${r.can}`),
     ...triggers.rows.map((r) => `trigger ${r.def}`),
+    `comment ${comment.rows[0]?.text ?? '<none>'}`,
   ];
 }
+
+/** The table's comment before M5.41 (base schema.sql), which the step's reversal puts back. */
+const COMMENT_BEFORE_M541 =
+  'Effective-dated catalog of purchasable credit packages: each row names one campus, program and tier, and a key names one campus. Repricing or retiring closes effective_to; an expiry_months edit opens a new row, or corrects a row opened that same Chicago day in place. Never edit a price.';
 
 test("M5.41 runs inside the runner's transaction (no header directive)", () => {
   const parsed = parseStep(OFFERINGS_STEP, fs.readFileSync(OFFERINGS_STEP_PATH));
@@ -190,7 +207,7 @@ test("M5.41 runs inside the runner's transaction (no header directive)", () => {
 });
 
 test(
-  "B19: M5.41 replayed onto a database without it gives back schema.sql's column, CHECK, index, function and trigger, name for name",
+  "B19: M5.41 replayed onto a database without it gives back schema.sql's column, CHECK, index, function (EXECUTE-able by no API role, nor PUBLIC), trigger and table comment, name for name",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -204,18 +221,28 @@ test(
           'constraint credit_packages_created_by_staff_id_fkey:',
           'index CREATE',
           'function credit_packages_terms_fixed',
+          'execute anon=false',
+          'execute authenticated=false',
+          'execute public=false',
           'trigger CREATE',
+          'comment Effective-dated',
         ],
         born.join('\n'),
       );
+      assert.match(born.at(-1) ?? '', /written once \(trigger credit_packages_terms_fixed\)/);
       // The reversal the step's header names.
       await client.query(`
         DROP TRIGGER credit_packages_terms_fixed ON credit_packages;
         DROP FUNCTION credit_packages_terms_fixed();
         DROP INDEX credit_packages_one_open_row_uidx;
         ALTER TABLE credit_packages DROP COLUMN created_by_staff_id;
-        ALTER TABLE charges DROP COLUMN expiry_months`);
-      assert.deepEqual(await offeringsStepShape(client), [], 'the reversal left part of the step');
+        ALTER TABLE charges DROP COLUMN expiry_months;
+        COMMENT ON TABLE credit_packages IS '${COMMENT_BEFORE_M541}'`);
+      assert.deepEqual(
+        await offeringsStepShape(client),
+        [`comment ${COMMENT_BEFORE_M541}`],
+        'the reversal left part of the step',
+      );
       await client.query(fs.readFileSync(OFFERINGS_STEP_PATH, 'utf8'));
       assert.deepEqual(await offeringsStepShape(client), born);
     });
