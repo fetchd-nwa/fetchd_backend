@@ -31,6 +31,9 @@ import { LOCATION_SLUGS } from '../db/schema/schema.js';
  * `location` (its `target_location`) so the app can label it; a school-wide row
  * carries none. Staff write announcements through `/staff/announcements`
  * (`staffAnnouncements.ts`), and each write bumps this read's cache generation.
+ * Since 9.3.0-pre.8 a row that takes sign-ups carries `signup` (its state and
+ * capacity, item 66); the count and her own sign-up are read fresh at
+ * `/announcements/:id/signup` (`announcementSignups.ts`), never from this cache.
  */
 
 const LOCATION_VALUES = LOCATION_SLUGS;

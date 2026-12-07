@@ -27,7 +27,7 @@ import { unlinkMatching } from './redisPattern.js';
  *
  * | Cached entity              | Key shape                                | Invalidating mutation (Day#)     | Idiom                                                       |
  * |----------------------------|------------------------------------------|----------------------------------|-------------------------------------------------------------|
- * | Announcements feed         | `ann:v{gen}:{location\|all}`, `gen` = `ann:gen` | staff POST, PATCH, DELETE `/staff/announcements` (item 82) | `postCommit: bumpAnnouncements` — `bumpGeneration('ann:gen', 'ann:v*')`, then UNLINK the pre-item-82 `ann:{all,fayetteville,bentonville}` (never `ann:*`: it would take `ann:gen`) |
+ * | Announcements feed         | `ann:v{gen}:{location\|all}`, `gen` = `ann:gen` | staff POST, PATCH, DELETE `/staff/announcements` (item 82; a sign-up's state and capacity ride these writes, item 66) | `postCommit: bumpAnnouncements` — `bumpGeneration('ann:gen', 'ann:v*')`, then UNLINK the pre-item-82 `ann:{all,fayetteville,bentonville}` (never `ann:*`: it would take `ann:gen`). A family's sign-up (`/announcements/:id/signup`) is never cached and never bumps |
  * | Group-class catalog list   | `groupclasses:catalog`                   | catalog edit (Day 19 portal)     | `invalidatePattern('groupclasses:*')` (also drops per-key)  |
  * | Group-class by key         | `groupclasses:byKey:{classKey}`          | catalog edit (Day 19 portal)     | (covered by `groupclasses:*` wipe above)                    |
  * | Group-class prereqs        | `groupclasses:prereqs:{classKey}`        | prereq-options edit (Day 19)     | (covered by `groupclasses:*` wipe above)                    |

@@ -2744,8 +2744,41 @@ CREATE TABLE announcements (
   target_location text REFERENCES locations(slug),      -- NULL = all locations
   is_pinned      boolean NOT NULL DEFAULT false,        -- Public Pups always-show
   created_at     timestamptz NOT NULL DEFAULT now(),
-  expired_at     timestamptz                            -- NULL = live (unpublish = expire)
+  expired_at     timestamptz,                           -- NULL = live (unpublish = expire)
+  -- M5.42 (her item 66, wire 9.3.0-pre.8; designs/o-announce-signup.md §2.6): a Class or Event
+  -- announcement may take sign-ups. A list for staff: no money, no credits, no class seat.
+  signup_state    text NOT NULL DEFAULT 'none',         -- 'none' | 'open' | 'closed'
+  signup_capacity integer,                              -- dogs; NULL = no limit
+  created_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,  -- who posted; NULL before M5.42
+  CONSTRAINT announcements_signup_state_check
+    CHECK (signup_state IN ('none', 'open', 'closed')),
+  -- A capacity only on a sign-up; lowering it below the count is allowed (the routes refuse nothing).
+  CONSTRAINT announcements_signup_capacity_check
+    CHECK (signup_capacity IS NULL OR (signup_capacity BETWEEN 1 AND 500 AND signup_state <> 'none')),
+  -- Class and Event only, and never on a deep-linked (seeded report-style) row.
+  CONSTRAINT announcements_signup_kind_check
+    CHECK (signup_state = 'none' OR (category IN ('class', 'event') AND deep_link_path IS NULL))
 );
+
+-- M5.42 (her item 66): one row per signed-up dog, so the capacity counts dogs and the partial
+-- unique index stops one dog twice. A withdrawal, or a dog dropped from her sign-up, expires the
+-- row. A row COUNTS only while it, its dog and its owner are live (`liveSignup`,
+-- src/db/repositories/announcementSignupsRepository.ts): a dog or owner is soft-expired in the
+-- product, so the CASCADEs below fire only on a hard delete (a test teardown), as on event_rsvps.
+-- Announcements are never hard-deleted, so that FK has none.
+CREATE TABLE announcement_signups (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  announcement_id uuid NOT NULL REFERENCES announcements(id),
+  owner_id        uuid NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+  dog_id          uuid NOT NULL REFERENCES dogs(id) ON DELETE CASCADE,
+  signed_up_at    timestamptz NOT NULL DEFAULT now(),  -- a kept dog keeps hers across a change
+  expired_at      timestamptz                          -- NULL = live; withdraw = expire
+);
+REVOKE ALL ON announcement_signups FROM anon, authenticated;
+CREATE UNIQUE INDEX announcement_signups_live_dog_uidx
+  ON announcement_signups (announcement_id, dog_id) WHERE expired_at IS NULL;
+CREATE INDEX announcement_signups_live_owner_idx
+  ON announcement_signups (announcement_id, owner_id) WHERE expired_at IS NULL;
 
 CREATE TABLE device_tokens (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2888,7 +2921,9 @@ BEGIN
     -- M5.07: the cxl tables, stored only but audited (design §3.8).
     'cancellation_policy_settings','cancellation_global_settings',
     -- M5.39: a save overwrites that week's words, and the log keeps the ones it replaced.
-    'class_meetings'
+    'class_meetings',
+    -- M5.42: a withdrawal or a dropped dog expires a sign-up row; the log keeps it.
+    'announcement_signups'
   ]) LOOP
     EXECUTE format(
       'CREATE TRIGGER %I_audit AFTER UPDATE OR DELETE ON %I
@@ -3290,6 +3325,7 @@ COMMENT ON TABLE  notifications                  IS 'Delivered in-app notificati
 COMMENT ON TABLE  scheduled_notifications        IS 'Worker queue of pushes/notifications to emit at or after a time (boarding 24h check, booking reminders, report-published). dedupe_key makes enqueue idempotent.';
 COMMENT ON TABLE  notification_dogs              IS 'Dogs a notification is about; drives the stacked-avatar in the bell row.';
 COMMENT ON TABLE  announcements                  IS 'School-wide (optionally city-targeted) home-screen announcements; is_pinned keeps recurring ones (Public Pups) always visible.';
+COMMENT ON TABLE announcement_signups IS 'A family''s dog on an announcement''s sign-up list (M5.42, item 66): one live row per (announcement, dog); a withdrawal expires it. Counted only while the row, its dog and its owner are live. A list for staff: no money, no credits, no seat. Audited.';
 COMMENT ON TABLE  device_tokens                  IS 'Registered Expo push tokens per owner/device for outbound push; revoked token = expire.';
 COMMENT ON TABLE  audit_log                      IS 'Append-only history: the OLD row (JSONB) of every UPDATE/DELETE on soft-expire tables. Makes "nothing is ever lost, even edits" true. Never edited or pruned.';
 COMMENT ON VIEW   owner_credit_balance           IS 'Derived per-(owner,location,mode,tier) credit balance over the append-only ledger; counts only LIVE lots (lot_is_live, M4.08).';

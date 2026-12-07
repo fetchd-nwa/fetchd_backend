@@ -5,6 +5,7 @@ import { registerAuth } from './auth/plugin.js';
 import { registerCors } from './lib/cors.js';
 import { registerAuthWebhook } from './routes/authWebhook.js';
 import { registerAgreementsRoute } from './routes/agreements.js';
+import { registerAnnouncementSignupsRoute } from './routes/announcementSignups.js';
 import { registerAnnouncementsRoute } from './routes/announcements.js';
 import { registerAvailabilityRoute } from './routes/availability.js';
 import { registerBookingOrdersRoute } from './routes/bookingOrders.js';
@@ -181,6 +182,7 @@ export function buildApp(): FastifyInstance {
   registerEventsRoute(app); // [auth] — catalog reads (owner+staff); rsvps owner-only
   registerNotificationsRoute(app); // [auth] — owner-only
   registerAnnouncementsRoute(app); // [auth] — catalog (owner + staff)
+  registerAnnouncementSignupsRoute(app); // [auth] — family sign-up (item 66)
   registerPaymentMethodsRoute(app); // [auth] — owner-only
   registerDeviceTokensRoute(app); // [auth] — owner-only (Day-18c push registration)
   registerInvoicesRoute(app); // [auth, $] — Day-15 invoice settlement

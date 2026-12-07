@@ -10,25 +10,37 @@ import type {
   DeleteStaffAnnouncementResponse,
   GetStaffAnnouncementsQuery,
   PatchStaffAnnouncementRequest,
+  PatchStaffAnnouncementSignupInput,
   PostStaffAnnouncementRequest,
   StaffAnnouncementCtaInput,
+  StaffAnnouncementSignupInput,
+  StaffAnnouncementSignupListWire,
   StaffAnnouncementWire,
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { peekCompletedIdempotency } from '../db/idempotency.js';
+import { lockAnnouncement } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
+import { announcementSignupsRepository } from '../db/repositories/announcementSignupsRepository.js';
 import {
   announcementsRepository,
   bumpAnnouncements,
   type AnnouncementColumns,
+  type AnnouncementInsert,
   type AnnouncementPatch,
+  type AnnouncementRow,
 } from '../db/repositories/announcementsRepository.js';
 import { groupClassesRepository } from '../db/repositories/groupClassesRepository.js';
 import { groupClassKey, LOCATION_SLUGS } from '../db/schema/schema.js';
-import { toStaffAnnouncementWire } from '../lib/announcementWire.js';
+import type { Tx } from '../db/tx.js';
+import {
+  toStaffAnnouncementSignupListWire,
+  toStaffAnnouncementWire,
+} from '../lib/announcementWire.js';
 import { ApiError } from '../lib/errors.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import { pgTimestampToIso } from '../lib/pgTimestamp.js';
+import { requireStaff as narrowToStaff } from '../lib/principalNarrows.js';
 import { uuidId } from '../lib/uuidId.js';
 import { parseOrThrow } from '../lib/zodIssues.js';
 
@@ -36,7 +48,8 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * `GET /staff/announcements?state=` · `POST /staff/announcements` ·
  * `PATCH /staff/announcements/:id` · `DELETE /staff/announcements/:id` `[staff]` — staff
  * create, read, edit, pin and remove announcements (item 82, wire 9.3.0-pre.5; design
- * `designs/o-announce-signup.md` §2.1-§2.5).
+ * `designs/o-announce-signup.md` §2.1-§2.5). `GET /staff/announcements/:id/signups` `[staff]`
+ * and the `signup` on each write and row: item 66 (wire 9.3.0-pre.8; §2.7, §2.10).
  *
  * Any staff role (§2.1, D1): an announcement moves no money. The guard is a preHandler,
  * so a family is 403 before anything she sent is read.
@@ -65,6 +78,19 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * The idempotency claim is on the key alone and the endpoint is the route pattern, so the
  * PATCH and DELETE `requestHash` carries the id: one key sent to a second row must not
  * replay the first row's answer.
+ *
+ * **Sign-ups (item 66).** A Class or Event announcement with no deep link may take sign-ups
+ * (D16; the DB's `announcements_signup_kind_check` is the floor): `POST` sets both keys,
+ * `PATCH` only the keys sent, so a capacity edit never reopens a closed sign-up (L2); on a row
+ * with none, a `PATCH` adds one (open unless sent, no limit unless sent). A capacity below the
+ * count is allowed and removes nobody (D12). Every `PATCH` and `DELETE` takes
+ * `lockAnnouncement` FIRST and reads the live count under it (M4, D25), so it sees every
+ * sign-up committed before it: `signup: null` while anyone is signed up is 409 (close it
+ * instead, D17), and so is a `target_location` that CHANGES to one campus (M2, D23; AM1:
+ * re-sending the value it holds is no change; widening to both is allowed). A staff write
+ * changes the family read's `signup`, so it bumps the cache like any other write; a family's
+ * sign-up never does. Every `POST` stores who posted it (`created_by_staff_id`, D5). No money
+ * moves (§2.8).
  */
 
 const STAFF_ANNOUNCEMENT_CATEGORIES = ['urgent', 'team', 'class', 'event', 'promo'] as const;
@@ -123,6 +149,27 @@ const messageSchema = z
   .regex(NO_CONTROL_CHARACTER_BUT_LINES, CONTROL_CHARACTER);
 const locationSchema = z.enum(LOCATION_SLUGS).nullable();
 
+// D9: a sign-up's capacity is 1-500 dogs, or none (no limit).
+const SIGNUP_CAPACITY_MAX = 500;
+const signupStateSchema = z.enum(['open', 'closed']);
+const signupCapacitySchema = z.number().int().min(1).max(SIGNUP_CAPACITY_MAX).nullable();
+
+/** `POST`'s sign-up: both keys (`StaffAnnouncementSignupInput`). */
+const postSignupSchema = z
+  .object({ state: signupStateSchema, capacity: signupCapacitySchema })
+  .strict();
+
+/** `PATCH`'s sign-up: the keys sent change, at least one (`PatchStaffAnnouncementSignupInput`). */
+const patchSignupSchema = z
+  .object({ state: signupStateSchema.optional(), capacity: signupCapacitySchema.optional() })
+  .strict()
+  .refine((signup) => Object.keys(signup).length > 0, {
+    message: 'name at least one sign-up field to change',
+  });
+
+/** The categories that may take sign-ups (D16). */
+const SIGNUP_CATEGORIES: ReadonlySet<AnnouncementRow['category']> = new Set(['class', 'event']);
+
 const postBodySchema = z
   .object({
     category: categorySchema,
@@ -131,6 +178,7 @@ const postBodySchema = z
     target_location: locationSchema,
     is_pinned: z.boolean().optional(),
     cta: ctaSchema.optional(),
+    signup: postSignupSchema.optional(),
   })
   .strict();
 
@@ -142,6 +190,7 @@ const patchBodySchema = z
     target_location: locationSchema.optional(),
     is_pinned: z.boolean().optional(),
     cta: ctaSchema.nullable().optional(),
+    signup: patchSignupSchema.nullable().optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, {
@@ -170,6 +219,12 @@ export type PatchStaffAnnouncementBodyConformance = Expect<
 export type GetStaffAnnouncementsQueryConformance = Expect<
   Equal<z.input<typeof listQuerySchema>, GetStaffAnnouncementsQuery>
 >;
+export type StaffAnnouncementSignupConformance = Expect<
+  Equal<z.input<typeof postSignupSchema>, StaffAnnouncementSignupInput>
+>;
+export type PatchStaffAnnouncementSignupConformance = Expect<
+  Equal<z.input<typeof patchSignupSchema>, PatchStaffAnnouncementSignupInput>
+>;
 
 type PostBody = z.infer<typeof postBodySchema>;
 type PatchBody = z.infer<typeof patchBodySchema>;
@@ -187,7 +242,32 @@ export function registerStaffAnnouncementsRoute(
     async (request): Promise<StaffAnnouncementWire[]> => {
       const { state } = parseOrThrow(listQuerySchema, request.query, 'query');
       const rows = await announcementsRepository.findForStaff(state ?? 'live');
-      return rows.map(toStaffAnnouncementWire);
+      const counts = await announcementSignupsRepository.countsByAnnouncementIds(
+        rows.filter((row) => row.signupState !== 'none').map((row) => row.id),
+      );
+      return rows.map((row) => toStaffAnnouncementWire(row, counts.get(row.id)));
+    },
+  );
+
+  // --- GET /staff/announcements/:id/signups (item 66) ----------------------------------
+  // Any staff role; a removed announcement keeps its list. Families in the order of their
+  // earliest counted dog; every name and number passes the one live rule. Read fresh.
+  app.get(
+    '/staff/announcements/:id/signups',
+    { preHandler: [authHook, requireStaff] },
+    async (request): Promise<StaffAnnouncementSignupListWire> => {
+      const { id } = parseOrThrow(idParamSchema, request.params, 'path');
+      const announcement = await announcementsRepository.findSignupById(id);
+      if (announcement === undefined) {
+        throw new ApiError('not_found', `announcement ${id} not found`);
+      }
+      const rows = await announcementSignupsRepository.listCounted(id);
+      return toStaffAnnouncementSignupListWire({
+        announcementId: id,
+        state: announcement.signupState,
+        capacity: announcement.signupCapacity,
+        rows,
+      });
     },
   );
 
@@ -198,6 +278,7 @@ export function registerStaffAnnouncementsRoute(
     async (request, reply): Promise<StaffAnnouncementWire> => {
       const principal = requirePrincipal(request);
       const body = parseOrThrow(postBodySchema, request.body, 'body');
+      if (body.signup !== undefined) assertSignupKind(body.category, null);
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       const endpoint = 'POST /staff/announcements';
       const requestHash = hashRequestBody(body);
@@ -227,8 +308,11 @@ export function registerStaffAnnouncementsRoute(
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
-          const row = await announcementsRepository.insertTx(tx, columnsOfPost(body));
-          return { status: 201, body: toStaffAnnouncementWire(row) };
+          const row = await announcementsRepository.insertTx(
+            tx,
+            columnsOfPost(body, staffIdOf(principal)),
+          );
+          return { status: 201, body: toStaffAnnouncementWire(row, undefined) };
         },
       );
       reply.code(outcome.status);
@@ -270,16 +354,28 @@ export function registerStaffAnnouncementsRoute(
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
-          const category = await announcementsRepository.lockLiveCategoryTx(tx, id);
-          if (category === 'report') assertReportEdit(body);
-          const row = await announcementsRepository.patchLiveTx(tx, id, patchOf(body));
-          if (row === undefined) {
-            throw new ApiError(
+          const notEditable = () =>
+            new ApiError(
               'not_found',
               `announcement ${id} not found, or removed (a removed announcement is not editable)`,
             );
+          // M4: the row first; every decision on the sign-up count below is read under it.
+          const locked = await lockAnnouncement(tx, id);
+          if (locked === undefined || locked.expiredAt !== null) throw notEditable();
+          if (locked.category === 'report') assertReportEdit(body);
+          const signup = signupPatchOf(locked, body.signup);
+          const signupState = signup.signupState ?? locked.signupState;
+          if (signupState !== 'none') {
+            assertSignupKind(body.category ?? locked.category, locked.deepLinkPath);
           }
-          return { status: 200, body: toStaffAnnouncementWire(row) };
+          await assertNoOneStranded(tx, locked, body);
+          const row = await announcementsRepository.patchLiveTx(tx, id, {
+            ...patchOf(body),
+            ...signup,
+          });
+          if (row === undefined) throw notEditable();
+          const counts = await announcementSignupsRepository.countsByAnnouncementIds([id], tx);
+          return { status: 200, body: toStaffAnnouncementWire(row, counts.get(id)) };
         },
       );
       return outcome.body;
@@ -306,7 +402,9 @@ export function registerStaffAnnouncementsRoute(
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
-          const removed = await announcementsRepository.removeTx(tx, id);
+          // M4: the row first, so a sign-up racing the removal waits and then reads it removed.
+          const locked = await lockAnnouncement(tx, id);
+          const removed = locked === undefined ? undefined : await announcementsRepository.removeTx(tx, id);
           if (removed === undefined) {
             throw new ApiError('not_found', `announcement ${id} not found`);
           }
@@ -381,6 +479,86 @@ function assertReportEdit(body: PatchBody): void {
   }
 }
 
+// ---- the sign-up (item 66) ------------------------------------------------------------------
+
+/**
+ * A sign-up only on a Class or Event announcement with no deep link (D16): the routes' 400, of
+ * which `announcements_signup_kind_check` is the floor. A category change away from Class or
+ * Event while the row takes sign-ups is the same 400.
+ */
+function assertSignupKind(category: AnnouncementRow['category'], deepLinkPath: string | null): void {
+  if (!SIGNUP_CATEGORIES.has(category)) {
+    throw new ApiError(
+      'bad_request',
+      `invalid body: signup: sign-ups are for Class and Event announcements only (this one is '${category}'; remove its sign-up first to change it)`,
+    );
+  }
+  if (deepLinkPath !== null) {
+    throw new ApiError(
+      'bad_request',
+      'invalid body: signup: an announcement that opens a deep link cannot take sign-ups',
+    );
+  }
+}
+
+/**
+ * The two staff edits that would act on families already signed up, refused while anyone is
+ * (409 `conflict`), the count read under the caller's `lockAnnouncement` (M4):
+ *   - `signup: null` would leave counted sign-ups on a row that takes none (D17: close it);
+ *   - a `target_location` that CHANGES to one campus would move a place she holds to a campus
+ *     she never chose, untold (M2, D23). Widening to both campuses is allowed, and re-sending
+ *     the campus it holds is no change (AM1).
+ */
+async function assertNoOneStranded(
+  tx: Tx,
+  locked: Pick<AnnouncementRow, 'id' | 'signupState' | 'targetLocation'>,
+  body: PatchBody,
+): Promise<void> {
+  const removesSignup = body.signup === null && locked.signupState !== 'none';
+  const narrowsCampus =
+    body.target_location !== undefined &&
+    body.target_location !== null &&
+    body.target_location !== locked.targetLocation;
+  if (!removesSignup && !narrowsCampus) return;
+  if ((await announcementSignupsRepository.countDogs(locked.id, tx)) === 0) return;
+  if (removesSignup) {
+    throw new ApiError(
+      'conflict',
+      `announcement ${locked.id}: families have signed up, so its sign-up cannot be removed; close it instead`,
+    );
+  }
+  throw new ApiError(
+    'conflict',
+    `announcement ${locked.id}: families have signed up, so its campus can only change to both campuses (null); post a new announcement instead`,
+  );
+}
+
+/**
+ * The sign-up columns a PATCH writes: only the keys sent (L2, D6), so a capacity edit never
+ * re-sends, and never reopens, the state. On a row that takes none, a sign-up is added: open
+ * unless sent, no limit unless sent. `null` removes it.
+ */
+function signupPatchOf(
+  locked: Pick<AnnouncementRow, 'signupState'>,
+  signup: PatchBody['signup'],
+): Pick<AnnouncementPatch, 'signupState' | 'signupCapacity'> {
+  if (signup === undefined) return {};
+  if (signup === null) return { signupState: 'none', signupCapacity: null };
+  if (locked.signupState === 'none') {
+    return { signupState: signup.state ?? 'open', signupCapacity: signup.capacity ?? null };
+  }
+  const columns: Pick<AnnouncementPatch, 'signupState' | 'signupCapacity'> = {};
+  if (signup.state !== undefined) columns.signupState = signup.state;
+  if (signup.capacity !== undefined) columns.signupCapacity = signup.capacity;
+  return columns;
+}
+
+/** Who posted it (D5): the staff id the route's principal carries (its guard admits staff alone). */
+function staffIdOf(principal: ReturnType<typeof requirePrincipal>): string {
+  narrowToStaff(principal, 'post an announcement');
+  return principal.staffId;
+}
+
 // ---- body → columns -------------------------------------------------------------------------
 
 /**
@@ -401,15 +579,18 @@ function ctaColumns(
   return { ctaLabel: cta.label, ctaKind: cta.kind, ctaTarget: cta.target };
 }
 
-function columnsOfPost(body: PostBody): AnnouncementColumns {
-  return {
+function columnsOfPost(body: PostBody, staffId: string): AnnouncementInsert {
+  const columns: AnnouncementColumns = {
     category: body.category,
     title: body.title,
     body: storedMessage(body.body),
     targetLocation: body.target_location,
     isPinned: body.is_pinned ?? false,
     ...ctaColumns(body.cta),
+    signupState: body.signup?.state ?? 'none',
+    signupCapacity: body.signup?.capacity ?? null,
   };
+  return { ...columns, createdByStaffId: staffId };
 }
 
 /** Only the keys sent: a key absent is a column left as it is (SA4). */

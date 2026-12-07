@@ -58,6 +58,9 @@ beforeEach(async () => {
   await invalidatePattern('ann:*');
 });
 afterEach(async () => {
+  // Sign-ups first: announcements are never hard-deleted in the product, so a sign-up's FK to
+  // its announcement has no cascade (item 66).
+  await db.execute(sql`DELETE FROM announcement_signups`);
   await db.execute(
     sql`DELETE FROM announcements WHERE id <> ALL(${sql.param(FIXTURE_ANNOUNCEMENT_IDS)}::uuid[])`,
   );
@@ -165,9 +168,21 @@ function without(value: object, ...keys: string[]): Record<string, unknown> {
   return copy;
 }
 
-/** What the family's read carries of a staff row: the staff-only keys dropped. */
+/**
+ * What the family's read carries of a staff row: the staff-only keys dropped, and of a sign-up
+ * only its state and capacity (item 66: the counts are never on her cached read).
+ */
 function familyShape(row: StaffAnnouncementWire): Record<string, unknown> {
-  return without(row, 'target_location', 'is_pinned', 'created_at', 'removed_at');
+  const shape = without(
+    row,
+    'target_location',
+    'is_pinned',
+    'created_at',
+    'removed_at',
+    'created_by_staff_id',
+  );
+  if (row.signup !== undefined) shape['signup'] = without(row.signup, 'dogs_signed_up', 'families');
+  return shape;
 }
 
 // ---- SA1 ----------------------------------------------------------------------------------
@@ -214,6 +229,7 @@ test(
       ...times,
       target_location: null,
       is_pinned: true,
+      created_by_staff_id: FIXTURE_IDS.staffShanthiId,
     });
     assert.deepStrictEqual(s, {
       id: s.id,
@@ -224,8 +240,10 @@ test(
       location: 'fayetteville',
       target_location: 'fayetteville',
       is_pinned: false,
+      created_by_staff_id: FIXTURE_IDS.staffAmberId,
     });
     assert.equal(c.location, 'bentonville');
+    assert.equal(c.created_by_staff_id, FIXTURE_IDS.staffDonavanId);
     assert.equal(c.target_location, 'bentonville');
 
     const staff = await staffList();
@@ -988,5 +1006,353 @@ test(
     const cleared = await patch(AMBER, row.id, { body: '\u200B ' });
     assert.equal(cleared.statusCode, 200, cleared.body);
     assert.deepStrictEqual(cleared.json(), without(row, 'body'), 'a blank message clears it');
+  },
+);
+
+// ---- Part 2 (item 66): the sign-up a staff write sets, and who posted ------------------------
+//
+// Design `designs/o-announce-signup.md` §2.7, §4 SU9, SU9b, SU16, SU17, §12 AM1. The family here
+// is the fixture family (Waffles, `dog1Id`; Lola, `dog2Id`).
+
+const WAFFLES = FIXTURE_IDS.dog1Id;
+const LOLA = FIXTURE_IDS.dog2Id;
+
+function familySignUp(id: string, dogIds: string[]): Promise<Answer> {
+  return send(FAMILY, 'POST', `/announcements/${id}/signup`, { dog_ids: dogIds });
+}
+
+async function signedUp(id: string, dogIds: string[] = [WAFFLES]): Promise<void> {
+  const res = await familySignUp(id, dogIds);
+  assert.equal(res.statusCode, 200, res.body);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Whether `answer` is still unanswered after `ms`. */
+async function stillPendingAfter(ms: number, answer: Promise<unknown>): Promise<boolean> {
+  const first = await Promise.race([
+    answer.then(
+      () => 'answered',
+      () => 'answered',
+    ),
+    sleepMs(ms).then(() => 'pending'),
+  ]);
+  return first === 'pending';
+}
+
+/**
+ * A hand-held transaction (SU16): it takes `lockAnnouncement` and inserts the family's sign-up,
+ * then holds both until `release`. Started from a function of its own, so the pool guard reads
+ * its opener as this test file.
+ */
+async function holdLockWithSignup(
+  announcementId: string,
+  dogId: string,
+): Promise<{ release: () => Promise<void> }> {
+  const { lockAnnouncement } = await import('../../src/db/locks.js');
+  const { withTransaction } = await import('../../src/db/tx.js');
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let locked!: () => void;
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  const held = withTransaction(async (tx) => {
+    await lockAnnouncement(tx, announcementId);
+    await tx.execute(
+      sql`INSERT INTO announcement_signups (announcement_id, owner_id, dog_id)
+          VALUES (${announcementId}::uuid, ${FIXTURE_IDS.ownerId}::uuid, ${dogId}::uuid)`,
+    );
+    locked();
+    await gate;
+  });
+  await Promise.race([isLocked, held]);
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      open();
+      await held;
+    },
+  };
+}
+
+test(
+  'SU9 a sign-up is Class or Event only (400), both keys on POST; PATCH changes only the keys sent (a capacity edit keeps a closed sign-up closed); signup:null is 409 while anyone is signed up',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // POST: Class and Event only, both keys, capacity 1..500 dogs or null.
+    const rowsBefore = await announcementCount();
+    const refusedPosts: Array<[string, Record<string, unknown>]> = [
+      ['on Team', { category: 'team', signup: { state: 'open', capacity: 8 } }],
+      ['on Urgent', { category: 'urgent', signup: { state: 'open', capacity: null } }],
+      ['on an Offer', { category: 'promo', signup: { state: 'closed', capacity: 8 } }],
+      ['without capacity', { category: 'class', signup: { state: 'open' } }],
+      ['without state', { category: 'class', signup: { capacity: 8 } }],
+      ['capacity 0', { category: 'class', signup: { state: 'open', capacity: 0 } }],
+      ['capacity 501', { category: 'event', signup: { state: 'open', capacity: 501 } }],
+      ['capacity 2.5', { category: 'event', signup: { state: 'open', capacity: 2.5 } }],
+      ["state 'none'", { category: 'class', signup: { state: 'none', capacity: null } }],
+      ['an unknown key', { category: 'class', signup: { state: 'open', capacity: 8, waitlist: true } }],
+      ['signup null', { category: 'class', signup: null }],
+    ];
+    for (const [name, extra] of refusedPosts) {
+      const res = await post(AMBER, { title: 'Agility Foundations', target_location: null, ...extra });
+      assert.equal(res.statusCode, 400, `POST ${name}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', name);
+    }
+    assert.equal(await announcementCount(), rowsBefore, 'no refused post wrote a row');
+
+    const event = await create({
+      category: 'event',
+      title: 'Puppy social Saturday',
+      signup: { state: 'open', capacity: 500 },
+    });
+    assert.deepStrictEqual(event.signup, {
+      state: 'open',
+      capacity: 500,
+      dogs_signed_up: 0,
+      families: 0,
+    });
+    const unlimited = await create({
+      category: 'class',
+      title: 'Agility Foundations',
+      signup: { state: 'closed', capacity: null },
+    });
+    assert.deepStrictEqual(unlimited.signup, { state: 'closed', dogs_signed_up: 0, families: 0 });
+
+    // PATCH on a row that is not Class or Event, or that has a deep link: 400, row unchanged.
+    const team = await create({ category: 'team', title: 'Holiday hours' });
+    const linkedId = randomUUID();
+    await db.execute(
+      sql`INSERT INTO announcements (id, category, title, deep_link_path)
+          VALUES (${linkedId}::uuid, 'class', ${'Group Manners 1'}, ${'/classes/manners-1'})`,
+    );
+    const refusedPatches: Array<[string, string, Record<string, unknown>]> = [
+      ['a sign-up on Team', team.id, { signup: { capacity: 8 } }],
+      ['a closed sign-up on Team', team.id, { signup: { state: 'closed' } }],
+      ['a sign-up on a deep-linked row', linkedId, { signup: { state: 'open' } }],
+      ['an empty signup', event.id, { signup: {} }],
+      ['capacity 0', event.id, { signup: { capacity: 0 } }],
+      ['an unknown signup key', event.id, { signup: { state: 'open', waitlist: true } }],
+      ['Event to Team while it takes sign-ups', event.id, { category: 'team' }],
+      ['Class to Offer while closed', unlimited.id, { category: 'promo' }],
+      ['Team with a sign-up', team.id, { category: 'team', signup: { state: 'open' } }],
+    ];
+    for (const [name, id, payload] of refusedPatches) {
+      const before = (await staffList()).find((r) => r.id === id);
+      const res = await patch(AMBER, id, payload);
+      assert.equal(res.statusCode, 400, `PATCH ${name}: ${res.body}`);
+      assert.equal(errorCode(res), 'bad_request', name);
+      assert.deepStrictEqual((await staffList()).find((r) => r.id === id), before, `${name}: unchanged`);
+    }
+
+    // On a row with none, a sign-up is added: state open unless sent, capacity none unless sent.
+    const added = await patch(AMBER, team.id, { category: 'class', signup: { capacity: 8 } });
+    assert.equal(added.statusCode, 200, added.body);
+    assert.deepStrictEqual((added.json() as StaffAnnouncementWire).signup, {
+      state: 'open',
+      capacity: 8,
+      dogs_signed_up: 0,
+      families: 0,
+    });
+    const classRow = await create({ category: 'class', title: 'Manners 2 in February' });
+    const addedClosed = await patch(AMBER, classRow.id, { signup: { state: 'closed' } });
+    assert.equal(addedClosed.statusCode, 200, addedClosed.body);
+    assert.deepStrictEqual((addedClosed.json() as StaffAnnouncementWire).signup, {
+      state: 'closed',
+      dogs_signed_up: 0,
+      families: 0,
+    });
+
+    // L2: a capacity edit on a closed sign-up leaves it closed; {capacity:null} lifts the limit.
+    const recapped = await patch(AMBER, unlimited.id, { signup: { capacity: 5 } });
+    assert.equal(recapped.statusCode, 200, recapped.body);
+    assert.deepStrictEqual((recapped.json() as StaffAnnouncementWire).signup, {
+      state: 'closed',
+      capacity: 5,
+      dogs_signed_up: 0,
+      families: 0,
+    });
+    const lifted = await patch(AMBER, unlimited.id, { signup: { capacity: null } });
+    assert.deepStrictEqual((lifted.json() as StaffAnnouncementWire).signup, {
+      state: 'closed',
+      dogs_signed_up: 0,
+      families: 0,
+    });
+    const reopened = await patch(AMBER, unlimited.id, { signup: { state: 'open' } });
+    assert.deepStrictEqual((reopened.json() as StaffAnnouncementWire).signup, {
+      state: 'open',
+      dogs_signed_up: 0,
+      families: 0,
+    });
+
+    // With a live sign-up: removing it is 409 conflict (close it instead), a category change
+    // away is 400, and a capacity below the count is allowed and removes nobody.
+    await signedUp(event.id, [WAFFLES, LOLA]);
+    const removeRefused = await patch(AMBER, event.id, { signup: null });
+    assert.equal(removeRefused.statusCode, 409, removeRefused.body);
+    assert.equal(errorCode(removeRefused), 'conflict');
+    const awayRefused = await patch(AMBER, event.id, { category: 'team', signup: null });
+    assert.equal(awayRefused.statusCode, 409, awayRefused.body);
+    const below = await patch(AMBER, event.id, { signup: { capacity: 1 } });
+    assert.equal(below.statusCode, 200, below.body);
+    assert.deepStrictEqual((below.json() as StaffAnnouncementWire).signup, {
+      state: 'open',
+      capacity: 1,
+      dogs_signed_up: 2,
+      families: 1,
+    });
+    const { rows: live } = await db.execute<{ n: string }>(
+      sql`SELECT count(*)::text AS n FROM announcement_signups
+           WHERE announcement_id = ${event.id} AND expired_at IS NULL`,
+    );
+    assert.equal(live[0]?.n, '2', 'nobody removed');
+
+    // Without one: signup:null removes it (200), the field is gone from both reads, and the
+    // category may then change; signup:null on a row with none is no change.
+    const withdrawn = await send(FAMILY, 'DELETE', `/announcements/${event.id}/signup`);
+    assert.equal(withdrawn.statusCode, 200, withdrawn.body);
+    const removed = await patch(AMBER, event.id, { signup: null, category: 'team' });
+    assert.equal(removed.statusCode, 200, removed.body);
+    const removedRow = removed.json() as StaffAnnouncementWire;
+    assert.equal('signup' in removedRow, false);
+    assert.equal(removedRow.category, 'team');
+    assert.equal('signup' in ((await familyRead()).find((r) => r.id === event.id) ?? {}), false);
+    const again = await patch(AMBER, event.id, { signup: null });
+    assert.equal(again.statusCode, 200, again.body);
+  },
+);
+
+test(
+  'SU9b while anyone is signed up the campus only widens to both (409 conflict otherwise); re-sending the same campus is no change (AM1); with no one signed up any change is 200',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const fay = await create({
+      category: 'class',
+      title: 'Agility Foundations — new class in January',
+      target_location: 'fayetteville',
+      signup: { state: 'open', capacity: 3 },
+    });
+    await signedUp(fay.id, [WAFFLES, LOLA]);
+
+    const toBentonville = await patch(AMBER, fay.id, { target_location: 'bentonville' });
+    assert.equal(toBentonville.statusCode, 409, toBentonville.body);
+    assert.equal(errorCode(toBentonville), 'conflict');
+    assert.equal(
+      (await staffList()).find((r) => r.id === fay.id)?.target_location,
+      'fayetteville',
+      'unchanged',
+    );
+    const withTitle = await patch(AMBER, fay.id, {
+      title: 'Agility Foundations (Jan 12)',
+      target_location: 'bentonville',
+    });
+    assert.equal(withTitle.statusCode, 409, withTitle.body);
+    assert.equal((await staffList()).find((r) => r.id === fay.id)?.title, fay.title, 'refused whole');
+
+    // AM1: the value it holds, re-sent (an editor that sends the whole form), is no change.
+    const same = await patch(AMBER, fay.id, {
+      title: 'Agility Foundations (Jan 12)',
+      target_location: 'fayetteville',
+    });
+    assert.equal(same.statusCode, 200, same.body);
+    assert.equal((same.json() as StaffAnnouncementWire).title, 'Agility Foundations (Jan 12)');
+
+    // A closed sign-up still holds its places.
+    await patch(AMBER, fay.id, { signup: { state: 'closed' } });
+    const closedMove = await patch(AMBER, fay.id, { target_location: 'bentonville' });
+    assert.equal(closedMove.statusCode, 409, closedMove.body);
+
+    // Widening to both campuses is allowed; from both, narrowing to one is refused.
+    const widened = await patch(AMBER, fay.id, { target_location: null });
+    assert.equal(widened.statusCode, 200, widened.body);
+    assert.equal((widened.json() as StaffAnnouncementWire).target_location, null);
+    const narrowed = await patch(AMBER, fay.id, { target_location: 'fayetteville' });
+    assert.equal(narrowed.statusCode, 409, narrowed.body);
+    assert.equal(errorCode(narrowed), 'conflict');
+
+    // With no one signed up, any change.
+    const out = await send(FAMILY, 'DELETE', `/announcements/${fay.id}/signup`);
+    assert.equal(out.statusCode, 200, out.body);
+    for (const target of ['bentonville', 'fayetteville', null, 'bentonville'] as const) {
+      const res = await patch(AMBER, fay.id, { target_location: target });
+      assert.equal(res.statusCode, 200, `to ${String(target)}: ${res.body}`);
+    }
+  },
+);
+
+test(
+  "SU16 a staff PATCH locks the announcement before it counts: a sign-up committing while it waits is counted (signup:null and a re-target are 409)",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    for (const [name, payload] of [
+      ['signup: null', { signup: null }],
+      ['a re-target', { target_location: 'bentonville' }],
+    ] as const) {
+      const row = await create({
+        category: 'class',
+        title: `Agility Foundations (${name})`,
+        target_location: 'fayetteville',
+        signup: { state: 'open', capacity: 3 },
+      });
+      const held = await holdLockWithSignup(row.id, WAFFLES);
+      const answers: Promise<Answer>[] = [];
+      try {
+        const amber = patch(AMBER, row.id, payload);
+        answers.push(amber);
+        assert.equal(await stillPendingAfter(1000, amber), true, `${name}: waits on the lock`);
+        await held.release();
+        const res = await amber;
+        assert.equal(res.statusCode, 409, `${name}: ${res.body}`);
+        assert.equal(errorCode(res), 'conflict', name);
+      } finally {
+        await held.release();
+        await Promise.allSettled(answers);
+      }
+      const after = (await staffList()).find((r) => r.id === row.id);
+      assert.deepStrictEqual(
+        after?.signup,
+        { state: 'open', capacity: 3, dogs_signed_up: 1, families: 1 },
+        `${name}: the sign-up stands`,
+      );
+      assert.equal(after?.target_location, 'fayetteville', `${name}: the campus stands`);
+    }
+  },
+);
+
+test(
+  'SU17 every staff POST stores who posted it and the staff row carries it; an edit by another keeps it; a row posted before it carries none',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const byTrainer = await post(TRAINER, {
+      category: 'event',
+      title: 'Puppy social Saturday',
+      target_location: 'bentonville',
+    });
+    assert.equal(byTrainer.statusCode, 201, byTrainer.body);
+    const row = byTrainer.json() as StaffAnnouncementWire;
+    assert.equal(row.created_by_staff_id, FIXTURE_IDS.staffDonavanId);
+    const { rows } = await db.execute<{ created_by_staff_id: string | null }>(
+      sql`SELECT created_by_staff_id::text FROM announcements WHERE id = ${row.id}`,
+    );
+    assert.equal(rows[0]?.created_by_staff_id, FIXTURE_IDS.staffDonavanId, 'stored');
+
+    const edited = await patch(SHANTHI, row.id, { title: 'Puppy social Sunday' });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal((edited.json() as StaffAnnouncementWire).created_by_staff_id, FIXTURE_IDS.staffDonavanId);
+    assert.equal(
+      (await staffList()).find((r) => r.id === row.id)?.created_by_staff_id,
+      FIXTURE_IDS.staffDonavanId,
+    );
+
+    const fixtureRow = (await staffList()).find((r) => r.id === FIXTURE_IDS.announcement1Id);
+    assert.ok(fixtureRow);
+    assert.equal('created_by_staff_id' in fixtureRow, false, 'omitted when NULL');
+
+    const family = (await familyRead()).find((r) => r.id === row.id);
+    assert.ok(family);
+    assert.equal('created_by_staff_id' in family, false, 'never on the family read');
   },
 );

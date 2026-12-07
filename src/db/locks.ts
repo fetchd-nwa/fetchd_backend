@@ -1,5 +1,5 @@
 import { eq, sql, type SQL } from 'drizzle-orm';
-import { charges, cohorts, events, type LocationKey } from './schema/schema.js';
+import { announcements, charges, cohorts, events, type LocationKey } from './schema/schema.js';
 import type { Tx } from './tx.js';
 
 /**
@@ -150,6 +150,14 @@ import type { Tx } from './tx.js';
  * trainer's staff row, `FOR SHARE` → the trainer. They take no dog and no capacity lock, and no
  * holder of `trainer:` reaches for an earlier lock, so nothing crosses. A suggested Board & Train
  * takes the dogs, as its approve does. Pinned on real connections by `trainer-lock-order.test.ts`.
+ *
+ * An announcement's row ({@link lockAnnouncement}, `FOR UPDATE`; item 66) is taken by every write
+ * to its sign-ups and every staff edit or removal of it: claim → the announcement row, then reads
+ * and writes of `announcement_signups` alone. A sign-up's insert also asks `KEY SHARE` of her dog
+ * and owner rows (the FK re-check), which no `FOR NO KEY UPDATE` or `FOR SHARE` on a dog conflicts
+ * with, and no holder of a dog or owner row lock reaches for an announcement. Nothing inserts a
+ * sign-up row before it holds the announcement, so no transaction holds the `KEY SHARE` that insert
+ * takes on the announcement while it asks `FOR UPDATE` of it (the invoice's lesson above).
  */
 
 /**
@@ -332,6 +340,27 @@ export async function lockEvent(
   eventId: string,
 ): Promise<typeof events.$inferSelect | undefined> {
   const [row] = await tx.select().from(events).where(eq(events.id, eventId)).for('update');
+  return row;
+}
+
+/**
+ * Row-lock an announcement for the duration of the transaction (item 66; design
+ * o-announce-signup §2.7 M4): a family's sign-up and withdrawal, and every staff edit and
+ * removal, take it first and read the live sign-up count under it. Two families racing for the
+ * last place are served one at a time, and a staff decision on the count (removing the sign-up,
+ * moving its campus) sees every sign-up committed before it. Returns the locked row, or
+ * `undefined` when the id names none. Soft-expire is NOT filtered: a removed announcement still
+ * takes a withdrawal, and each caller judges a removed row itself.
+ */
+export async function lockAnnouncement(
+  tx: Tx,
+  announcementId: string,
+): Promise<typeof announcements.$inferSelect | undefined> {
+  const [row] = await tx
+    .select()
+    .from(announcements)
+    .where(eq(announcements.id, announcementId))
+    .for('update');
   return row;
 }
 

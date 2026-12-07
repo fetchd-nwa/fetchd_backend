@@ -1982,6 +1982,11 @@ export const announcements = pgTable("announcements", {
 	isPinned: boolean("is_pinned").default(false).notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	expiredAt: timestamp("expired_at", { withTimezone: true, mode: 'string' }),
+	// M5.42 (item 66): the sign-up a staff write sets, and who posted. CHECK
+	// (signup_state IN ('none','open','closed')) enforces the $type at the DB.
+	signupState: text("signup_state").$type<'none' | 'open' | 'closed'>().default('none').notNull(),
+	signupCapacity: integer("signup_capacity"),
+	createdByStaffId: uuid("created_by_staff_id"),
 }, (table) => {
 	return {
 		announcementsTargetLocationFkey: foreignKey({
@@ -1989,8 +1994,47 @@ export const announcements = pgTable("announcements", {
 			foreignColumns: [locations.slug],
 			name: "announcements_target_location_fkey"
 		}),
+		announcementsCreatedByStaffIdFkey: foreignKey({
+			columns: [table.createdByStaffId],
+			foreignColumns: [staff.id],
+			name: "announcements_created_by_staff_id_fkey"
+		}).onDelete("set null"),
 		announcementsCtaKindCheck: check("announcements_cta_kind_check", sql`cta_kind = ANY (ARRAY['enroll'::text, 'route'::text, 'external'::text])`),
 		announcementsCtaAllOrNone: check("announcements_cta_all_or_none", sql`((cta_label IS NULL) AND (cta_kind IS NULL) AND (cta_target IS NULL)) OR ((cta_label IS NOT NULL) AND (cta_kind IS NOT NULL) AND (cta_target IS NOT NULL))`),
+		announcementsSignupStateCheck: check("announcements_signup_state_check", sql`signup_state = ANY (ARRAY['none'::text, 'open'::text, 'closed'::text])`),
+		announcementsSignupCapacityCheck: check("announcements_signup_capacity_check", sql`(signup_capacity IS NULL) OR ((signup_capacity >= 1) AND (signup_capacity <= 500) AND (signup_state <> 'none'::text))`),
+		announcementsSignupKindCheck: check("announcements_signup_kind_check", sql`(signup_state = 'none'::text) OR ((category = ANY (ARRAY['class'::announcement_category, 'event'::announcement_category])) AND (deep_link_path IS NULL))`),
+	}
+});
+
+// M5.42 (item 66): one row per signed-up dog on an announcement's sign-up list. A row counts
+// only while it, its dog and its owner are live (`liveSignup`, announcementSignupsRepository.ts).
+export const announcementSignups = pgTable("announcement_signups", {
+	id: uuid().defaultRandom().primaryKey().notNull(),
+	announcementId: uuid("announcement_id").notNull(),
+	ownerId: uuid("owner_id").notNull(),
+	dogId: uuid("dog_id").notNull(),
+	signedUpAt: timestamp("signed_up_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+	expiredAt: timestamp("expired_at", { withTimezone: true, mode: 'string' }),
+}, (table) => {
+	return {
+		liveDogUidx: uniqueIndex("announcement_signups_live_dog_uidx").using("btree", table.announcementId.asc().nullsLast().op("uuid_ops"), table.dogId.asc().nullsLast().op("uuid_ops")).where(sql`(expired_at IS NULL)`),
+		liveOwnerIdx: index("announcement_signups_live_owner_idx").using("btree", table.announcementId.asc().nullsLast().op("uuid_ops"), table.ownerId.asc().nullsLast().op("uuid_ops")).where(sql`(expired_at IS NULL)`),
+		announcementSignupsAnnouncementIdFkey: foreignKey({
+			columns: [table.announcementId],
+			foreignColumns: [announcements.id],
+			name: "announcement_signups_announcement_id_fkey"
+		}),
+		announcementSignupsOwnerIdFkey: foreignKey({
+			columns: [table.ownerId],
+			foreignColumns: [owners.id],
+			name: "announcement_signups_owner_id_fkey"
+		}).onDelete("cascade"),
+		announcementSignupsDogIdFkey: foreignKey({
+			columns: [table.dogId],
+			foreignColumns: [dogs.id],
+			name: "announcement_signups_dog_id_fkey"
+		}).onDelete("cascade"),
 	}
 });
 

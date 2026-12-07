@@ -25,9 +25,14 @@ import type {
  * line 1050 (Public Pups + similar always-top items pin to the top of
  * the list, then newest published).
  *
- * Item 82 (wire 9.3.0-pre.5) adds the staff writes (`insertTx`, `lockLiveCategoryTx` +
- * `patchLiveTx`, `removeTx`), the staff read (`findForStaff`, never cached) and the cache
- * generation every write bumps (`bumpAnnouncements`).
+ * Item 82 (wire 9.3.0-pre.5) adds the staff writes (`insertTx`, `patchLiveTx`, `removeTx`,
+ * each after the route's `lockAnnouncement`), the staff read (`findForStaff`, never cached) and
+ * the cache generation every write bumps (`bumpAnnouncements`).
+ *
+ * Item 66 (wire 9.3.0-pre.8, M5.42) adds the sign-up columns (`signup_state`, `signup_capacity`)
+ * to both projections, so the family's cached read carries a sign-up's state and capacity, and
+ * `created_by_staff_id` to the staff one. The sign-up rows themselves are
+ * `announcementSignupsRepository`'s, never cached.
  */
 
 export type AnnouncementRow = AnnouncementRowForWire;
@@ -44,6 +49,8 @@ const ANNOUNCEMENT_PROJECTION = {
   ctaKind: announcements.ctaKind,
   ctaTarget: announcements.ctaTarget,
   targetLocation: announcements.targetLocation,
+  signupState: announcements.signupState,
+  signupCapacity: announcements.signupCapacity,
 } as const;
 
 /** The family's projection plus what only staff read (`StaffAnnouncementWire`). */
@@ -52,6 +59,7 @@ const STAFF_ANNOUNCEMENT_PROJECTION = {
   isPinned: announcements.isPinned,
   createdAt: announcements.createdAt,
   expiredAt: announcements.expiredAt,
+  createdByStaffId: announcements.createdByStaffId,
 } as const;
 
 /**
@@ -66,7 +74,10 @@ const ANNOUNCEMENTS_TTL_SEC = 300;
 /**
  * The cached row. `targetLocation` is REQUIRED (nullable): a list cached in the
  * shape before item 82 has none, so it is refused as a stale shape and re-read
- * (`lib/cache.ts` `lookup`), never served without its `location`.
+ * (`lib/cache.ts` `lookup`), never served without its `location`. Likewise
+ * `signupState` and `signupCapacity` (item 66, §12 AM3): a list a process from
+ * before them cached under the same generation's key during a deploy overlap is
+ * refused and re-read, never served without its sign-up.
  */
 const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   id: z.string().uuid(),
@@ -79,6 +90,8 @@ const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   ctaKind: z.enum(['enroll', 'route', 'external']).nullable(),
   ctaTarget: z.string().nullable(),
   targetLocation: z.enum(LOCATION_SLUGS).nullable(),
+  signupState: z.enum(['none', 'open', 'closed']),
+  signupCapacity: z.number().int().nullable(),
 });
 const ANNOUNCEMENT_ROWS_SCHEMA = ANNOUNCEMENT_ROW_SCHEMA.array();
 
@@ -132,9 +145,16 @@ export interface AnnouncementColumns {
   ctaLabel: string | null;
   ctaKind: 'enroll' | 'external' | null;
   ctaTarget: string | null;
+  signupState: AnnouncementRow['signupState'];
+  signupCapacity: number | null;
 }
 
-/** An edit: only the columns named change. */
+/** A post: the columns, and who posted it (item 66). */
+export interface AnnouncementInsert extends AnnouncementColumns {
+  createdByStaffId: string;
+}
+
+/** An edit: only the columns named change. Who posted it never does. */
 export type AnnouncementPatch = Partial<AnnouncementColumns>;
 
 export const announcementsRepository = {
@@ -195,29 +215,36 @@ export const announcementsRepository = {
       .orderBy(desc(announcements.expiredAt), asc(announcements.id));
   },
 
+  /**
+   * One announcement by id, live or removed, with its sign-up columns and `expiredAt` (null while
+   * live): the staff sign-up list and the family's status read (item 66). `undefined` when the
+   * id names no row. Uncached: a sign-up read is never served from the cache.
+   */
+  async findSignupById(
+    id: string,
+  ): Promise<
+    (Pick<AnnouncementRow, 'signupState' | 'signupCapacity'> & { expiredAt: string | null }) | undefined
+  > {
+    const [row] = await db
+      .select({
+        signupState: announcements.signupState,
+        signupCapacity: announcements.signupCapacity,
+        expiredAt: announcements.expiredAt,
+      })
+      .from(announcements)
+      .where(eq(announcements.id, id))
+      .limit(1);
+    return row;
+  },
+
   /** A new announcement, published now (`published_at`, `created_at` default `now()`). */
-  async insertTx(tx: Tx, columns: AnnouncementColumns): Promise<StaffAnnouncementRow> {
+  async insertTx(tx: Tx, columns: AnnouncementInsert): Promise<StaffAnnouncementRow> {
     const [row] = await tx
       .insert(announcements)
       .values(columns)
       .returning(STAFF_ANNOUNCEMENT_PROJECTION);
     if (row === undefined) throw new Error('INSERT INTO announcements … RETURNING returned no row');
     return row;
-  },
-
-  /**
-   * Lock a LIVE row for the edit that follows in the same transaction (`SELECT … FOR UPDATE`)
-   * and read its category, which decides what the edit may change (a `report` row: only the
-   * pin). `undefined` when the id names no live row. A removal committed while this waits on
-   * the lock is seen: the row is re-checked and no longer live.
-   */
-  async lockLiveCategoryTx(tx: Tx, id: string): Promise<AnnouncementRow['category'] | undefined> {
-    const [row] = await tx
-      .select({ category: announcements.category })
-      .from(announcements)
-      .where(and(eq(announcements.id, id), live(announcements)))
-      .for('update');
-    return row?.category;
   },
 
   /**

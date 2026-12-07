@@ -277,6 +277,8 @@ const STAFF_FILL: Record<string, (ids: Ids) => string> = {
   '/staff/invoices/:id': (ids) => `/staff/invoices/${ids.invoice}`,
   '/staff/threads/:id/messages': (ids) => `/staff/threads/${ids.thread}/messages`,
   '/staff/cohorts/:id': () => `/staff/cohorts/${FIXTURE_IDS.cohortPuppyId}`,
+  '/staff/announcements/:id/signups': () =>
+    `/staff/announcements/${FIXTURE_IDS.announcement1Id}/signups`,
 };
 
 /**
@@ -288,6 +290,8 @@ const WRITTEN_OFF: Record<string, string> = {
   '/staff/rates/history': 'the price list over time: no family rows',
   '/staff/announcements': 'the staff announcement list: broadcast posts, no family rows',
   '/staff/credit-packages': "the offerings (item 81): the campus's credit-package catalog, no family rows",
+  '/staff/announcements/:id/signups':
+    "one announcement's sign-up list (item 66): the fixture's takes no sign-up, and A is on none",
   '/staff/settings/manifest': 'the settings registry: no family rows',
   '/staff/settings/:domain': 'one settings domain: no family rows',
   '/staff/settings/:domain/:location': "one campus's settings: no family rows",
@@ -319,6 +323,7 @@ const OTHER_FILL: Record<string, (ids: Ids) => string> = {
   '/media/:id': (ids) => `/media/${ids.owner}`,
   '/reports/:id': (ids) => `/reports/${ids.owner}`,
   '/events/:id': (ids) => `/events/${ids.owner}`,
+  '/announcements/:id/signup': (ids) => `/announcements/${ids.owner}/signup`,
   '/cohorts/:id': (ids) => `/cohorts/${ids.owner}`,
   '/threads/:id': (ids) => `/threads/${ids.owner}`,
   '/threads/:id/messages': (ids) => `/threads/${ids.owner}/messages`,
