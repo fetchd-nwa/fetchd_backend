@@ -12,6 +12,30 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.9] — 2026-12-07
+
+ADDITIVE. Her item 85, "allow CRUD for all booking types", part 2 (a private lesson, a Board & Train, one class
+meeting), on her defaults 2 and 3 (build DECISIONS 845, 1095, 1275; `designs/o-staff-book-2.md` with its §13
+amendments, adopted by the Endpoints branch, EP-46). Label provisional: written in the Endpoints branch clone on
+part 1 (pre.6); offerings (pre.7) and announcement sign-ups (pre.8) are expected to land before it; main names the
+label at landing. No migration.
+- Added `PostStaffOwnerLessonsRequest` for `POST /staff/owners/:id/lessons` (any staff role): a private lesson
+  booked at once for the family, at the trainer's lesson price fixed then, nothing charged, billed after the
+  lesson; the family told at once. 201 `BookingWire` (the staff reader).
+- Added `PostStaffOwnerBoardAndTrainRequest` for `POST /staff/owners/:id/board-and-train` (any staff role): a
+  Board & Train the school sets up, booking nothing; it waits for the family's yes as a school suggestion
+  (`'approved-awaiting-payment'` with `countered_at`, no `preferred_dates`). 201 `PendingRequestWire`.
+- Changed (behaviour, no type change) `POST /staff/bookings/:id/cancel`: it cancels one `'upcoming'` group-class
+  meeting for one dog before it starts, never the dog's first meeting of the run; nothing goes back and the dog
+  stays enrolled. The owner's `POST /bookings/:id/cancel` is unchanged (422 on a group-class row).
+- Changed (behaviour, no type change) `PATCH /requests/:id`: on a request holding no `preferred_dates`, a body
+  that names anything must carry `preferred_dates`, else 422 `invalid_payload`. No road wrote such a request
+  before this version.
+- `BookingWire.can_cancel` now also rides a group-class row on a staff read; an owner's read still omits it.
+- Comments widened: `ApiErrorCode` `'trainer_unavailable'` and `'already_requested'`, `TrainerUnavailableDetails`,
+  `PendingRequestWire.preferred_dates` (with the invariant: every request a family sends carries at least one
+  date) and `approved_dropoff_at`, `PostEnrollmentsWithdrawRequest`.
+
 ## [9.3.0-pre.8] — 2026-12-05
 
 ADDITIVE, in shape and in behaviour. Her item 66, announcement sign-ups (build DECISIONS 845, 846, her "B";

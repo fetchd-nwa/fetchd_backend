@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.8';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.9';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -303,7 +303,7 @@ export type ApiErrorCode =
   | 'evaluation_required' // booking blocked — dog(s) missing passed evaluation for gated category
   | 'already_booked' // day-program booking blocked — dog already has a live booking for (category, day)
   | 'already_enrolled' // enrollment blocked — dog already enrolled in this cohort
-  | 'already_requested' // request blocked — dog already has an open request of this category
+  | 'already_requested' // request blocked — dog already has an open request of this category (also a staff Board & Train entry, item 85)
   | 'event_full' // event RSVP blocked — live rsvp dogs + requested > events.capacity
   | 'payment_failed' // a charge did not complete — nothing it was to pay for stands
   | 'internal' // serializer fallback for any non-ApiError throw — never thrown as ApiError
@@ -343,7 +343,7 @@ export type ApiErrorCode =
   | 'alumni_credits_short' // order blocked — an alumni dog's days need her answer: buy the cheaper alumni pack, or use regular credits (9.1.0)
   | 'alumni_no_day_school' // order blocked — an alumni dog on a day-school part (9.1.0)
   | 'rate_limited' // check blocked — more than 60 `POST /booking-orders/check` calls by one owner, or one staffer on the two staff checks together, in one minute (9.1.0)
-  | 'trainer_unavailable' // a lesson suggestion, or her yes to one, blocked — the trainer already teaches then (9.3.0-pre.3)
+  | 'trainer_unavailable' // a lesson suggestion, her yes to one, or a staff lesson booking (item 85), blocked — the trainer already teaches then (9.3.0-pre.3)
   | 'capacity_override_role_required' // staff booking blocked — a trainer listed a full day to book over (9.3.0-pre.6)
   | 'package_terms_changed' // credit purchase blocked — the pack on sale differs from what the app showed, or the app said nothing and the terms changed today or yesterday (9.3.0-pre.7)
   | 'package_changed' // offerings edit blocked — the pack changed after the staffer read it (9.3.0-pre.7)
@@ -1258,7 +1258,8 @@ export interface AlumniNoDaySchoolDetails {
 
 /**
  * Rides code `trainer_unavailable` (409) — `kind` equals `code`. New 9.3.0-pre.3 (her items 55 and 103;
- * designs/approval-system-103.md R4.5). Emitted by `POST /staff/requests/:id/counter` when the trainer
+ * designs/approval-system-103.md R4.5). Emitted by `POST /staff/requests/:id/counter` and (from 9.3.0-pre.9,
+ * item 85) `POST /staff/owners/:id/lessons` when the trainer
  * already teaches a live lesson that overlaps the suggested one (a lesson ending at 10:00 does not
  * block 10:00). It names that booking and its span. `POST /requests/:id/confirm` throws the same code
  * for a lesson suggestion **with no `details`**: another family's booking is never hers to read.
@@ -2437,7 +2438,11 @@ export interface BookingWire {
   // `true` before: a started lesson or stay ends by a staff record, never by a
   // cancel. It reads the same fold and clock as the cancel's 409s, so a `true`
   // can still meet one if a check-in or the clock lands between the read and the
-  // tap: show that 409 as a refusal, never as a connection error. A pending row
+  // tap: show that 409 as a refusal, never as a connection error. From 9.3.0-pre.9, a
+  // group-class row on a STAFF read carries it too (item 85): `true` while the row is
+  // `'upcoming'`, its meeting has not started, and it is not the dog's first meeting of
+  // the run (the earliest live row of that cohort and dog); `false` otherwise. An owner's
+  // read still omits it on a group-class row. A pending row
   // is cancellable (it cancels its whole order, `BookingStatus`).
   can_cancel?: boolean;
   // One entry per dog the session was booked for, the shares cancelled alone
@@ -2669,6 +2674,10 @@ export interface PendingRequestWire {
   additional_dog_ids?: string[];
   category: ServiceCategory;
   submitted_at: string;
+  // Every request a family sends carries at least one date; a later writer (the import)
+  // must keep that. From 9.3.0-pre.9 (item 85) it is empty on a Board & Train the school
+  // entered (`POST /staff/owners/:id/board-and-train`) until she edits it; her edit must
+  // then send them (`PATCH /requests/:id`).
   preferred_dates: string[];
   notes?: PendingRequestNotesWire;
   focus: PendingRequestFocusWire;
@@ -2711,7 +2720,8 @@ export interface PendingRequestWire {
   //   `approved_trainer`: the trainer staff assigned (`staff.name`, as
   //   `TrainerWire.name`); the one she named, when she named one.
   //   `approved_dropoff_at` / `approved_pickup_at`: ISO-8601 instants. The drop-off
-  //   is one of her `preferred_dates`; the pick-up, after it, is the cue transfer
+  //   is one of her `preferred_dates` on an approval; on a suggestion it is the
+  //   school's own. The pick-up, after it, is the cue transfer
   //   session, when the dog is given back.
   //   `approved_price_cents`: the flat price fixed at approval, 200000 for the
   //   two-week program (`lib/boardTrainPricing.ts`). Nothing is paid at approval or
@@ -3123,6 +3133,82 @@ export const POST_STAFF_BOOKING_ORDERS_ERROR_DETAIL_KINDS = [
   ...PostStaffBookingOrdersErrorDetails['kind'][],
 ];
 
+// ─── Staff book a private lesson; staff enter a Board & Train (item 85; designs/o-staff-book-2.md) ────────────
+// Two routes, [staff] any role (owner, manager, trainer; STAFF-11). An owner (family) principal is 403 `forbidden`.
+// Registered beside part 1's four, with no Stripe client: neither charges, holds or reads a card.
+//   POST /staff/owners/:id/lessons          PostStaffOwnerLessonsRequest       → 201 BookingWire (the staff reader)
+//   POST /staff/owners/:id/board-and-train  PostStaffOwnerBoardAndTrainRequest → 201 PendingRequestWire (the staff reader)
+// Both need `Idempotency-Key`; the key's hash names the family (`{owner_id, body}`), so one key sent for another family
+// is 422 `idempotency_mismatch`, and a same-key replay answers the stored 201. The family is the path's `:id`, never the
+// body or the caller. New in 9.3.0-pre.9 (provisional).
+
+/**
+ * `POST /staff/owners/:id/lessons` body: a private lesson booked at once for the family `:id`, with no request from
+ * them (item 85; her default 2). Booked as a staff confirm books one: the trainer's lesson price at this moment is the
+ * booking's `quoted_price_cents`, fixed (no price is sent, and a later price change does not move it); nothing is
+ * charged and no credit is spent; it is billed after the lesson (plan unit P51). A card on file is required (the
+ * booking gates), as on every lesson; no evaluation gate (s21). The family is told at once in the staff confirm's
+ * words ("You're booked!"), queued to her phone; a cancel before it is sent takes it back. The booking carries
+ * `booked_by_staff` (staff reads). Refusals, in this order: 403 `forbidden` (an owner principal) · 400 `bad_request`
+ * (the path id; the key; the parse, `.strict()`) · 422 `invalid_payload` (a dog named twice; an address part with no
+ * visible character) · then in the transaction: 404 `not_found` (no live family `:id`) · 404 `not_found` (a dog that is
+ * not this family's live dog) · 422 `invalid_payload` (`scheduled_at` not ahead) · 422 `beyond_booking_horizon` · 422
+ * `invalid_payload` (the trainer is not a live staffer with a lesson price) · then under the dogs' locks: 404
+ * `not_found` (a dog removed since, read again) · 409 `conflict` (one of the dogs already has a live private lesson
+ * over it, with any trainer; no `details`, the sentence names that lesson) · then under the trainer's lock: 409
+ * `trainer_unavailable` (`TrainerUnavailableDetails`: the trainer teaches another lesson over it) · 422
+ * `payment_required`, `vaccine_missing`, `agreement_unsigned` (the booking gates, with their details).
+ */
+export interface PostStaffOwnerLessonsRequest {
+  lead_dog_id: string;
+  /** 0..4 more of the family's dogs, distinct, none of them the lead. */
+  additional_dog_ids?: string[];
+  /** ISO-8601 datetime with offset: ahead, and inside the booking horizon. */
+  scheduled_at: string;
+  /** Whole minutes, 15..240; omitted ⇒ 60. */
+  duration_minutes?: number;
+  /** The campus staff file it under. */
+  location: LocationKey;
+  /** A `TrainerWire.staff_id` with a `private_lesson_price_cents`. */
+  trainer_staff_id: string;
+  /** Where it happens, as the family told the school: their home, or a public spot. */
+  lesson_setting: LessonSetting;
+  /** The place, typed by staff (`StaffOwnerWire` holds no address). `LessonAddressWire`'s rules. */
+  lesson_address: LessonAddressWire;
+  /** The school's note to the family, 2000 characters at most; kept as the booking's notes. */
+  notes?: string;
+}
+
+/**
+ * `POST /staff/owners/:id/board-and-train` body: a Board & Train the school sets up for the family `:id` (item 85;
+ * her default 3). It books NOTHING: it writes a request waiting for the family's yes, shaped as a school suggestion
+ * (`'approved-awaiting-payment'` with `countered_at`, no `preferred_dates`), so her app offers her yes, other dates of
+ * her own, or withdrawing, and her yes (`POST /requests/:id/confirm` with that `countered_at`) books it at her home
+ * campus exactly as it books any suggestion. The price is the two-week program's, 200000 (`approved_price_cents`), set
+ * by the server; nothing is paid at entry or at her yes, and it is billed after the cue transfer session (plan unit
+ * P51). The booking gates run at her yes, not here. The family is told at once, queued to her phone. Until she
+ * answers, staff may suggest other dates on it (`POST /staff/requests/:id/counter`) or take it back
+ * (`POST /staff/requests/:id/deny`), as on any suggestion. Refusals, in this order: 403 `forbidden` · 400 `bad_request`
+ * (the path id; the key; the parse) · then in the transaction: 404 `not_found` (no live family `:id`) · 404
+ * `not_found` (not this family's live dog) · 422 `invalid_payload` (`dropoff_at` not ahead) · 422
+ * `beyond_booking_horizon` · 422 `invalid_payload` (the hand-back is not on a later Chicago day) · 422
+ * `invalid_payload` (the trainer is not a live staffer who takes Board & Train) · then under the dog's lock: 404
+ * `not_found` (the dog removed since, read again) · 422 `already_requested` (`AlreadyRequestedDetails`: the dog has an
+ * open Board & Train request) · 422 `invalid_payload` (the dog has a stay booked over these dates).
+ */
+export interface PostStaffOwnerBoardAndTrainRequest {
+  /** One dog: a Board & Train is single-dog. */
+  dog_id: string;
+  /** ISO-8601 datetime with offset: ahead, and inside the booking horizon. */
+  dropoff_at: string;
+  /** ISO-8601 datetime with offset, on a later Chicago day than `dropoff_at`: the cue transfer session. */
+  pickup_at: string;
+  /** A `TrainerWire.staff_id` with `board_and_train: true`. */
+  trainer_staff_id: string;
+  /** The school's note to the family, 2000 characters at most; she reads it as "From the school". */
+  notes?: string;
+}
+
 /**
  * `POST /booking-orders`' two size bounds (9.1.0; designs/credits-joint-booking.md §3.1
  * "Bounds"), exported so that the phone's pre-check (§11 L3) and the server read one number.
@@ -3530,6 +3616,10 @@ export interface PostRequestsRequest {
  * Board & Train approved again) takes the edit too: it is saved, the suggestion and every `approved_*` field
  * are cleared, and the request is `'submitted'` again. A body that names nothing (`{}`) changes nothing and
  * answers 200 with the request as it was. An approval with no `countered_at` is still 409.
+ *
+ * From 9.3.0-pre.9 (item 85): on a request holding no `preferred_dates` (a Board & Train the school
+ * entered), a body that names anything must carry `preferred_dates`, else 422 `invalid_payload`, so her
+ * edit never leaves a request with no dates. `{}` still answers 200 with the request as it was.
  */
 export interface PatchRequestsRequest {
   preferred_dates?: string[];
@@ -3940,6 +4030,16 @@ export interface PostStaffBookingsDogsSendHomeRequest {
  * a staff record (plan unit P51), never by a $0 cancel. Before its start the
  * cancel is accepted and moves $0, with no credit and no money (nothing was
  * charged). `BookingWire.can_cancel` reads the same instant.
+ *
+ * From 9.3.0-pre.9 (item 85) this route, and only this one, cancels ONE meeting of a group class for one
+ * dog: the row's `'upcoming'` meeting, before it starts, unless it is the dog's first meeting of the run
+ * (409 `conflict`: the class's payment is filed under that row). Nothing goes back: no money and no
+ * credit (s26), the dog stays enrolled and keeps the seat, and the family is told. Under the cohort's
+ * lock, so it serialises with an enrolment and a withdraw. Refusals after the plain read's 404, in order:
+ * 404 `not_found` (the row or its class gone since; a class row with no run) · 409 `conflict` (already
+ * cancelled) · 409 `conflict` (not `'upcoming'`) · 409 `conflict` (started) · 409 `conflict` (the dog's
+ * first meeting). The owner's `POST /bookings/:id/cancel` still answers 422 `invalid_payload` for a
+ * group-class row.
  */
 export interface PostStaffBookingsCancelRequest {
   reason?: string;
@@ -5733,8 +5833,9 @@ export interface PostEnrollmentsRequest {
  *
  *  Documented, not fixed: once that window closes, NO code path can unenroll or
  *  refund a dog — the guard's "staff can still cancel via the portal" is not
- *  true today, and per-booking cancel rejects `category='group-class'` in both
- *  the owner and the staff route (R23 @ …:58; DISCREPANCIES.md:68-73). */
+ *  true: from 9.3.0-pre.9 the staff route cancels one meeting at a time (never the
+ *  first, never the seat, no money; item 85), and nothing withdraws the dog (plan
+ *  unit P29) (R23 @ …:58; DISCREPANCIES.md:68-73). */
 export interface PostEnrollmentsWithdrawRequest {
   dog_id: string;
 }
