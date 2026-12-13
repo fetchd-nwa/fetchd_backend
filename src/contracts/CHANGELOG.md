@@ -17,8 +17,8 @@ where one exists.
 ADDITIVE. Her item 85, "allow CRUD for all booking types", part 2 (a private lesson, a Board & Train, one class
 meeting), on her defaults 2 and 3 (build DECISIONS 845, 1095, 1275; `designs/o-staff-book-2.md` with its §13
 amendments, adopted by the Endpoints branch, EP-46). Label provisional: written in the Endpoints branch clone on
-part 1 (pre.6); offerings (pre.7) and announcement sign-ups (pre.8) are expected to land before it; main names the
-label at landing. No migration.
+part 1 (pre.6); offerings (pre.7) and announcement sign-ups (pre.8) landed before it; main names the label at
+landing. No migration.
 - Added `PostStaffOwnerLessonsRequest` for `POST /staff/owners/:id/lessons` (any staff role): a private lesson
   booked at once for the family, at the trainer's lesson price fixed then, nothing charged, billed after the
   lesson; the family told at once. 201 `BookingWire` (the staff reader).
@@ -40,8 +40,7 @@ label at landing. No migration.
 
 ADDITIVE, in shape and in behaviour. Her item 66, announcement sign-ups (build DECISIONS 845, 846, her "B";
 `designs/o-announce-signup.md` Part 2 and §12, adopted by the Endpoints branch, EP-14). Builds on 9.3.0-pre.5
-(Part 1). Label provisional: written in the Endpoints branch clone; main names the label at landing (pre.5, pre.6
-and pre.7 are the branch's other provisional labels).
+(Part 1). Landed as 9.3.0-pre.8 by main (Session 12.52, 2026-12-13; backend v1/build `0546d9b`).
 - Added `AnnouncementSignupState`, `AnnouncementSignupWire`, `AnnouncementSignupStatusWire`,
   `PostAnnouncementSignupRequest`, `DeleteAnnouncementSignupResponse`, `StaffAnnouncementSignupInput`,
   `PatchStaffAnnouncementSignupInput` and `StaffAnnouncementSignupListWire`, for `GET`, `POST`,
@@ -62,7 +61,7 @@ and pre.7 are the branch's other provisional labels).
 
 ADDITIVE BY TYPE; TWO NAMED BEHAVIOUR CHANGES. Her item 81, "offerings should have a edit, create, delete - basic
 crud" (build DECISIONS 1095, 1275; `designs/o-offerings-crud.md` with its §14 and §15 amendments, adopted by the
-Endpoints branch, EP-37). Label provisional: written in the Endpoints branch clone; main names the label at landing.
+Endpoints branch, EP-37). Landed as 9.3.0-pre.7 by main (Session 12.52, 2026-12-13; backend v1/build `a10637d`).
 - Added `GET /staff/credit-packages` (`GetStaffCreditPackagesQuery`; any staff role), `POST /staff/credit-packages`
   (`PostStaffCreditPackagesRequest`; owner and manager; sells at once) and `POST /staff/credit-packages/:key/retire`
   (`RetiredStaffCreditPackageWire`; owner and manager; closes `effective_to`, never a delete).
