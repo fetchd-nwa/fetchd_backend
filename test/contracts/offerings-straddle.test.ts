@@ -56,7 +56,9 @@ import { makeStripeStub, type StripeStub } from './_stripeStub.js';
  *   restore at the repository level, and R4c (the Opus seat r2's race), at 240 rounds.
  * - OF8: the top-up inside `POST /bookings` takes the row it chose `FOR KEY SHARE`; a row gone by then is a
  *   422 `insufficient_credits` built from one fresh read. Pins: the Fable seat r2's R2-B6, the Opus seat
- *   r2's R5/R5b with its outcome rewritten, and the cancel held mid-commit after its DELETE.
+ *   r2's R5/R5b with its outcome rewritten, the cancel held mid-commit after its DELETE, and (§18) a stop
+ *   between the top-up's read and its lock: the Opus seat r3's OO3-A through the route, the Fable seat
+ *   r3's R3-B at the repository.
  *
  * Family: the fixture owner (Maria). Staff: the fixture manager (Shanthi). Fayetteville 2x Weekly sells at
  * $456.00 (8 credits, 1 month); $480.00 saved Tue 19 May 2026 sells from Thu 18 Jun 2026, 00:00 CDT.
@@ -649,6 +651,120 @@ test(
     assert.equal(all.length, 0, 'nothing charged');
     assert.equal(stripe.calls.length, 0, 'no Stripe call');
     assert.deepEqual([...errs(capture), ...errs(staffCapture)], [], 'no error-level line');
+  },
+);
+
+/**
+ * The Opus seat r3's OO3-A, ported (design §18 N3): OF8's `effectiveAt(today)` on the top-up's lock read.
+ * Maria's 3-day Bentonville day-care booking tops up the Bentonville Day Care Package ($350.00 for 10) at
+ * Tue 19 May 2026 12:00 CDT. Between her top-up's catalog read and its lock, Amber (a manager; the fixture
+ * manager principal) stops selling that pack: a stop closes the row's window at today and deletes nothing,
+ * so only the date clause tells the lock the row no longer sells. Her default (DECISIONS 1095) is "delete
+ * = stop selling", at once, and the r1 brief's attack 2 asks that "a family mid-checkout on a stopped pack
+ * is refused, never charged". The interleaving is deterministic:
+ * `findLiveForProgram`'s FIRST call pauses after its read while the stop commits from the test's own
+ * context (a request opened inside tx1's async context is refused by `src/db/tx.ts` as a nested
+ * transaction, which is not what production does), then tx1 goes on to its lock.
+ */
+test(
+  'OF8 OO3-A (the Opus seat r3): Amber stops Bentonville Day Care Package between Maria`s top-up read and its lock (Tue 19 May 12:00 CDT): Maria is refused 422 from a fresh read, never charged $350.00 for a stopped pack',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const dogId = await createBookableDog(createdDogs);
+    const capture = makeLogCapture();
+    const staffCapture = makeLogCapture();
+    const { app, stripe } = ownerApp(FIXTURE_NOW, capture);
+    const dates = [futureWeekday(0), futureWeekday(1), futureWeekday(2)];
+    let stopRes: Response | undefined;
+    let calls = 0;
+    let readSeen!: () => void;
+    const sawRead = new Promise<void>((r) => (readSeen = r));
+    let goOn!: () => void;
+    const gate = new Promise<void>((r) => (goOn = r));
+    const original = catalog.creditPackagesRepository.findLiveForProgram;
+    catalog.creditPackagesRepository.findLiveForProgram = async (...args) => {
+      const rows = await original(...args);
+      calls += 1;
+      if (calls === 1 && args[1].location === 'bentonville' && args[1].mode === 'daycare') {
+        readSeen();
+        await gate;
+      }
+      return rows;
+    };
+    let res: Response;
+    try {
+      const booking = app.inject({
+        method: 'POST',
+        url: '/bookings',
+        headers: { 'idempotency-key': `os-topup-${randomUUID()}` },
+        payload: {
+          category: 'day-care',
+          lead_dog_id: dogId,
+          dates,
+          location: 'bentonville',
+          payment: {
+            kind: 'credits',
+            top_up: {
+              count: 1,
+              payment_method_id: FIXTURE_IDS.paymentMethod1Id,
+              expected_total_cents: 35_000,
+              package_key: DC10B,
+            },
+          },
+        },
+      });
+      const first = await Promise.race([
+        sawRead.then(() => 'read'),
+        booking.then(() => 'answered'),
+      ]);
+      if (first === 'read') stopRes = await stop(staffApp(FIXTURE_NOW, staffCapture), DC10B);
+      goOn();
+      res = await booking;
+    } finally {
+      goOn();
+      catalog.creditPackagesRepository.findLiveForProgram = original;
+    }
+    const booked = await db
+      .select({ id: bookings.id })
+      .from(bookings)
+      .where(eq(bookings.leadDogId, dogId));
+    const all = await ownerCharges();
+    console.log(
+      `OF8 OO3-A: reads ${calls}; stop ${stopRes?.statusCode} ${stopRes?.body.slice(0, 120)}; booking ${res.statusCode} ${res.body.slice(0, 400)}; bookings ${booked.length}; charges ${JSON.stringify(all.map((c) => [c.amountCents, c.packageId]))}; stripe ${stripe.calls.length}; rows ${(await rowsOf(DC10B)).map(window).join(' ')}; errors ${JSON.stringify([...errs(capture), ...errs(staffCapture)])}`,
+    );
+    assert.equal(stopRes?.statusCode, 200, stopRes?.body);
+    assert.equal(res.statusCode, 422, `a stopped pack was sold: ${res.body}`);
+    assert.equal(codeOf(res), 'insufficient_credits');
+    const details = (res.json() as ApiErrorEnvelope).error.details as InsufficientCreditsDetails;
+    assert.notEqual(details.alternative_package_key, DC10B, 'the stopped pack is not offered');
+    assert.equal(all.length, 0, 'nothing charged');
+    assert.equal(booked.length, 0, 'nothing booked');
+    assert.equal(stripe.calls.length, 0, 'no Stripe call');
+    assert.equal(calls, 2, 'one fresh read, never two');
+    assert.deepEqual([...errs(capture), ...errs(staffCapture)], []);
+  },
+);
+
+/**
+ * The Fable seat r3's R3-B, ported (design §18, its N1): the same clause as OO3-A, read at the repository.
+ * Shanthi stops Fayetteville 2x Weekly at Tue 19 May 2026 12:00 CDT, which closes its row at that day.
+ */
+test(
+  'OF8 R3-B (the Fable seat r3): lockLiveById answers false for a row stopped today (Fayetteville 2x Weekly stopped Tue 19 May 12:00 CDT) and true for it the day before',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const [l] = await rowsOf(KEY2X);
+    assert.ok(l);
+    const res = await stop(staffApp(FIXTURE_NOW), KEY2X);
+    assert.equal(res.statusCode, 200, res.body);
+    const [closed] = await rowsOf(KEY2X);
+    const out = await db.transaction(async (tx) => ({
+      today: await catalog.creditPackagesRepository.lockLiveById(tx, l.id, '2026-05-19'),
+      dayBefore: await catalog.creditPackagesRepository.lockLiveById(tx, l.id, '2026-05-18'),
+      unknown: await catalog.creditPackagesRepository.lockLiveById(tx, randomUUID(), '2026-05-19'),
+    }));
+    console.log(`OF8 R3-B: row ${window(closed!)}; lockLiveById ${JSON.stringify(out)}`);
+    assert.deepEqual(out, { today: false, dayBefore: true, unknown: false });
   },
 );
 

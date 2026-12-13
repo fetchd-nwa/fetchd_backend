@@ -214,7 +214,7 @@ export async function lockPools(
  * a purchase reads the row on sale, which a catalog write closes or opens but never
  * reprices (the terms trigger, M5.41).
  *
- * What a catalog write can meet (§17 OF7). The scheduled row's DELETE
+ * What a catalog write can meet (§17 OF7, narrowed by §18). The scheduled row's DELETE
  * (`creditPackagesRepository.deleteScheduled`) is the only catalog statement that can meet a
  * purchase. A purchase holds the row it buys `FOR KEY SHARE` in tx1 (`findByKey`, §16 OF2; a
  * booking's top-up, OF8), its charge and its settle's ledger and invoice rows reference that
@@ -222,14 +222,28 @@ export async function lockPools(
  * statement closes, opens or corrects a row (`NO KEY UPDATE`: the terms trigger keeps the
  * key columns fixed) and waits on none of these. The DELETE runs under a 100 ms
  * `lock_timeout`, so each lock wait is at most 100 ms, under `deadlock_timeout`, and any wait
- * answers 409 `package_changed` (the row has begun selling). So a purchase, its settle and
- * the sweeper never deadlock with a catalog write: the write always yields first, and a
- * settle waits at most about 200 ms on it.
+ * answers 409 `package_changed` (the row has begun selling). So, while the DELETE's
+ * foreign-key scans stay short, a purchase, its settle and the sweeper never deadlock with a
+ * catalog write: the write always yields first, and a settle waits on it for those scans
+ * plus at most about 200 ms.
  *
- * Two waits are not a purchase's, and are answered with the same 409, which is then false
+ * Only while those scans stay short (§18): `lock_timeout` bounds each wait, not the time the
+ * DELETE holds the row while it scans. `credit_ledger`, `charges` and `invoices` have no
+ * `package_id` index, so each foreign-key check is a sequential scan. A settle that asks for
+ * the row during them waits on the DELETE, which then waits on the settle's charge; if the
+ * scans before that wait take nearly `deadlock_timeout` (a large or cold `credit_ledger` at
+ * the selling second), the settle's deadlock check lands inside the DELETE's 100 ms wait and
+ * the settle, not the write, dies 40P01. The cure is a `package_id` index on those three
+ * tables, in a later migration that touches them; it is not built here (M5.41 unchanged).
+ *
+ * Four waits are not a purchase's, and are answered with the same 409, which is then false
  * (rare, and safe: nothing is written, and the next press works): a deploy step that holds
- * `LOCK TABLE … ACCESS EXCLUSIVE` on a table that references the row (`src/db/migrate.ts`),
- * and a hard delete of a staff row (`created_by_staff_id … ON DELETE SET NULL`).
+ * `LOCK TABLE … ACCESS EXCLUSIVE` on a table that references the row (`src/db/migrate.ts`);
+ * a hard delete of a staff row (`created_by_staff_id … ON DELETE SET NULL`); a deploy step
+ * holding a lock on `audit_log` (an index build holds SHARE, and the DELETE's audit row,
+ * written by `audit_capture()`, waits on it); and a hand-run delete or slug change on a
+ * `locations` row, which holds every pack row of that campus through its foreign key
+ * (`schema.sql:1816`).
  */
 export async function withCreditCatalogLock<T>(
   tx: Tx,
