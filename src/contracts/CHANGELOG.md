@@ -41,8 +41,8 @@ Endpoints branch, EP-37). Label provisional: written in the Endpoints branch clo
 
 ADDITIVE. Her item 85, "allow CRUD for all booking types", part 1 (day school and day care), with item 60's
 capacity override (build DECISIONS 845, 1095, 1275; `designs/o-staff-book.md` with its §13 amendments, adopted
-by the Endpoints branch, EP-25 and EP-29). Label provisional: written in the Endpoints branch clone; main names
-the label at landing.
+by the Endpoints branch, EP-25 and EP-29). Landed as 9.3.0-pre.6 by main (Session 12.46, 2026-12-12; backend
+v1/build `e9d69a8`).
 - Added `CapacityOverrideCell`, `PostStaffOwnerBookingOrdersRequest`, `PostStaffOwnerBookingOrdersResponse`,
   `PostStaffBookingsRebookRequest`, `CreditMoveWire`, `PostStaffBookingsRebookResponse`,
   `PostStaffBookingsRebookCheckResponse`, `PostStaffBookingOrdersErrorDetails` and
@@ -68,8 +68,7 @@ the label at landing.
 ADDITIVE, in shape and in behaviour. Her item 82, "announcements should have crud functionality as
 well", with item 66's "add location like fay or bentonville location" (build DECISIONS 845, 846,
 1095, 1275; `designs/o-announce-signup.md` Part 1 and §12, adopted by the Endpoints branch, EP-14).
-Label provisional: written in the Endpoints branch clone; main names the label at landing
-(9.3.0-pre.3 and pre.4 are taken).
+Landed as 9.3.0-pre.5 by main (Session 12.39, 2026-12-05; backend v1/build `88c19b9`).
 - Added `StaffAnnouncementCategory`, `StaffAnnouncementCtaInput`, `PostStaffAnnouncementRequest`,
   `PatchStaffAnnouncementRequest`, `GetStaffAnnouncementsQuery`, `StaffAnnouncementWire` and
   `DeleteStaffAnnouncementResponse`, for `GET`, `POST /staff/announcements` and `PATCH`,
