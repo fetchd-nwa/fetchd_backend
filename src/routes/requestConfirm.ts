@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { resolveAuthHook, requirePrincipal, type AuthRouteOptions } from '../auth/plugin.js';
 import type { PostRequestsConfirmRequest, PostRequestsConfirmResponse } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
-import { lockTrainer } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import { bookingsRepository } from '../db/repositories/bookingsRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
@@ -19,6 +18,7 @@ import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { ApiError } from '../lib/errors.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { lessonAddressColumnsOf, suggestedAddressOf } from '../lib/lessonAddress.js';
+import { bookLessonInTx } from '../lib/lessonBooking.js';
 import { pgTimestampToDate } from '../lib/pgTimestamp.js';
 import { requireOwner } from '../lib/principalNarrows.js';
 import {
@@ -30,7 +30,7 @@ import {
   type RequestServiceCategory,
 } from '../lib/requestServices.js';
 import { groupRequestDogs, type PendingRequestDogIds } from '../lib/requestWire.js';
-import { DEFAULT_LESSON_MINUTES, assertTrainerFree } from '../lib/trainerSchedule.js';
+import { DEFAULT_LESSON_MINUTES } from '../lib/trainerSchedule.js';
 import { uuidId } from '../lib/uuidId.js';
 import { wireManyBookings } from '../lib/wireManyBookings.js';
 import { wireOneRequest } from '../lib/wireOneRequest.js';
@@ -302,38 +302,27 @@ async function bookLesson(
   const dogIds = [dogs.lead, ...dogs.additional];
   await assertNoRemovedDog(tx, dogIds, 'yes');
 
-  const durationMinutes = row.approvedDurationMinutes ?? DEFAULT_LESSON_MINUTES;
-  await lockTrainer(tx, trainer.id);
-  await assertTrainerFree(tx, { trainer, start: scheduledAt, durationMinutes, reader: 'family' });
-  await checkBookingGates(tx, { ownerId: row.ownerId, dogIds, category: 'private-lesson' });
-
+  // The place is a pure function of the locked row: the suggested public spot, or else hers.
   const suggestedPlace = suggestedAddressOf(row);
   const place =
     suggestedPlace.lessonAddressLine1 === null
       ? { lessonSetting: row.lessonSetting, lessonAddress: lessonAddressColumnsOf(row) }
       : { lessonSetting: 'public' as const, lessonAddress: suggestedPlace };
-  const inserted = await insertBookingWithGateMapping(tx, {
+  // The core the staff lesson book shares (item 85 part 2, `lib/lessonBooking.ts`): the
+  // trainer's lock and calendar, the gates, the insert, the reminders.
+  const inserted = await bookLessonInTx(tx, {
     ownerId: row.ownerId,
-    leadDogId: dogs.lead,
-    category: 'private-lesson',
+    dogs,
+    trainer,
     scheduledAt,
+    durationMinutes: row.approvedDurationMinutes ?? DEFAULT_LESSON_MINUTES,
     location: row.approvedLocation,
+    place,
     notes: row.staffNote,
-    additionalDogIds: dogs.additional,
-    ...place,
-    trainerStaffId: trainer.id,
-    durationMinutes,
     quotedPriceCents: row.approvedPriceCents,
+    reader: 'family',
   });
-  await enqueueBookingReminders(tx, {
-    bookingId: inserted.id,
-    ownerId: row.ownerId,
-    leadDogId: dogs.lead,
-    category: 'private-lesson',
-    scheduledAt,
-    dropoffAt: null,
-  });
-  return { bookingId: inserted.id, approvedByStaffId: row.approvedByStaffId };
+  return { bookingId: inserted.bookingId, approvedByStaffId: row.approvedByStaffId };
 }
 
 function parseUuidParam(params: unknown): { id: string } {

@@ -37,15 +37,16 @@ import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import { pgTimestampToDate } from '../lib/pgTimestamp.js';
 import {
   BOARD_TRAIN_WEEKS,
+  assertHandBackLaterDay,
   assertNoRemovedDog,
   assertNoStayOverlap,
   isRequestService,
   lockRequestDogs,
   namedTrainer,
+  noteOrNone,
   trainerServes,
   type RequestServiceCategory,
 } from '../lib/requestServices.js';
-import { bucketToChicagoDate } from '../lib/chicagoDate.js';
 import {
   boardTrainApprovedNotice,
   boardTrainSuggestedNotice,
@@ -803,12 +804,8 @@ async function validateBoardTrainTerms(
     refuse(`pickup_at is required when ${ANSWERING[answer]} a board-and-train request`);
   }
   const pickupAt = new Date(body.pickup_at);
-  // A1 item 3 (wire 9.0.0 v3): at least one night, on Chicago dates (P51 divides by nights
-  // booked). It replaces "strictly after": a pick-up at or before the drop-off is on no
-  // later day either.
-  if (bucketToChicagoDate(pickupAt) <= bucketToChicagoDate(dropoffAt)) {
-    refuse('The hand-back must be on a later day than the drop-off.');
-  }
+  // A1 item 3: at least one night, on Chicago dates (`assertHandBackLaterDay`).
+  assertHandBackLaterDay(dropoffAt, pickupAt);
   const trainer = await assertTrainer(tx, body, row, 'board-and-train', answer);
   return {
     dropoffAt,
@@ -986,14 +983,6 @@ function closedNotice(
 async function namesInOrder(tx: Tx, dogs: RequestDogIds): Promise<string[]> {
   const names = await dogsRepository.findNamesByIds(dogs.allDogIds, tx);
   return dogs.allDogIds.map((id) => names.get(id)).filter((name): name is string => name !== undefined);
-}
-
-/**
- * The school's note as it is kept: trimmed, and an empty one is none. Without NULs, which Postgres
- * text cannot hold: a decline whose reason has one was 200 while the reason was dropped.
- */
-function noteOrNone(note: string | undefined): string | null {
-  return note?.replaceAll('\0', '').trim() || null;
 }
 
 // ---- helpers ---------------------------------------------------------

@@ -12,6 +12,7 @@ import type {
 import { db } from '../../src/db/client.js';
 import {
   agreementDocuments,
+  bookingDogs,
   bookings,
   dogVaccines,
   idempotencyKeys,
@@ -826,4 +827,51 @@ describe('a yes to a suggestion racing the school, on two real connections', () 
       });
     }
   }
+});
+
+/**
+ * Item 85 part 2 (designs/o-staff-book-2.md §2.3 step 5, §4 L11a–L11c, r1 L3): her yes's lesson
+ * road is cut into the core the staff lesson book shares (`lib/lessonBooking.ts`). Three things
+ * the suite above did not hold, pinned before the cut and seen red under a mutation of the moved
+ * code after it.
+ */
+describe('her yes to a suggested lesson, through the shared core', () => {
+  test('L11a: a yes both over Trainer A’s other lesson and with no card answers the clash: the trainer’s check runs before the gates', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    const busy = await plantBooking({
+      category: 'private-lesson',
+      dogIds: [FIXTURE_IDS.dog2Id],
+      scheduledAt: SUGGESTED_TIME,
+    });
+    await withoutCard(async () => {
+      refused(await confirm(id, { payload: { countered_at } }), 409, 'trainer_unavailable');
+    });
+    assert.equal((await requestRow(id))?.status, 'approved-awaiting-payment');
+    assert.deepEqual((await testBookings()).map((b) => b.id), [busy]);
+  });
+
+  test('L11b: a two-dog suggestion books one booking with both dogs on its live roster', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson({ dogIds: [FIXTURE_IDS.dog1Id, FIXTURE_IDS.dog2Id] });
+    const { booking } = yes(await confirm(id, { payload: { countered_at } }));
+    assert.deepEqual(booking.additional_dog_ids, [FIXTURE_IDS.dog2Id]);
+    const roster = await db
+      .select({ dogId: bookingDogs.dogId, isLead: bookingDogs.isLead, expiredAt: bookingDogs.expiredAt })
+      .from(bookingDogs)
+      .where(eq(bookingDogs.bookingId, booking.id));
+    assert.deepEqual(
+      roster.sort((a, b) => Number(b.isLead) - Number(a.isLead)),
+      [
+        { dogId: FIXTURE_IDS.dog1Id, isLead: true, expiredAt: null },
+        { dogId: FIXTURE_IDS.dog2Id, isLead: false, expiredAt: null },
+      ],
+    );
+    assert.equal((await testBookings()).length, 1);
+  });
+
+  test('L11c: her yes’s booking names no staff booker', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    const { booking } = yes(await confirm(id, { payload: { countered_at } }));
+    const [row] = await db.select().from(bookings).where(eq(bookings.id, booking.id));
+    assert.equal(row?.bookedByStaffId, null);
+  });
 });

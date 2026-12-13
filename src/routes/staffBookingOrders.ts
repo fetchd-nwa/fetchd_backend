@@ -4,16 +4,22 @@ import { resolveAuthHook, requirePrincipal, type AuthRouteOptions } from '../aut
 import { actorOf } from '../auth/principal.js';
 import type {
   ApiErrorEnvelope,
+  BookingWire,
   CapacityOverrideCell,
+  PendingRequestWire,
   PostBookingOrdersCheckResponse,
   PostStaffBookingsRebookCheckResponse,
   PostStaffBookingsRebookResponse,
+  PostStaffOwnerBoardAndTrainRequest,
   PostStaffOwnerBookingOrdersResponse,
+  PostStaffOwnerLessonsRequest,
 } from '../contracts/wire.js';
+import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import { creditsInvalidationPattern } from '../db/repositories/creditsRepository.js';
 import { orderCreatedAtIso } from '../db/repositories/ordersRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
+import { LOCATION_SLUGS } from '../db/schema/schema.js';
 import { withActor, type Tx } from '../db/tx.js';
 import type { EngineLog } from '../lib/confirmCharge.js';
 import {
@@ -28,6 +34,7 @@ import {
   type ValidatedBookingOrder,
 } from '../lib/dayBookingBody.js';
 import { ApiError } from '../lib/errors.js';
+import { lessonAddressBodySchema, normalizeLessonAddress } from '../lib/lessonAddress.js';
 import {
   assertCheckUnderThrottle,
   redisCheckThrottleStore,
@@ -35,19 +42,34 @@ import {
 } from '../lib/orderCheckThrottle.js';
 import { requireStaff } from '../lib/principalNarrows.js';
 import { rebookDayProgram, type RebookResult } from '../lib/rebookDayProgram.js';
+import { noteOrNone } from '../lib/requestServices.js';
 import { mayOverrideCapacity } from '../lib/staffCapabilities.js';
 import { noticeStaffBooked } from '../lib/staffBookingNotices.js';
+import {
+  bookStaffLesson,
+  enterStaffBoardTrain,
+  type StaffBoardTrainEntry,
+  type StaffLessonOrder,
+} from '../lib/staffServiceBookings.js';
+import { DEFAULT_LESSON_MINUTES } from '../lib/trainerSchedule.js';
 import { uuidId } from '../lib/uuidId.js';
 import { parseOrThrow } from '../lib/zodIssues.js';
 
 /**
  * Staff booking on a family's behalf (wire 9.3.0-pre.6, items 85 and 60; designs/o-staff-book.md
- * §2.2-§2.10, §13 AM1-AM6). Four routes, [staff] any role (STAFF-11); a family principal is 403.
+ * §2.2-§2.10, §13 AM1-AM6; and item 85 part 2, wire 9.3.0-pre.9, designs/o-staff-book-2.md).
+ * Six routes, [staff] any role (STAFF-11); a family principal is 403.
  *
  *   POST /staff/owners/:id/booking-orders        her order, for the family `:id` (201)
  *   POST /staff/owners/:id/booking-orders/check  the same transaction, rolled back (200)
  *   POST /staff/bookings/:id/rebook              change one day session: cancel plus book (200)
  *   POST /staff/bookings/:id/rebook/check        the same transaction, rolled back (200)
+ *   POST /staff/owners/:id/lessons               a private lesson, booked at once (201)
+ *   POST /staff/owners/:id/board-and-train       a Board & Train waiting for her yes (201)
+ *
+ * The lesson and the Board & Train run `lib/staffServiceBookings.ts`: the lesson through her yes's
+ * core (`lib/lessonBooking.ts`), the entry as a school suggestion. Neither spends a credit or
+ * takes a day seat, and their price is the trainer's or the program's, read by the server.
  *
  * Every write runs HER order core (`lib/createDayProgramOrder.ts`) with `bookedBy` staff: her
  * plan, her lots, her ledger rows, each debit naming the staffer. The family is the path's `:id`
@@ -77,6 +99,73 @@ export interface StaffBookingOrdersRouteOptions extends AuthRouteOptions {
 }
 
 const pathIdSchema = z.object({ id: uuidId() });
+
+const isoDateTimeSchema = z.string().datetime({ offset: true });
+
+/** `POST /staff/owners/:id/lessons` (item 85 part 2; designs/o-staff-book-2.md §3.1). */
+const postStaffOwnerLessonsBodySchema = z
+  .object({
+    lead_dog_id: uuidId(),
+    additional_dog_ids: z.array(uuidId()).max(4).optional(),
+    scheduled_at: isoDateTimeSchema,
+    duration_minutes: z.number().int().min(15).max(240).optional(),
+    location: z.enum(LOCATION_SLUGS),
+    trainer_staff_id: uuidId(),
+    lesson_setting: z.enum(['home', 'public']),
+    lesson_address: lessonAddressBodySchema,
+    notes: z.string().max(2000).optional(),
+  })
+  .strict();
+
+/** `POST /staff/owners/:id/board-and-train` (item 85 part 2; designs/o-staff-book-2.md §3.1). */
+const postStaffOwnerBoardAndTrainBodySchema = z
+  .object({
+    dog_id: uuidId(),
+    dropoff_at: isoDateTimeSchema,
+    pickup_at: isoDateTimeSchema,
+    trainer_staff_id: uuidId(),
+    notes: z.string().max(2000).optional(),
+  })
+  .strict();
+
+/** §5.1.3 pins: a key added to or dropped from either side fails `tsc`. */
+export type PostStaffOwnerLessonsBodyConformance = Expect<
+  Equal<z.input<typeof postStaffOwnerLessonsBodySchema>, PostStaffOwnerLessonsRequest>
+>;
+export type PostStaffOwnerBoardAndTrainBodyConformance = Expect<
+  Equal<z.input<typeof postStaffOwnerBoardAndTrainBodySchema>, PostStaffOwnerBoardAndTrainRequest>
+>;
+
+/**
+ * No road to money (item 85 part 2, §4 L9): this registrar takes no Stripe client. Adding one to
+ * its options fails `tsc` here.
+ */
+export type StaffBookingOrdersTakeNoStripe = Expect<
+  Equal<'stripe' extends keyof StaffBookingOrdersRouteOptions ? true : false, false>
+>;
+
+/** The lesson's bounds, before the transaction (§2.3): each dog once, and a whole place (422). */
+function validateLessonBody(
+  body: z.infer<typeof postStaffOwnerLessonsBodySchema>,
+): StaffLessonOrder {
+  const additional = body.additional_dog_ids ?? [];
+  const dogIds = [body.lead_dog_id, ...additional];
+  if (new Set(dogIds).size !== dogIds.length) {
+    throw new ApiError('invalid_payload', 'lead_dog_id and additional_dog_ids must be distinct');
+  }
+  return {
+    dogs: { lead: body.lead_dog_id, additional },
+    scheduledAt: body.scheduled_at,
+    durationMinutes: body.duration_minutes ?? DEFAULT_LESSON_MINUTES,
+    location: body.location,
+    trainerStaffId: body.trainer_staff_id,
+    place: {
+      lessonSetting: body.lesson_setting,
+      lessonAddress: normalizeLessonAddress(body.lesson_address),
+    },
+    notes: noteOrNone(body.notes),
+  };
+}
 
 /** The checks' rollback: thrown after the transaction has answered, caught by its check alone. */
 class CheckRollback<T> extends Error {
@@ -409,6 +498,84 @@ export function registerStaffBookingOrdersRoute(
           credit_moves: result.creditMoves,
         };
       });
+    },
+  );
+
+  // --- POST /staff/owners/:id/lessons -----------------------------------------
+  app.post(
+    '/staff/owners/:id/lessons',
+    { preHandler: [authHook] },
+    async (request, reply): Promise<BookingWire> => {
+      const principal = requirePrincipal(request);
+      requireStaff(principal, 'book a private lesson for a family');
+      const { id: ownerId } = parseOrThrow(pathIdSchema, request.params, 'path');
+      const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      const body = parseOrThrow(postStaffOwnerLessonsBodySchema, request.body, 'body');
+      const lesson = validateLessonBody(body);
+
+      const outcome = await withMutation<BookingWire>(
+        {
+          principal,
+          idempotencyKey,
+          endpoint: 'POST /staff/owners/:id/lessons',
+          requestHash: hashRequestBody({ owner_id: ownerId, body }),
+          // cache-noop: service bookings are not in the cache map, and no credit or day seat moves.
+          keysToInvalidate: () => [],
+        },
+        async (tx) => ({
+          status: 201,
+          body: await bookStaffLesson(tx, {
+            ownerId,
+            staffId: principal.staffId,
+            lesson,
+            now: nowFactory(),
+          }),
+        }),
+      );
+      reply.code(outcome.status);
+      return outcome.body;
+    },
+  );
+
+  // --- POST /staff/owners/:id/board-and-train ---------------------------------
+  app.post(
+    '/staff/owners/:id/board-and-train',
+    { preHandler: [authHook] },
+    async (request, reply): Promise<PendingRequestWire> => {
+      const principal = requirePrincipal(request);
+      requireStaff(principal, 'set up a Board & Train for a family');
+      const { id: ownerId } = parseOrThrow(pathIdSchema, request.params, 'path');
+      const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
+      const body = parseOrThrow(postStaffOwnerBoardAndTrainBodySchema, request.body, 'body');
+      const entry: StaffBoardTrainEntry = {
+        dogId: body.dog_id,
+        dropoffAt: body.dropoff_at,
+        pickupAt: body.pickup_at,
+        trainerStaffId: body.trainer_staff_id,
+        notes: noteOrNone(body.notes),
+      };
+
+      const outcome = await withMutation<PendingRequestWire>(
+        {
+          principal,
+          idempotencyKey,
+          endpoint: 'POST /staff/owners/:id/board-and-train',
+          requestHash: hashRequestBody({ owner_id: ownerId, body }),
+          // cache-noop: requests are not in the cache map, and it books nothing.
+          keysToInvalidate: () => [],
+        },
+        async (tx) => ({
+          status: 201,
+          body: await enterStaffBoardTrain(tx, {
+            ownerId,
+            staffId: principal.staffId,
+            entry,
+            now: nowFactory(),
+          }),
+        }),
+      );
+      reply.code(outcome.status);
+      return outcome.body;
     },
   );
 }

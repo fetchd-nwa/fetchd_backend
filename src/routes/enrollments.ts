@@ -476,7 +476,8 @@ export function registerEnrollmentsRoute(
           }
 
           // 4. Pre-start guard — self-serve withdraw closes once the first
-          //    session has started (staff can still cancel via the portal).
+          //    session has started (staff cancel single meetings, never the class:
+          //    a staff withdraw is plan unit P29).
           const firstSessionMs = new Date(enrolledBookings[0]!.scheduledAt).getTime();
           if (nowFactory().getTime() >= firstSessionMs) {
             throw new ApiError(

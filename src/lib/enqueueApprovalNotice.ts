@@ -67,6 +67,51 @@ export async function enqueueApprovalNotice(
 }
 
 /**
+ * The key of the one notice a staff-booked lesson queues (item 85 part 2;
+ * designs/o-staff-book-2.md §2.3 step 8): `staff-booked-lesson:<bookingId>`. Not a
+ * `staff-approve:` key, so {@link requestIdOfNoticeKey} reads no request from it.
+ */
+export function staffLessonNoticeKey(bookingId: string): string {
+  return `staff-booked-lesson:${bookingId}`;
+}
+
+/**
+ * Tell her the school booked her a private lesson (item 85 part 2; designs/o-staff-book-2.md
+ * §2.3 step 8): queued on `scheduled_notifications`, due now, in the booking's transaction, as
+ * {@link enqueueApprovalNotice} queues an answer. There is no request, so no answer number: one
+ * booking, one key. The trigger is the approvals' own, so the tick's feed row names every dog on
+ * the booking (`feedRowDogIds`). A cancel of the booking before the tick cancels it
+ * ({@link cancelApprovalNoticeOfBooking}).
+ */
+export async function enqueueStaffLessonNotice(
+  tx: Tx,
+  args: {
+    notice: RequestNotice;
+    ownerId: string;
+    /** The lead dog. */
+    dogId: string;
+    bookingId: string;
+    /** The booking's clock: due at once, so the next tick carries it. */
+    now: Date;
+  },
+): Promise<void> {
+  await scheduledNotificationsRepository.enqueueIdempotent(tx, {
+    ownerId: args.ownerId,
+    type: args.notice.type,
+    trigger: APPROVAL_NOTICE_TRIGGER,
+    dedupeKey: staffLessonNoticeKey(args.bookingId),
+    scheduledFor: args.now,
+    title: args.notice.title,
+    body: args.notice.body,
+    deepLinkPath: args.notice.deepLinkPath ?? null,
+    deepLinkKind: args.notice.deepLinkKind ?? null,
+    deepLinkId: args.notice.deepLinkId ?? null,
+    bookingId: args.bookingId,
+    dogId: args.dogId,
+  });
+}
+
+/**
  * An answer undone before the tick must not buzz her phone (#50 fix 1, F1 / Opus M2): cancel the
  * request's still-pending notice, in the caller's transaction, through the queue's own
  * supersession verb. A notice already sent is history and stays; the cancelled row stays too
@@ -84,11 +129,16 @@ export async function cancelApprovalNotice(tx: Tx, requestId: string): Promise<v
 /**
  * The same, for a booking being cancelled: the notice of each request that became this booking
  * (`converted_booking_id`): a lesson's or a stay's approve, or her yes to a Board & Train whose
- * notice had not gone out yet. Called by `tearDownBookingReminders`, which every
+ * notice had not gone out yet; and a staff-booked lesson's own notice (item 85 part 2,
+ * {@link staffLessonNoticeKey}). Called by `tearDownBookingReminders`, which every
  * cancel of a row runs.
  */
 export async function cancelApprovalNoticeOfBooking(tx: Tx, bookingId: string): Promise<void> {
   for (const requestId of await requestsRepository.findIdsConvertedTo(tx, bookingId)) {
     await cancelApprovalNotice(tx, requestId);
   }
+  await scheduledNotificationsRepository.cancelPendingByDedupePrefix(
+    tx,
+    staffLessonNoticeKey(bookingId),
+  );
 }

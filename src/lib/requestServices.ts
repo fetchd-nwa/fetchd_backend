@@ -23,6 +23,28 @@ export { isRequestService, type RequestServiceCategory };
 export const BOARD_TRAIN_WEEKS = 2;
 
 /**
+ * A1 item 3 (wire 9.0.0 v3): a Board & Train's hand-back is on a later Chicago day than its
+ * drop-off, so at least one night (P51 divides by nights booked). It replaces "strictly after": a
+ * hand-back at or before the drop-off is on no later day either. The staff counter and approve
+ * (`routes/staffRequests.ts`) and the staff entry (`lib/staffServiceBookings.ts`, item 85 part 2)
+ * each run it.
+ */
+export function assertHandBackLaterDay(dropoffAt: Date, pickupAt: Date): void {
+  if (bucketToChicagoDate(pickupAt) <= bucketToChicagoDate(dropoffAt)) {
+    throw new ApiError('invalid_payload', 'The hand-back must be on a later day than the drop-off.');
+  }
+}
+
+/**
+ * The school's note as it is kept: trimmed, and an empty one is none. Without NULs, which Postgres
+ * text cannot hold: a decline whose reason has one was 200 while the reason was dropped. The staff
+ * answers (`routes/staffRequests.ts`) and the staff book and entry (`routes/staffBookingOrders.ts`).
+ */
+export function noteOrNone(note: string | undefined): string | null {
+  return note?.replaceAll('\0', '').trim() || null;
+}
+
+/**
  * Whether a staffer may be named for, and assigned, this service now: live, with a lesson
  * price for a lesson (having a price is what "teaches lessons" means) or Board & Train
  * eligible for a Board & Train. `GET /trainers` lists exactly these.

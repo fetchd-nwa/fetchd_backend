@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
 import { eq, inArray } from 'drizzle-orm';
 import pg from 'pg';
+import type { Principal } from '../../src/auth/principal.js';
 import { db } from '../../src/db/client.js';
 import {
   agreementSignatures,
@@ -23,6 +24,7 @@ import {
 } from './_harness.js';
 import { waitForBlockedBackends } from './_poolFixture.js';
 import * as rs from './_requestServices.js';
+import * as sb from './_staffServiceBook.js';
 
 /**
  * `lockTrainer` (`db/locks.ts`; designs/approval-system-103.md R3.3, R4.5 D.5): the lesson
@@ -203,5 +205,66 @@ describe('two roads to one hour of Rachel’s', () => {
       () => rs.counterLesson(two),
     );
     assert.deepEqual(answers.map((a) => a.statusCode), [200, 200]);
+  });
+});
+
+/**
+ * Item 85 part 2 (designs/o-staff-book-2.md §2.3 "Locks", §4 L7a, L7b): the staff lesson book
+ * takes claim → the trainer's staff row `FOR SHARE` → its dogs ascending → the trainer, on real
+ * connections, against her yes and against itself.
+ */
+describe('the staff lesson book on real connections', () => {
+  const staffBook = (over: Record<string, unknown>) =>
+    sb.postLesson(sb.staffServiceApp().app, FIXTURE_IDS.ownerId, sb.lessonBody({ scheduled_at: rs.LESSON_TIMES[0], ...over }));
+
+  for (const order of ['the staff book first', 'her yes first'] as const) {
+    test(`L7a: a staff book (Family A) and her yes (Family B) for Trainer A’s same hour, ${order}: one books, one 409 trainer_unavailable`, SKIP_WHEN_NO_DB, async () => {
+      const other = await tess();
+      const theirs = await rs.plantRequest({
+        category: 'private-lesson',
+        ownerId: other.ownerId,
+        dogIds: [other.dogId],
+        preferredDates: [rs.LESSON_TIMES[2]],
+      });
+      const { countered_at } = rs.answered(
+        await rs.counterLesson(theirs, { scheduled_at: rs.LESSON_TIMES[0] }),
+      );
+      const book = () => staffBook({});
+      const yes = () =>
+        rs.confirm(theirs, {
+          app: rs.ownerApp(undefined, (other as unknown as { principal: Principal }).principal),
+          payload: { countered_at },
+        });
+      const [won, lost] =
+        order === 'the staff book first' ? await inOrder(book, yes) : await inOrder(yes, book);
+      assert.equal(won?.statusCode, order === 'the staff book first' ? 201 : 200, won?.body);
+      assert.equal(lost?.statusCode, 409, lost?.body);
+      assert.equal(rs.errorCode(lost as Res), 'trainer_unavailable');
+      assert.equal((await rachelsLessons()).length, 1);
+    });
+  }
+
+  test('L7b: two staff books of Dog A at one hour, with two trainers: one 201, one 409 naming the first', SKIP_WHEN_NO_DB, async () => {
+    const held = await rs.holdDogLock(FIXTURE_IDS.dog1Id);
+    const fired: Promise<Res>[] = [];
+    try {
+      fired.push(staffBook({}));
+      await waitForBlockedBackends(1);
+      fired.push(staffBook({ trainer_staff_id: FIXTURE_IDS.staffShanthiId }));
+      await waitForBlockedBackends(2);
+      await held.release();
+      const [first, second] = await Promise.all(fired);
+      assert.equal(first?.statusCode, 201, first?.body);
+      assert.equal(second?.statusCode, 409, second?.body);
+      assert.equal(rs.errorCode(second as Res), 'conflict');
+      assert.equal(
+        rs.errorMessage(second as Res),
+        `${await sb.dogName(FIXTURE_IDS.dog1Id)} already has a private lesson Sat 6 Jun 10:00–11:00 with ${await sb.staffName(FIXTURE_IDS.staffRachelId)}, so nothing was booked.`,
+      );
+    } finally {
+      await held.release();
+      await Promise.allSettled(fired);
+    }
+    assert.equal((await rs.testBookings()).length, 1);
   });
 });

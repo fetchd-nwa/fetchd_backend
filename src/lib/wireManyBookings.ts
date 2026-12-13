@@ -80,6 +80,13 @@ export async function wireManyBookings(
     .filter((r) => SERVICE_CATEGORIES.has(r.category) && r.trainerStaffId !== null)
     .map((r) => r.trainerStaffId as string);
   const classBookingIds = rows.filter((r) => r.cohortId !== null).map((r) => r.id);
+  // Item 85 part 2 (designs/o-staff-book-2.md §2.5): on a staff read, each class row's
+  // `can_cancel`, which needs the first live row of each (cohort, dog). Her read never asks, and a
+  // page with no class row reads nothing.
+  const staffClassRowIds =
+    context.viewer === 'staff'
+      ? rows.filter((r) => r.category === 'group-class').map((r) => r.id)
+      : [];
   // 9.3.0-pre.6 (items 85 and 60; AM1, AM6): who booked a session for the family and who booked
   // it over the cap, named for the staff reader only. Her read never asks.
   const stampStaffIds =
@@ -97,6 +104,7 @@ export async function wireManyBookings(
     placeLabelByBooking,
     serviceTrainerNames,
     stampStaffNames,
+    firstClassRowIds,
   ] = await Promise.all([
     bookingsRepository.findSharesByBookingIds(runner, ids),
     staffRepository.resolveTrainerNames(rows, runner),
@@ -104,6 +112,9 @@ export async function wireManyBookings(
     classMeetingsRepository.findPlaceLabels(classBookingIds, runner),
     staffRepository.findAnyNamesByIds(serviceTrainerIds, runner),
     staffRepository.findAnyNamesByIds(stampStaffIds, runner),
+    staffClassRowIds.length === 0
+      ? Promise.resolve(new Set<string>())
+      : bookingsRepository.findFirstLiveClassRowIds(runner, staffClassRowIds),
   ]);
   const dogsByBooking = groupBookingDogs(shareRows);
   const factsByBooking = await dayCancelFacts(
@@ -139,7 +150,10 @@ export async function wireManyBookings(
         ),
         returnExpiresAt: returnDates.get(row.id) ?? new Map(),
       },
-      serviceCanCancel(row, context.now),
+      serviceCanCancel(row, context.now) ??
+        (context.viewer === 'staff'
+          ? classMeetingCanCancel(row, context.now, firstClassRowIds)
+          : undefined),
     );
     // 9.3.0-pre.2 (her #45): a lesson's place, through THE staff read rule on this read's
     // viewer and clock. Only here: `toBookingWire` never emits it, so a booking wired any
@@ -191,6 +205,25 @@ function serviceCanCancel(row: BookingRow, now: Date): boolean | undefined {
   if (!SERVICE_CATEGORIES.has(row.category)) return undefined;
   if (row.status === 'cancelled') return false;
   return now.getTime() < serviceStart(row).getTime();
+}
+
+/**
+ * `can_cancel` on a class row, for the staff reader only (item 85 part 2;
+ * designs/o-staff-book-2.md §2.5): the staff cancel of one meeting takes it while it is
+ * `'upcoming'`, before it starts, and not the dog's first live row of the run, which the class's
+ * payment is filed under (`lib/cancelClassMeeting.ts`). `undefined` on every other category.
+ */
+function classMeetingCanCancel(
+  row: BookingRow,
+  now: Date,
+  firstClassRowIds: ReadonlySet<string>,
+): boolean | undefined {
+  if (row.category !== 'group-class') return undefined;
+  return (
+    row.status === 'upcoming' &&
+    now.getTime() < pgTimestampToDate(row.scheduledAt).getTime() &&
+    !firstClassRowIds.has(row.id)
+  );
 }
 
 /**

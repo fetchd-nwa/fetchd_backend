@@ -144,6 +144,12 @@ export type CancellationNotice =
       category: ServiceCategory;
       scheduledAtIso: string;
       credits: readonly CreditLanding[];
+      /**
+       * The class's name, on the staff cancel of one class meeting only (item 85 part 2;
+       * designs/o-staff-book-2.md §2.5 step 6, §8 N-3): a `'group-class'` notice by staff that
+       * carries it names the class and says the dog is still in it. Read nowhere else.
+       */
+      className?: string;
     }
   | {
       kind: 'staff-return';
@@ -246,6 +252,21 @@ export function cancellationBody(notice: CancellationNotice): string {
   switch (notice.kind) {
     case 'cancel': {
       const day = sessionDay(notice.scheduledAtIso);
+      if (
+        notice.category === 'group-class' &&
+        notice.who.by === 'staff' &&
+        notice.className !== undefined
+      ) {
+        // One meeting, not the class: no credit line, none came back (§2.5).
+        const names = namesOf(notice.dogNames);
+        const reason = notice.who.reason === undefined ? '' : `: "${notice.who.reason}"`;
+        return [
+          `The school cancelled ${names}'s ${notice.className} on ${day} only${reason}`,
+          `${names} ${notice.dogNames.length === 1 ? 'is' : 'are'} still in the class`,
+        ]
+          .map((sentence) => `${sentence}.`)
+          .join(' ');
+      }
       const whose = `${namesOf(notice.dogNames)}'s ${PROGRAM[notice.category]}`;
       const who =
         notice.who.by === 'owner'
@@ -279,6 +300,8 @@ export async function noticeBookingCancelled(
     who: CancellationWho;
     dogIds: readonly string[];
     returnIds: readonly string[];
+    /** The class's name, on the staff cancel of one class meeting only (item 85 part 2). */
+    className?: string;
     log: NoticeLog;
   },
 ): Promise<void> {
@@ -318,6 +341,7 @@ export async function noticeBookingCancelled(
           category: args.category,
           scheduledAtIso: args.scheduledAt,
           credits,
+          ...(args.className !== undefined ? { className: args.className } : {}),
         }),
         deepLinkPath: deepLinkToPath({ kind: 'booking', id: args.bookingId }),
         deepLinkKind: 'booking',

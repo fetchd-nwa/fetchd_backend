@@ -462,6 +462,21 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             );
           }
 
+          // 2a. A request the school set up holds no dates of hers (item 85 part 2;
+          //     designs/o-staff-book-2.md §2.4). Her edit clears the school's dates (2e), so an
+          //     edit that names anything must bring hers: else a 'submitted' request with no
+          //     date at all, which staff could not approve. `{}` names nothing and passes.
+          if (
+            Object.keys(body).length > 0 &&
+            parsed.preferredDates === undefined &&
+            (await requestsRepository.findPreferredDatesByRequestIds([id], tx)).length === 0
+          ) {
+            throw new ApiError(
+              'invalid_payload',
+              'preferred_dates is required: the school set up this request, so it has none of yours yet',
+            );
+          }
+
           // 2b. The preferred dates, as on POST (one validator).
           if (parsed.preferredDates !== undefined) {
             await assertDatesWithinWindow(tx, 'preferred_dates entry', parsed.preferredDates, nowFactory());

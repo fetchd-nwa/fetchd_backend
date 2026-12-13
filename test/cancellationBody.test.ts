@@ -280,3 +280,56 @@ describe('creditLines, the line per landing that every credit notice shares', ()
     ]);
   });
 });
+
+/**
+ * Item 85 part 2 (designs/o-staff-book-2.md §2.5 step 6, §8 N-3, §4 CB1): the staff cancel of one
+ * class meeting names the class and says the dog stays in it. Only a `'group-class'` notice by
+ * staff that carries a class name reads so; without one it reads as before, byte for byte.
+ */
+describe('CB1: one class meeting, cancelled by the school', () => {
+  const WED_17_JUN = '2026-06-17T23:00:00.000Z';
+  const meeting = {
+    kind: 'cancel',
+    dogNames: ['Dog A'],
+    category: 'group-class',
+    scheduledAtIso: WED_17_JUN,
+    credits: [],
+  } as const;
+
+  test('with a reason', () => {
+    assert.equal(
+      cancellationBody({ ...meeting, who: { by: 'staff', reason: 'Vet visit' }, className: 'Class A' }),
+      'The school cancelled Dog A\'s Class A on Wed 17 Jun only: "Vet visit". Dog A is still in the class.',
+    );
+  });
+
+  test('with no reason', () => {
+    assert.equal(
+      cancellationBody({ ...meeting, who: { by: 'staff' }, className: 'Class A' }),
+      "The school cancelled Dog A's Class A on Wed 17 Jun only. Dog A is still in the class.",
+    );
+  });
+
+  test('with no class name: today’s sentence, byte for byte', () => {
+    assert.equal(
+      cancellationBody({ ...meeting, who: { by: 'staff', reason: 'Vet visit' } }),
+      'The school cancelled Dog A\'s class on Wed 17 Jun: "Vet visit".',
+    );
+  });
+
+  test('a class name on any other notice changes nothing: a day cancel by staff, and her own cancel', () => {
+    assert.equal(
+      cancellationBody({
+        ...meeting,
+        category: 'day-school',
+        who: { by: 'staff', reason: 'Vet visit' },
+        className: 'Class A',
+      }),
+      'The school cancelled Dog A\'s day school on Wed 17 Jun: "Vet visit".',
+    );
+    assert.equal(
+      cancellationBody({ ...meeting, who: { by: 'owner' }, className: 'Class A' }),
+      "You cancelled Dog A's class, Wed 17 Jun.",
+    );
+  });
+});

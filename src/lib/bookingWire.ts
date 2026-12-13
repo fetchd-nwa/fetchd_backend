@@ -133,7 +133,10 @@ export function toBookingWire(
   groupClassName?: string,
   cancel?: CancelFacts,
   shares?: ShareFacts,
-  /** A private lesson's or a Board & Train's `can_cancel` (9.0.0, A5); day rows use `cancel`. */
+  /**
+   * A private lesson's or a Board & Train's `can_cancel` (9.0.0, A5), and a class row's on a staff
+   * read (item 85 part 2: the staff cancel of one meeting, `wireManyBookings`); day rows use `cancel`.
+   */
   serviceCanCancel?: boolean,
 ): BookingWire {
   const wire: BookingWire = {

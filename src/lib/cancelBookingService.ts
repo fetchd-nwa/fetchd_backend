@@ -13,6 +13,7 @@ import {
   serviceStart,
   type BookingWire,
 } from './bookingWire.js';
+import { cancelClassMeetingInTx } from './cancelClassMeeting.js';
 import { askWhatWon, cancelOrderInTx, type WhatWon } from './cancelOrder.js';
 import { readEngineBudget, type EngineLog } from './confirmCharge.js';
 import {
@@ -105,6 +106,23 @@ export async function cancelBookingInTx(
   //    refusal runs first for every booking-level cancel, owner or staff, pending or
   //    not (design §2.7:4007-4009).
   const seen = await bookingsRepository.findFullByIdInTx(tx, id);
+  // Item 85 part 2 (designs/o-staff-book-2.md §2.5): staff cancel one class meeting, after the
+  // same 404; her own cancel of a class row keeps the 422 below, word for word.
+  if (
+    seen !== undefined &&
+    seen.expiredAt === null &&
+    seen.category === 'group-class' &&
+    requireOwnerId === null
+  ) {
+    return {
+      wire: await cancelClassMeetingInTx(tx, {
+        row: seen,
+        ...(cancelReason !== undefined ? { cancelReason } : {}),
+        now,
+        log,
+      }),
+    };
+  }
   assertCancellable(seen, id, requireOwnerId);
   refuseStartedService(seen, id, now);
 
@@ -183,6 +201,7 @@ function assertCancellable<
   ) {
     throw new ApiError('not_found', `booking ${id} not found`);
   }
+  // Her cancel of a class row (R23); staff cancel one meeting before this (`cancelClassMeetingInTx`).
   if (row.category === 'group-class') {
     throw new ApiError(
       'invalid_payload',

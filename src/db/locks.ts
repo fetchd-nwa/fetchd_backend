@@ -116,7 +116,9 @@ import type { Tx } from './tx.js';
  * it, and the board's `checkinEventsRepository.lockDogClock`) and the order's `FOR SHARE`
  * (`dogsRepository.alumniAmong`, which wants only the pools after it), so there is no wait. A class invoice's charge names
  * `booking_id` too, which is safe only because the withdraw writes those rows with a
- * plain `UPDATE` and a per-booking cancel refuses class rows. A board-train invoice's
+ * plain `UPDATE`, and the staff meeting cancel takes a class row only `FOR NO KEY UPDATE`,
+ * after its cohort, which a re-check's `KEY SHARE` never waits on, and never cancels the
+ * row a charge names (her own per-booking cancel refuses class rows). A board-train invoice's
  * charge names it as well, against `lockById`'s `FOR UPDATE`, and that is a wait and not
  * a cycle: the cancel holds the booking and touches no invoice, so `/pay` queues behind
  * it. The 40P01 here was `payg`'s, whose cancel voided the invoice `/pay` held, and that
@@ -137,19 +139,29 @@ import type { Tx } from './tx.js';
  * A class week's save (`PATCH /staff/class-meetings/:id`, her #110) takes claim → its
  * `class_meetings` row (`FOR NO KEY UPDATE`) and nothing else, and nothing else takes that row.
  *
+ * The staff cancel of one class meeting (item 85 part 2, `lib/cancelClassMeeting.ts`) takes
+ * claim → the cohort → its booking row (`bookingsRepository.lockByIdNoKey`), both `FOR NO KEY
+ * UPDATE`: the withdraw's prefix, less its charges and invoice. It holds no charge, invoice or
+ * pool, so nothing waits on it there, and a meeting cancel and a withdraw of one run queue on
+ * the cohort. Pinned on real connections by `class-meeting-lock-order.test.ts`.
+ *
  * A request's row (`requestsRepository.lockById`, `FOR UPDATE`) sits before the dog: the
  * staff approve of a Board & Train or a boarding request and the family's Board & Train yes
  * take claim → that one request row → (the trainer's staff row, `FOR SHARE`) → the request's
  * dogs ascending, then insert (design request-services-v1 § 14, A1). No holder of a dog lock
  * reaches for a request row: the day-program create, the after-school removal, her dog's
  * removal (`DELETE /dogs/:id`: claim → the dog → its row) and the cancels touch none, and
- * her edit, her Withdraw and the deny take the request row alone.
+ * her edit, her Withdraw and the deny take the request row alone. The staff Board & Train
+ * entry (item 85 part 2) takes claim → the trainer's staff row, `FOR SHARE` → its dog, then
+ * inserts the new request: the counter's order less its request row, which is new.
  *
  * A lesson takes {@link lockTrainer} in the dogs' place (9.3.0-pre.3; her #103): the staff
  * approve, the staff suggestion and the family's yes to one take claim → the request row → the
  * trainer's staff row, `FOR SHARE` → the trainer. They take no dog and no capacity lock, and no
  * holder of `trainer:` reaches for an earlier lock, so nothing crosses. A suggested Board & Train
- * takes the dogs, as its approve does. Pinned on real connections by `trainer-lock-order.test.ts`.
+ * takes the dogs, as its approve does. The staff lesson book (item 85) takes claim → the
+ * trainer's staff row, `FOR SHARE` → its dogs ascending → the trainer, the list's first two in
+ * order, and nothing else. Pinned on real connections by `trainer-lock-order.test.ts`.
  *
  * An announcement's row ({@link lockAnnouncement}, `FOR UPDATE`; item 66) is taken by every write
  * to its sign-ups and every staff edit or removal of it: claim → the announcement row, then reads

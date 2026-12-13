@@ -81,6 +81,10 @@ const stayDays = (stay: { dropoffAt: Date; pickupAt: Date }): string =>
   `${noticeDay(stay.dropoffAt)} – ${noticeDay(stay.pickupAt)}`;
 const atPlace = (place: string | null): string => (place === null ? '' : ` at ${place}`);
 
+/** A booked lesson's date, trainer and price: "Sat Dec 12, 10:00 AM with Rachel · $150, paid after." */
+const lessonWords = (a: { at: Date; trainer: string; priceCents: number }): string =>
+  `${noticeDayTime(a.at)} with ${a.trainer} · ${dollars(a.priceCents)}, paid after.`;
+
 /** Row 1: staff accept one of her lesson times. */
 export function lessonBookedNotice(a: {
   bookingId: string;
@@ -91,7 +95,28 @@ export function lessonBookedNotice(a: {
   return {
     type: 'booking-confirmed',
     title: "You're booked!",
-    body: `${noticeDayTime(a.at)} with ${a.trainer} · ${dollars(a.priceCents)}, paid after.`,
+    body: lessonWords(a),
+    ...bookingLink(a.bookingId),
+  };
+}
+
+/**
+ * Staff book a private lesson for her, with no request of hers (item 85 part 2;
+ * designs/o-staff-book-2.md §13 AM3): row 1's title, and a body that names the dogs first,
+ * since she asked for nothing: "Private lesson for Brodie, Sat Dec 12, 10:00 AM with Rachel ·
+ * $150, paid after."
+ */
+export function staffLessonBookedNotice(a: {
+  bookingId: string;
+  dogNames: readonly string[];
+  at: Date;
+  trainer: string;
+  priceCents: number;
+}): RequestNotice {
+  return {
+    type: 'booking-confirmed',
+    title: "You're booked!",
+    body: `Private lesson for ${namesOf(a.dogNames)}, ${lessonWords(a)}`,
     ...bookingLink(a.bookingId),
   };
 }
@@ -119,6 +144,28 @@ export function boardTrainApprovedNotice(a: {
     type: 'request-approved',
     title: 'Board & Train approved',
     body: `${a.trainer} can take ${namesOf(a.dogNames)} ${stayDays(a)}. Would you like to book?`,
+    ...requestLink(a.requestId, 'board-and-train'),
+  };
+}
+
+/**
+ * Staff enter a Board & Train for her, on dates the school chose (item 85 part 2;
+ * designs/o-staff-book-2.md §8 N-2, §13 AM1): she answers it as she answers a suggestion.
+ */
+export function boardTrainOfferedNotice(a: {
+  requestId: string;
+  trainer: string;
+  dogNames: readonly string[];
+  dropoffAt: Date;
+  pickupAt: Date;
+  priceCents: number;
+}): RequestNotice {
+  return {
+    type: 'request-approved',
+    title: 'Board & Train to confirm',
+    body:
+      `The school set up ${namesOf(a.dogNames)}'s Board & Train with ${a.trainer}, ` +
+      `${stayDays(a)}: ${dollars(a.priceCents)}, paid after. Tap to answer.`,
     ...requestLink(a.requestId, 'board-and-train'),
   };
 }

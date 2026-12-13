@@ -443,6 +443,87 @@ export const bookingsRepository = {
   },
 
   /**
+   * The earliest live private lesson any of these dogs is on, lead or additional (through live
+   * `booking_dogs`), with any trainer, that overlaps `[start, end)` (item 85 part 2;
+   * designs/o-staff-book-2.md §2.3 step 4): {@link findTrainerLessonOverlap}'s predicate on the
+   * dogs' roster instead of the trainer. A lesson with no length reads as an hour; half-open.
+   * Earliest by `scheduled_at`, then `id`, then the caller's dog order; `dogId` is the dog that
+   * clashes. Read under the dogs' locks (`lockRequestDogs`).
+   */
+  async findDogLessonOverlap(
+    tx: Tx,
+    args: { dogIds: readonly string[]; start: Date; end: Date },
+  ): Promise<
+    | {
+        id: string;
+        scheduledAt: string;
+        durationMinutes: number | null;
+        trainerStaffId: string | null;
+        dogId: string;
+      }
+    | undefined
+  > {
+    if (args.dogIds.length === 0) return undefined;
+    const dogIds = [...args.dogIds];
+    const endsAt = sql`${bookings.scheduledAt} + make_interval(mins => coalesce(${bookings.durationMinutes}, 60))`;
+    const [row] = await tx
+      .select({
+        id: bookings.id,
+        scheduledAt: bookings.scheduledAt,
+        durationMinutes: bookings.durationMinutes,
+        trainerStaffId: bookings.trainerStaffId,
+        dogId: bookingDogs.dogId,
+      })
+      .from(bookings)
+      .innerJoin(bookingDogs, eq(bookingDogs.bookingId, bookings.id))
+      .where(
+        and(
+          inArray(bookingDogs.dogId, dogIds),
+          live(bookingDogs),
+          eq(bookings.category, 'private-lesson'),
+          ne(bookings.status, 'cancelled'),
+          live(bookings),
+          sql`${bookings.scheduledAt} < ${args.end.toISOString()}::timestamptz`,
+          sql`${endsAt} > ${args.start.toISOString()}::timestamptz`,
+        ),
+      )
+      .orderBy(
+        asc(bookings.scheduledAt),
+        asc(bookings.id),
+        sql`array_position(${sql.param(dogIds)}::uuid[], ${bookingDogs.dogId})`,
+      )
+      .limit(1);
+    return row;
+  },
+
+  /**
+   * Of the class rows given, the id of each (cohort, lead dog)'s earliest-scheduled live row
+   * (item 85 part 2; designs/o-staff-book-2.md §2.5): the row a class's charge is filed under
+   * (`lib/enrollmentIdentity.ts`), which the staff meeting cancel never takes. Live and not
+   * cancelled; ties by id (weekly rows never tie). Taken by the class rows' ids, whose pairs it
+   * reads itself, because a page's rows carry no lead dog. One read for the page; the staff
+   * reader of `wireManyBookings` asks it only when the page holds a class row.
+   */
+  async findFirstLiveClassRowIds(
+    runner: Tx | typeof db,
+    classBookingIds: readonly string[],
+  ): Promise<Set<string>> {
+    if (classBookingIds.length === 0) return new Set();
+    const { rows } = await runner.execute(sql`
+      SELECT DISTINCT ON (b.cohort_id, b.lead_dog_id) b.id::text AS id
+        FROM bookings b
+       WHERE (b.cohort_id, b.lead_dog_id) IN (
+               SELECT p.cohort_id, p.lead_dog_id
+                 FROM bookings p
+                WHERE p.id = ANY(${sql.param([...classBookingIds])}::uuid[])
+                  AND p.cohort_id IS NOT NULL)
+         AND b.status <> 'cancelled'
+         AND b.expired_at IS NULL
+       ORDER BY b.cohort_id, b.lead_dog_id, b.scheduled_at, b.id`);
+    return new Set((rows as { id: string }[]).map((r) => r.id));
+  },
+
+  /**
    * Day-19d duplicate guard (cohort enrollment). Of the given dogs, which
    * already have a live (non-cancelled) booking in this cohort. Run inside the
    * enrollment txn under the cohort lock so a concurrent enroll can't slip a
@@ -881,6 +962,21 @@ export const bookingsRepository = {
       .from(bookings)
       .where(eq(bookings.id, id))
       .for('update');
+    return row;
+  },
+
+  /**
+   * {@link lockById} with `FOR NO KEY UPDATE` (item 85 part 2; designs/o-staff-book-2.md §2.5
+   * step 3): the staff cancel of one class meeting, after its cohort. It does not wait on the
+   * `KEY SHARE` an insert naming this row takes (a class charge's or invoice's foreign key,
+   * `db/locks.ts`), and it conflicts with itself and with `lockById`.
+   */
+  async lockByIdNoKey(tx: Tx, id: string): Promise<BookingFullRow | undefined> {
+    const [row] = await tx
+      .select(BOOKING_FULL_PROJECTION)
+      .from(bookings)
+      .where(eq(bookings.id, id))
+      .for('no key update');
     return row;
   },
 

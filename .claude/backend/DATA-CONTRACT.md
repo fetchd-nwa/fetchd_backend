@@ -6210,3 +6210,45 @@ M5.41). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/
   months on the charge (`charges.expiry_months`), which the settle stamps.
 - **Roles:** create and stop are owner and manager; a PATCH's `expiry_months` the credit hand-edit list, any
   other field owner or manager; the staff read any staff role.
+
+---
+
+## Y. Staff book a lesson, enter a Board & Train, cancel one class meeting (wire 9.3.0-pre.9, 2026-12-12)
+
+Item 85 part 2 (`designs/o-staff-book-2.md` with its §13 amendments). No migration: the lesson stamps
+`bookings.booked_by_staff_id` (M5.40), the entry writes existing `pending_requests` columns, and the class
+cancel writes the columns every cancel writes. **Nothing here moves money:** the two new routes take no Stripe
+client, and none of the three writes an order, charge, invoice, refund or ledger row.
+
+- **The lesson** (`POST /staff/owners/:id/lessons`, any staff role; a family principal is 403). One private
+  lesson for the family `:id`, booked at once, with no request from them. The server reads the trainer's lesson
+  price under the staff row's `FOR SHARE` as `quoted_price_cents` (no price is sent), defaults the length to 60
+  minutes, and books through her yes's own core (`lib/lessonBooking.ts`): the trainer's lock and calendar (409
+  `trainer_unavailable` with the lesson in the way), then the booking gates (a card on file, vaccines, the
+  agreements; no evaluation gate), then the insert and the reminders. Before the core, under the dogs' locks,
+  each dog is read again (404 if removed since) and may hold no other live lesson over the hour, with any trainer
+  (409 `conflict`, no `details`, the sentence naming that lesson), so a second staff tap is refused, never a
+  second billable lesson. The booking carries `booked_by_staff` on staff reads. The family is told at once,
+  "You're booked!", queued to her phone under the key `staff-booked-lesson:<bookingId>`; a cancel before the tick
+  cancels it. The offerings switch is not read.
+- **The Board & Train entry** (`POST /staff/owners/:id/board-and-train`, any staff role). It books nothing: it
+  writes a request shaped as a school suggestion (`'approved-awaiting-payment'`, `countered_at` and `approved_at`
+  now, the trainer, the two instants, 200000, the note as `staff_note`; `length_weeks` 2; no preferred dates,
+  no lesson columns, nothing of hers invented). The hand-back is on a later Chicago day (422). Under the dog's
+  lock: the dog read again (404), an open Board & Train for the dog (422 `already_requested`), a stay over the
+  dates (422). She is told on the suggestion's queue (`staff-approve:<requestId>:1`). Her yes books it as any
+  suggestion; staff may take it back or suggest other dates before she answers. The booking gates run at her
+  yes.
+- **Her edit of a request with no dates of hers** (`PATCH /requests/:id`): a body that names anything but
+  `preferred_dates`, on a request with no live preferred date, is 422 `invalid_payload` "preferred_dates is
+  required: the school set up this request, so it has none of yours yet". `{}` still answers 200 unchanged.
+- **The staff cancel of one class meeting** (`POST /staff/bookings/:id/cancel` on a `'group-class'` row, any
+  staff role; her own cancel of a class row keeps its 422). Claim → the cohort → the row, both `FOR NO KEY
+  UPDATE`. Refused: a row with no run, or its run gone (404); already cancelled, not upcoming, or started (409);
+  the dog's earliest live row of the run, which the class's charge is filed under (409), so only a withdraw ever
+  cancels it. Otherwise the row is cancelled with who and why, her feed row names the class and says the dog is
+  still in it, and the meeting's reminder goes. The dog stays enrolled and keeps her seat; nothing comes back and
+  Stripe is not called. On staff reads, a class row's `can_cancel` says whether this cancel would be taken.
+- **The locks:** the lesson takes claim → the trainer's staff row `FOR SHARE` → its dogs ascending → the
+  trainer; the entry claim → the staff row → its dog; the meeting cancel claim → cohort → row (`db/locks.ts`).
+  Pinned by `trainer-lock-order.test.ts` and `class-meeting-lock-order.test.ts`.

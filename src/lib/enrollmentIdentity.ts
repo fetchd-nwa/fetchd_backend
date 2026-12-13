@@ -11,11 +11,12 @@
  *
  * **An enrollment IS its booking rows.** They are minted in one
  * tx/savepoint and soft-cancelled as a unit by the withdraw
- * (`bookingsRepository.markCancelled`); per-booking cancellation of a
- * group-class row is forbidden in both routes (R23,
- * `BUSINESS-LOGIC/group-classes-enrollments.md:58`, enforced at
- * `cancelBookingService.ts:122-125`), so a member row's liveness IS the
- * enrollment's liveness. That is the identity this module expresses, and it is
+ * (`bookingsRepository.markCancelled`). Its earliest row's liveness IS the
+ * enrolment's: the owner's per-booking cancel refuses class rows (R23,
+ * `BUSINESS-LOGIC/group-classes-enrollments.md:58`, `cancelBookingService.ts`
+ * `assertCancellable`), and the staff meeting cancel (item 85 part 2) never takes
+ * the dog's earliest live row (`cancelClassMeeting.ts`), so only a withdraw ends
+ * it. That is the identity this module expresses, and it is
  * the ONE definition of membership in this codebase — the reads
  * (`chargesRepository`), the reconciler's row-scoped arms, and the withdraw
  * settle all consume it, so they cannot drift into three answers again.
