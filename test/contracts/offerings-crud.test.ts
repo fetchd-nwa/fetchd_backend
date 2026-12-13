@@ -732,7 +732,7 @@ const intentsOf = (stripe: ReturnType<typeof makeStripeStub>): number =>
   stripe.calls.filter((c) => c.method === 'createUnconfirmedPaymentIntent').length;
 
 test(
-  'B11b (§16 OF2; the Opus seat`s P07e): the straddle with the DELETE second: a purchase at 00:00:05 CDT Thu 18 Jun has read the $480.00 row that began selling at 00:00; a Cancel price change whose transaction reads Wed 17 Jun waits for it, then answers 409 package_changed; she pays $480.00 on that row, and nothing pages a human',
+  'B11b (§16 OF2, §17 OF7; the Opus seat`s P07e): the straddle with the DELETE second: a purchase at 00:00:05 CDT Thu 18 Jun has read the $480.00 row that began selling at 00:00; a Cancel price change whose transaction reads Wed 17 Jun waits for it at most 100 ms, then answers 409 package_changed while she is still held; she pays $480.00 on that row, and nothing pages a human',
   SKIP_WHEN_NO_DB,
   async () => {
     await schedule(KEY, { price_cents: 48_000 });
@@ -748,7 +748,7 @@ test(
     const hold = await holdCard();
     let bought: Promise<Response> | undefined;
     let cancel: Promise<Response> | undefined;
-    let cancelWaited = false;
+    let cancelAnswered = false;
     try {
       bought = buy(app, KEY, { total: 48_000, credits: 8, months: 1 });
       await waitForBlockedBackends(1);
@@ -757,7 +757,7 @@ test(
         credits: 8,
         expected_version: version,
       });
-      cancelWaited = !(await settlesWithin(cancel, 1_500));
+      cancelAnswered = await settlesWithin(cancel, 1_000);
     } finally {
       await releaseCard(hold);
     }
@@ -767,7 +767,11 @@ test(
     refused(cancelled, 409, 'package_changed');
     const errorLines = capture.lines.filter((l) => (l.level as number) >= 50).map((l) => l.msg);
     assert.deepEqual(errorLines, [], 'no error-level line: nothing pages a human');
-    assert.equal(cancelWaited, true, 'the DELETE waited for the purchase that read the row');
+    assert.equal(
+      cancelAnswered,
+      true,
+      'the DELETE waited at most 100 ms on the purchase that read the row, and answered while she was held (§17 OF7)',
+    );
     const [charge] = await db
       .select({ amountCents: charges.amountCents, packageId: charges.packageId })
       .from(charges)

@@ -231,9 +231,9 @@ export function keyStemOf(label: string, location: LocationKey): string {
 const KEY_SUFFIX_MAX = 99;
 
 /**
- * A scheduled row's DELETE refused by a foreign key (23503): a purchase reached it in
- * the instant its first day began (the midnight straddle, §2.4). The route answers 409
- * `package_changed` with the pack as it then reads.
+ * A scheduled row's DELETE refused by a foreign key (23503) or by its `lock_timeout` (55P03,
+ * §17 OF7): a purchase reached it in the instant its first day began (the midnight straddle,
+ * §2.4). The route answers 409 `package_changed` with the pack as it then reads.
  */
 export class ScheduledRowReferencedError extends Error {
   constructor(readonly rowId: string) {
@@ -242,9 +242,20 @@ export class ScheduledRowReferencedError extends Error {
   }
 }
 
-function isForeignKeyViolation(err: unknown): boolean {
+/**
+ * The longest a scheduled row's DELETE waits on any one lock (§17 OF7), under the database's
+ * `deadlock_timeout` (1 s by default), so the DELETE always yields before a deadlock check runs.
+ */
+export const SCHEDULED_ROW_DELETE_LOCK_TIMEOUT_MS = 100;
+
+/**
+ * Whether `err`, or an error it wraps (Drizzle wraps the driver's), carries one of `codes`:
+ * 23503, the row is referenced; 55P03, a lock was not granted within `lock_timeout`.
+ */
+function hasPgCode(err: unknown, codes: readonly string[]): boolean {
   for (let e: unknown = err, depth = 0; e !== null && typeof e === 'object' && depth < 4; depth++) {
-    if ((e as { code?: unknown }).code === '23503') return true;
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string' && codes.includes(code)) return true;
     e = (e as { cause?: unknown }).cause;
   }
   return false;
@@ -330,8 +341,8 @@ export const creditPackagesRepository = {
    *
    * Read in tx1 `FOR KEY SHARE` (item 81, designs/o-offerings-crud.md §16 OF2), so a purchase
    * never meets a half-gone row: the one DELETE a catalog write runs (a scheduled row cancelled
-   * or replaced, the midnight straddle of §2.4) waits for a purchase that read that row, then
-   * fails its foreign key and answers 409 `package_changed`, where it would otherwise commit
+   * or replaced, the midnight straddle of §2.4) waits at most 100 ms for a purchase that read
+   * that row (§17 OF7), then answers 409 `package_changed`, where it would otherwise commit
    * first and leave the purchase's charge INSERT a 23503, a 500. `KEY SHARE` conflicts with no
    * other catalog write: none moves a key column (the terms trigger), so a stop, a close, a
    * re-open and an at-once edit never wait on a purchase.
@@ -365,9 +376,26 @@ export const creditPackagesRepository = {
   },
 
   /**
+   * The row a booking's top-up chose, taken `FOR KEY SHARE` by id until tx1 ends (§17 OF8), as
+   * the shop's purchase holds its row (`findByKey`, §16 OF2): the charge INSERT that follows
+   * then never meets a half-gone row, and a staff write's DELETE of it yields with 409 (OF7).
+   * False when the row is gone (a cancel or reschedule deleted it after the top-up's read) or
+   * no longer sells on `today` (stopped since that read).
+   */
+  async lockLiveById(tx: Tx, id: string, today: string): Promise<boolean> {
+    const [row] = await tx
+      .select({ id: creditPackages.id })
+      .from(creditPackages)
+      .where(and(eq(creditPackages.id, id), effectiveAt(today)))
+      .for('key share');
+    return row !== undefined;
+  },
+
+  /**
    * Every row of one campus and program live on `today`, read in the booking's own
    * transaction, never through the catalog's cache: the offer and a top-up's re-check are
-   * money, so a price must be the row's and not a read five minutes old.
+   * money, so a price must be the row's and not a read five minutes old. Unlocked: `DISTINCT
+   * ON` cannot take a row lock, so a top-up locks the row it chose with {@link lockLiveById}.
    */
   async findLiveForProgram(
     tx: Tx,
@@ -558,17 +586,37 @@ export const creditPackagesRepository = {
 
   /**
    * DELETE a scheduled row (cancelled or replaced before its first day; the one DELETE in
-   * the catalog, §2.1). Refused by the FK if a purchase reached it (23503), which this maps
-   * to {@link ScheduledRowReferencedError}; the route answers 409 `package_changed`. The
-   * statement fails its transaction, so the route runs its writes in a savepoint.
+   * the catalog, §2.1), under a `lock_timeout` of {@link SCHEDULED_ROW_DELETE_LOCK_TIMEOUT_MS}
+   * (§17 OF7). The statement has nothing legitimate to wait for: only a purchase locks this
+   * row or a row that references it (its tx1's `KEY SHARE`, its charge, its settle's ledger
+   * and invoice rows), so a wait means the row has begun selling (two rare exceptions are
+   * named at `withCreditCatalogLock`). A refusal by the FK (23503) or by the timeout (55P03)
+   * is {@link ScheduledRowReferencedError}; the route answers 409 `package_changed` and writes
+   * nothing. Either fails the statement's transaction, so the route runs its writes in a
+   * savepoint. Waiting longer is what let it deadlock with that purchase's settle (the settle
+   * holds its charge and checks this row; Postgres picks the victim): each wait here ends
+   * under `deadlock_timeout`, so the DELETE always yields first.
+   *
+   * The timeout is set with `set_config(…, true)` just before the statement, inside the
+   * route's savepoint, and set back to the value read just before **only after the DELETE
+   * succeeds**: a released savepoint keeps a local setting, so without the restore the rest of
+   * the write would run under 100 ms. Never in a `finally`: inside the failed savepoint the
+   * restore meets 25P02 and replaces the 23503 or 55P03 the route needs (a 500); the
+   * savepoint's rollback already puts the value back.
    */
   async deleteScheduled(tx: Tx, id: string): Promise<void> {
+    const { rows } = await tx.execute(sql`SELECT current_setting('lock_timeout') AS prior`);
+    const prior = (rows[0] as { prior: string }).prior;
+    await tx.execute(
+      sql`SELECT set_config('lock_timeout', ${`${SCHEDULED_ROW_DELETE_LOCK_TIMEOUT_MS}ms`}, true)`,
+    );
     try {
       await tx.delete(creditPackages).where(eq(creditPackages.id, id));
     } catch (err) {
-      if (isForeignKeyViolation(err)) throw new ScheduledRowReferencedError(id);
+      if (hasPgCode(err, ['23503', '55P03'])) throw new ScheduledRowReferencedError(id);
       throw err;
     }
+    await tx.execute(sql`SELECT set_config('lock_timeout', ${prior}, true)`);
   },
 
   /**

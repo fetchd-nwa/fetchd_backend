@@ -68,7 +68,9 @@ import { wireManyBookings } from './wireManyBookings.js';
  *   6. The tier: `alumni` needs every dog of the request to be alumni (DECISIONS D21).
  *   7. The credit check, on the owner's pool under its lock: the two-pass picker assigns
  *      every dog's every date to a lot, and a `top_up` is re-checked against what it
- *      leaves short, before anything is written.
+ *      leaves short, before anything is written. A `top_up` that fits then holds the
+ *      package row it buys `FOR KEY SHARE` until tx1 ends (item 81, §17 OF8); only a staff
+ *      write's DELETE of that row conflicts, and it yields within 100 ms (OF7).
  *   8. Time-overlap guard against live sessions (`lib/bookingConflicts`). After the credit
  *      check on purpose (D22): a `top_up` on a day she holds answers `shortfall: 0` when
  *      her credits cover it and `already_booked` when they do not, and either way no
@@ -180,12 +182,17 @@ async function planCredits(
   await lockPools(tx, topUp !== undefined ? [pool, { ...pool, tier: 'regular' }] : [pool]);
 
   const settings = await settingsRepository.credit(tx);
-  const rows = await creditPackagesRepository.findLiveForProgram(tx, {
-    location: pool.location,
-    mode: pool.mode,
-    today: bucketChicagoToday(now),
-  });
-  const single = rows.find((row) => row.single_day && row.tier === 'regular');
+  const today = bucketChicagoToday(now);
+  const readLive = () =>
+    creditPackagesRepository.findLiveForProgram(tx, {
+      location: pool.location,
+      mode: pool.mode,
+      today,
+    });
+  const singleOf = (live: readonly CreditPackageWithId[]) =>
+    live.find((row) => row.single_day && row.tier === 'regular');
+  const rows = await readLive();
+  const single = singleOf(rows);
 
   // The date a lot of this row bought now would carry. With expiry off, or outliving on, a
   // bought credit reaches every date, so no stamp binds it.
@@ -228,8 +235,10 @@ async function planCredits(
     return stamp === undefined || paying.every((date) => expiryPaysDate(stamp, date));
   };
 
-  const refusal = async () =>
-    insufficientCreditsError({
+  /** The 422, its `offer` and alternative drawn from `live`: the rows on sale as last read. */
+  const refusal = async (live: readonly CreditPackageWithId[]) => {
+    const offered = singleOf(live);
+    return insufficientCreditsError({
       gap: {
         ...pickPoolKey(pool),
         balance: await creditLedgerRepository.poolBalanceInTx(tx, pool),
@@ -241,33 +250,42 @@ async function planCredits(
         ...(why.expiresAt !== undefined ? { expires_at: pgTimestampToIso(why.expiresAt) } : {}),
       })),
       offer:
-        single === undefined
+        offered === undefined
           ? null
           : {
               count: shortfall,
-              unit_price_cents: single.price_cents,
-              total_cents: shortfall * single.price_cents,
-              package_key: single.key,
+              unit_price_cents: offered.price_cents,
+              total_cents: shortfall * offered.price_cents,
+              package_key: offered.key,
             },
       alternativePackageKey: alternativePack({
-        packs: rows.filter(
+        packs: live.filter(
           (row) => !row.single_day && row.tier === pool.tier && rowReaches(row, shortDates),
         ),
         shortfall,
         namedFromTheFirstDay: pool.mode === 'daycare' || pool.tier === 'alumni',
       }),
     });
+  };
 
   if (topUp === undefined) {
-    if (shortfall > 0) throw await refusal();
+    if (shortfall > 0) throw await refusal(rows);
     return { paid: picked.paid };
   }
-  if (shortfall === 0) throw await refusal();
+  if (shortfall === 0) throw await refusal(rows);
   const row =
     topUp.package_key === undefined ? single : rows.find((r) => r.key === topUp.package_key);
   const reaches = row !== undefined && rowReaches(row, shortDates);
   const fit = { row, topUp, shortfall, tier: pool.tier, reaches };
-  if (!topUpFits(fit)) throw await refusal();
+  if (!topUpFits(fit)) throw await refusal(rows);
+  // Item 81, §17 OF8: hold the row it buys until tx1 ends, so the charge INSERT never meets a
+  // half-gone row. Gone by now (a staff cancel or reschedule deleted it, or a stop ended it, at
+  // the selling instant), the top-up is refused from ONE fresh read of what sells now. Never
+  // another row: the body names no credits or months, so "fits on the total" could sell other
+  // terms than she was shown.
+  if (!(await creditPackagesRepository.lockLiveById(tx, fit.row.id, today))) {
+    throw await refusal(await readLive());
+  }
   return {
     paid: picked.paid,
     topUp: {

@@ -212,9 +212,24 @@ export async function lockPools(
  * would both insert it). Under the lock the second reads what the first committed. Takes
  * no other lock, no path holds a booking lock across it, and a purchase never takes it:
  * a purchase reads the row on sale, which a catalog write closes or opens but never
- * reprices (the terms trigger, M5.41). It reads that row `FOR KEY SHARE` in tx1
- * (`creditPackagesRepository.findByKey`, §16 OF2), which only a scheduled row's DELETE waits
- * for; the purchase waits on no catalog write, so nothing crosses.
+ * reprices (the terms trigger, M5.41).
+ *
+ * What a catalog write can meet (§17 OF7). The scheduled row's DELETE
+ * (`creditPackagesRepository.deleteScheduled`) is the only catalog statement that can meet a
+ * purchase. A purchase holds the row it buys `FOR KEY SHARE` in tx1 (`findByKey`, §16 OF2; a
+ * booking's top-up, OF8), its charge and its settle's ledger and invoice rows reference that
+ * row, and its settle holds the charge `FOR UPDATE` (`lockCharge`). Every other catalog
+ * statement closes, opens or corrects a row (`NO KEY UPDATE`: the terms trigger keeps the
+ * key columns fixed) and waits on none of these. The DELETE runs under a 100 ms
+ * `lock_timeout`, so each lock wait is at most 100 ms, under `deadlock_timeout`, and any wait
+ * answers 409 `package_changed` (the row has begun selling). So a purchase, its settle and
+ * the sweeper never deadlock with a catalog write: the write always yields first, and a
+ * settle waits at most about 200 ms on it.
+ *
+ * Two waits are not a purchase's, and are answered with the same 409, which is then false
+ * (rare, and safe: nothing is written, and the next press works): a deploy step that holds
+ * `LOCK TABLE … ACCESS EXCLUSIVE` on a table that references the row (`src/db/migrate.ts`),
+ * and a hard delete of a staff row (`created_by_staff_id … ON DELETE SET NULL`).
  */
 export async function withCreditCatalogLock<T>(
   tx: Tx,
