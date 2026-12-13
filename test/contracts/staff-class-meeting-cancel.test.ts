@@ -88,6 +88,15 @@ async function remindersOf(bookingId: string) {
     );
 }
 
+/** Her invoices for Dog A in one run, as filed, oldest first. */
+async function invoicesOf(cohortId: string): Promise<Record<string, unknown>[]> {
+  const { rows } = await db.execute(
+    sql`SELECT amount_cents, status, purpose, booking_id, due_at, paid_charge_id, payment_expected
+          FROM invoices WHERE cohort_id = ${cohortId} AND dog_id = ${DOG_A} ORDER BY issued_at`,
+  );
+  return rows as Record<string, unknown>[];
+}
+
 const week = (run: ClassRun, n: number) => {
   const row = run.rows[n - 1];
   assert.ok(row !== undefined, `week ${n}`);
@@ -128,6 +137,37 @@ test('C1: Mon 15 Jun, staff cancel Dog A’s Wed 17 Jun with a reason: cancelled
     },
   ]);
   assert.deepEqual((await remindersOf(target)).map((r) => r.status), ['cancelled']);
+});
+
+test('C1, pay later: Tue 2 Jun, staff cancel week 3 of a run she pays later: her open invoice byte-equal; her withdraw then settles it as on a twin', SKIP_WHEN_NO_DB, async () => {
+  // Adopted from the Opus r3 seat's OR3-5 (N-so3-2; Endpoints branch 1.15). C1's run is paid by card, so its invoice
+  // arm is vacuous for her; this is the only arm red when a meeting cancel pro-rates her open invoice (MO6,
+  // `cancelClassMeeting.ts`, before step 6).
+  const run = await seedClassRun({ payLater: true });
+  const invoice = await invoicesOf(run.cohortId);
+  assert.equal(invoice.length, 1, 'one invoice for the pay-later enrolment');
+  assert.equal(invoice[0]?.status, 'open');
+  const money = await moneyTablesWhole();
+
+  const target = week(run, 3);
+  ok(await staffCancel(portalAt(TUE_2_JUN).app, target, 'Vet visit'));
+  assert.deepEqual(await classRowState(target), { status: 'cancelled', cancelledBy: 'staff' });
+  assert.deepEqual(await invoicesOf(run.cohortId), invoice, 'her invoice, byte-equal');
+  assert.deepEqual(await moneyTablesWhole(), money, 'every charge, refund, invoice and ledger row as it was');
+
+  const twin = await seedClassRun({ payLater: true });
+  const withdraw = async (r: ClassRun) => {
+    r.setNow(TUE_2_JUN_EVENING);
+    const res = await withdrawDogA(r);
+    assert.equal(res.statusCode, 200, res.body);
+    return JSON.parse(res.body) as EnrollmentWithdrawResultWire;
+  };
+  const plain = await withdraw(twin);
+  assert.deepEqual(await withdraw(run), plain);
+  const mine = (await invoicesOf(run.cohortId)).map((r) => r.status);
+  const theirs = (await invoicesOf(twin.cohortId)).map((r) => r.status);
+  assert.deepEqual(mine, theirs, 'her invoice ends as the twin’s does');
+  assert.notEqual(mine[0], 'open', 'the withdraw settled the invoice');
 });
 
 test('C2: Tue 2 Jun, the Wed 3 Jun row, the dog’s first: 409, nothing written', SKIP_WHEN_NO_DB, async () => {

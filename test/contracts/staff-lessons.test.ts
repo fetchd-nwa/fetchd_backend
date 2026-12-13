@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, test } from 'node:test';
-import { and, asc, eq, like, sql } from 'drizzle-orm';
+import { and, asc, eq, like, ne, sql } from 'drizzle-orm';
+import pg from 'pg';
 import type { BookingWire } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
 import {
@@ -220,6 +221,53 @@ test('L2: the price is fixed at booking: a later price for the trainer moves nei
     assert.equal((await bookingRow(wire.id)).quotedPriceCents, 15000);
     const read = (await portal.inject({ method: 'GET', url: '/staff/bookings?category=private-lesson' })).json() as BookingWire[];
     assert.equal(read.find((b) => b.id === wire.id)?.quoted_price_cents, 15000);
+  });
+});
+
+test('L2: a price saved at another desk while Book is pressed is the one booked: the 201, the row and her notice say $175.50, nothing charged', SKIP_WHEN_NO_DB, async () => {
+  // Adopted from the Opus r3 seat's OR3-1 (N-so3-1; Endpoints branch 1.15). The only arm red when the quote is a
+  // constant $150 (MO2, `staffServiceBookings.ts:123`) or when the trainer's row is read without its `FOR SHARE`
+  // (MO3, `:88`). The desk holds `UPDATE staff` open on Trainer A's row: the book waits on the row (the real code)
+  // or, reading it unlocked, answers at once with the $150 being replaced; either way the desk then commits.
+  await rs.withStaff(TRAINER_A, { lessonPriceCents: 15000 }, async () => {
+    const before = await moneyTableCounts();
+    const desk = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await desk.connect();
+    let open = true;
+    let pressed: Promise<{ statusCode: number; body: string }> | undefined;
+    try {
+      await desk.query('BEGIN');
+      await desk.query('UPDATE staff SET lesson_price_cents = 17550 WHERE id = $1', [TRAINER_A]);
+      pressed = postLesson(app(), FAMILY_A, lessonBody());
+      await rs.blockedOrAnswered(1, pressed);
+      await desk.query('COMMIT');
+      open = false;
+      const wire = booked(await pressed);
+      assert.equal(wire.quoted_price_cents, 17550, 'the 201 names the price saved before the book read it');
+      const live = await db
+        .select({ quoted: bookings.quotedPriceCents })
+        .from(bookings)
+        .where(
+          and(
+            eq(bookings.leadDogId, DOG_A),
+            eq(bookings.category, 'private-lesson'),
+            eq(bookings.scheduledAt, SAT_10),
+            ne(bookings.status, 'cancelled'),
+          ),
+        );
+      assert.deepEqual(live.map((l) => l.quoted), [17550], 'one lesson, quoted at the saved price');
+      const [notice] = await staffLessonNotices(wire.id);
+      assert.equal(notice?.title, "You're booked!");
+      assert.equal(
+        notice?.body,
+        `Private lesson for ${await dogName(DOG_A)}, Sat Jun 13, 10:00 AM with ${await staffName(TRAINER_A)} · $175.50, paid after.`,
+      );
+      assert.deepEqual(await moneyTableCounts(), before, 'nothing charged at booking');
+    } finally {
+      if (open) await desk.query('ROLLBACK').catch(() => undefined);
+      await desk.end();
+      if (pressed !== undefined) await pressed.catch(() => undefined);
+    }
   });
 });
 
