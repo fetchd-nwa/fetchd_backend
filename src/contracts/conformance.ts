@@ -32,6 +32,7 @@ import {
   chargePurpose,
   announcementCategory,
   recordSource,
+  classAttendanceMark,
   LOCATION_SLUGS,
 } from '../db/schema/schema.js';
 import type {
@@ -56,6 +57,7 @@ import type {
   AnnouncementCategory,
   LocationKey,
   RecordSource,
+  ClassAttendanceMark,
 } from './wire.js';
 
 type Expect<T extends true> = T;
@@ -102,4 +104,6 @@ export type ContractEnumConformance = [
   Expect<Equal<AnnouncementCategory, DrizzleEnum<typeof announcementCategory>>>,
   // 2.0.0 (P03): `StaffOwnerWire.source` puts `record_source` on the wire.
   Expect<Equal<RecordSource, DrizzleEnum<typeof recordSource>>>,
+  // 9.3.0-pre.90 (item 110, Slice 2; M5.92): a dog's mark at one class meeting.
+  Expect<Equal<ClassAttendanceMark, DrizzleEnum<typeof classAttendanceMark>>>,
 ];

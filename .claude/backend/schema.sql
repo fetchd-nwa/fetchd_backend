@@ -174,7 +174,11 @@ CREATE TYPE notification_type  AS ENUM (
   'request-approved',
   -- M5.38 (her #103; wire 9.3.0-pre.3): the school declined a request or took an answer
   -- back; nobody at the school answered it in time (no producer until #103 Slice 2).
-  'request-declined', 'request-expired'
+  'request-declined', 'request-expired',
+  -- M5.91 (item 110, Slice 2; wire 9.3.0-pre.90 (placeholder; main assigns)): staff gave a class week a
+  -- new place before it met. One per family told or shown another place; it opens that dog's booking.
+  -- No category switch mutes it; the master switch does. `ADD VALUE` appends.
+  'class-meeting-moved'
 );
 CREATE TYPE announcement_category AS ENUM ('urgent','team','class','event','promo','report');
 -- M1.19 (STAFF-U02): rebuilt from ('owner-shanthi', 'trainer', 'office').
@@ -237,7 +241,12 @@ CREATE TYPE ledger_reason      AS ENUM ('purchase','booking-debit','cancel-refun
 CREATE TYPE refund_status      AS ENUM ('pending','succeeded','failed','unroutable','resolved-external');
 CREATE TYPE rate_unit          AS ENUM ('per-day','per-night','per-session','per-week','flat');
 CREATE TYPE media_kind         AS ENUM ('image', 'video');
-CREATE TYPE media_purpose      AS ENUM ('dog-profile','owner-avatar','report-photo','report-video','message-attachment');
+-- M5.90 (item 110, Slice 2; wire 9.3.0-pre.90 (placeholder; main assigns)): 'class-week' appended, a photo or
+-- video staff add to one class week. Its row has no owner (`media_assets_owner_purpose_check`).
+CREATE TYPE media_purpose      AS ENUM ('dog-profile','owner-avatar','report-photo','report-video','message-attachment','class-week');
+-- M5.92 (item 110, Slice 2): a dog's mark at one class meeting (`bookings.class_attendance`). No mark means
+-- not taken. A mark moves no credit and no money, writes no check-in and never moves `last_seen_on`.
+CREATE TYPE class_attendance_mark AS ENUM ('present', 'absent');
 -- Day-17 §A amendment 2026-05-27: derivatives-worker job queue states. The
 -- worker (runMediaDerivativesOnce, composed into the scheduler tick) claims
 -- 'pending' rows via FOR UPDATE SKIP LOCKED, flips to 'processing', runs sharp
@@ -718,7 +727,10 @@ CREATE UNIQUE INDEX reports_source_ref_uidx
 -- ----------------------------------------------------------------------------
 CREATE TABLE media_assets (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  owner_id      uuid NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+  -- M5.92 (item 110, Slice 2; DECISIONS 1518): NULL exactly for the purposes in
+  -- `media_assets_owner_purpose_check`'s list: a file that belongs to no one family. Every
+  -- "is it mine?" reader asks `ownsMedia`, which never matches a NULL owner.
+  owner_id      uuid REFERENCES owners(id) ON DELETE CASCADE,
   dog_id        uuid REFERENCES dogs(id) ON DELETE CASCADE,
   report_id     uuid REFERENCES reports(id) ON DELETE CASCADE,
   kind          media_kind NOT NULL,
@@ -735,13 +747,25 @@ CREATE TABLE media_assets (
   external_ref  text,
   source        record_source NOT NULL DEFAULT 'app',
   created_at    timestamptz NOT NULL DEFAULT now(),
-  expired_at    timestamptz                   -- NULL = live; expire row, then R2 object swept by a cleanup job
+  expired_at    timestamptz,                  -- NULL = live; expire row, then R2 object swept by a cleanup job
+  -- M5.92 (item 110, Slice 2): the class week a 'class-week' file belongs to, and only such a
+  -- file. Cascades on a hard delete of its week, which only the two wipes do.
+  class_meeting_id uuid REFERENCES class_meetings(id) ON DELETE CASCADE,
+  -- M5.92 (DECISIONS 1518 (1)): ONE shared CHECK; a later purpose with no owner joins its list.
+  CONSTRAINT media_assets_owner_purpose_check
+    CHECK ((owner_id IS NULL) = (purpose IN ('class-week'))),
+  -- M5.92: S2's own rules, in its own CHECK: a class-week row names its week, was uploaded by
+  -- staff, and names no dog and no report.
+  CONSTRAINT media_assets_class_week_check
+    CHECK ((class_meeting_id IS NOT NULL) = (purpose = 'class-week')
+           AND (purpose <> 'class-week' OR (created_by = 'staff' AND dog_id IS NULL AND report_id IS NULL)))
 );
 CREATE UNIQUE INDEX media_assets_source_ref_uidx
   ON media_assets (source, external_ref) WHERE expired_at IS NULL;
 CREATE INDEX media_assets_owner_idx  ON media_assets (owner_id);
 CREATE INDEX media_assets_dog_idx    ON media_assets (dog_id);
 CREATE INDEX media_assets_report_idx ON media_assets (report_id);
+CREATE INDEX media_assets_class_meeting_idx ON media_assets (class_meeting_id) WHERE class_meeting_id IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- Media derivatives job queue (Day-17 §A amendment 2026-05-27). Worker queue,
@@ -873,6 +897,10 @@ CREATE TABLE bookings (
   -- M5.40 (O-STAFF-BOOK, items 85 and 60; AM6): the owner or manager who booked it over the
   -- cap. Only with `over_capacity` (the named CHECK below); NULL once that staff row is gone.
   over_capacity_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL,
+  -- M5.92 (item 110, Slice 2; wire 9.3.0-pre.90 (placeholder; main assigns)): staff's mark for this
+  -- dog at this class meeting; NULL = not taken. Read by the staff reader only. It moves no credit
+  -- and no money, writes no check-in event and never moves `dogs.last_seen_on` (R20).
+  class_attendance   class_attendance_mark,
   -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
   -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
   -- no migration step. A place is a private lesson's, with its setting. Named, so a database
@@ -889,7 +917,11 @@ CREATE TABLE bookings (
   -- M5.40 (AM6): an overrider's name only on a session stamped over the cap. Named, so a
   -- database born here and one that took M5.40 hold the same name.
   CONSTRAINT bookings_over_capacity_by_check
-    CHECK (over_capacity_by_staff_id IS NULL OR over_capacity)
+    CHECK (over_capacity_by_staff_id IS NULL OR over_capacity),
+  -- M5.92 (item 110, Slice 2): a mark only on a group-class row. Named, so a database born here
+  -- and one that took M5.92 hold the same name.
+  CONSTRAINT bookings_class_attendance_check
+    CHECK (category = 'group-class' OR class_attendance IS NULL)
 );
 CREATE INDEX bookings_owner_idx       ON bookings (owner_id);
 CREATE INDEX bookings_lead_dog_idx    ON bookings (lead_dog_id, scheduled_at);

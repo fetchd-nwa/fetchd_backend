@@ -110,7 +110,7 @@ test("M5.37 runs inside the runner's transaction; M5.38 outside it, in its own b
 });
 
 test(
-  "M5.38's two values are the enum's last two, in the wire's order",
+  "M5.38's two values follow request-approved, in the wire's order, with only later appends after them",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -118,10 +118,14 @@ test(
         `SELECT e.enumlabel AS label FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
           WHERE t.typname = 'notification_type' ORDER BY e.enumsortorder`,
       );
-      assert.deepEqual(rows.slice(-3).map((r) => r.label), [
+      const labels = rows.map((r) => r.label);
+      const at = labels.indexOf('request-approved');
+      assert.deepEqual(labels.slice(at), [
         'request-approved',
         'request-declined',
         'request-expired',
+        // wire 9.3.0-pre.90 (placeholder; main assigns) (M5.91): appended after M5.38.
+        'class-meeting-moved',
       ]);
     });
   },

@@ -184,6 +184,8 @@ test(
         // 9.3.0-pre.3 (M5.38; her #103): appended, so last.
         'request-declined',
         'request-expired',
+        // wire 9.3.0-pre.90 (placeholder; main assigns) (M5.91; item 110 Slice 2): appended, so last.
+        'class-meeting-moved',
       ],
     };
     assert.deepEqual([...chargePurpose.enumValues], expected.charge_purpose);

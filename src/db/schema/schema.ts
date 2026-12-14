@@ -6,6 +6,7 @@ import type { ClassTutorialWire, CreditTier } from "../../contracts/wire.js"
 export const announcementCategory = pgEnum("announcement_category", ['urgent', 'team', 'class', 'event', 'promo', 'report'])
 export const bookingMode = pgEnum("booking_mode", ['school', 'daycare'])
 export const bookingStatus = pgEnum("booking_status", ['upcoming', 'past', 'cancelled', 'payment-pending'])
+export const classAttendanceMark = pgEnum("class_attendance_mark", ['present', 'absent'])
 export const chargePurpose = pgEnum("charge_purpose", ['package', 'board-train', 'group-class'])
 export const chargeStatus = pgEnum("charge_status", ['requires_payment', 'succeeded', 'failed', 'refunded'])
 // M5.01 (DAY-U29, DAY-U33): the six kinds of the check-in log.
@@ -21,8 +22,8 @@ export const LOCATION_SLUGS = ['fayetteville', 'bentonville'] as const;
 export type LocationKey = (typeof LOCATION_SLUGS)[number];
 export const mediaDerivativeJobStatus = pgEnum("media_derivative_job_status", ['pending', 'processing', 'done', 'failed'])
 export const mediaKind = pgEnum("media_kind", ['image', 'video'])
-export const mediaPurpose = pgEnum("media_purpose", ['dog-profile', 'owner-avatar', 'report-photo', 'report-video', 'message-attachment'])
-export const notificationType = pgEnum("notification_type", ['booking-confirmed', 'report-published', 'booking-cancelled', 'announcement', 'message-received', 'booking-reminder', 'boarding-profile-check', 'credits-expiring', 'payment-failed', 'payment-succeeded', 'spay-neuter-reminder', 'payment-due', 'invoice-overdue', 'card-expiring', 'waitlist-spot-open', 'request-approved', 'request-declined', 'request-expired'])
+export const mediaPurpose = pgEnum("media_purpose", ['dog-profile', 'owner-avatar', 'report-photo', 'report-video', 'message-attachment', 'class-week'])
+export const notificationType = pgEnum("notification_type", ['booking-confirmed', 'report-published', 'booking-cancelled', 'announcement', 'message-received', 'booking-reminder', 'boarding-profile-check', 'credits-expiring', 'payment-failed', 'payment-succeeded', 'spay-neuter-reminder', 'payment-due', 'invoice-overdue', 'card-expiring', 'waitlist-spot-open', 'request-approved', 'request-declined', 'request-expired', 'class-meeting-moved'])
 export const rateUnit = pgEnum("rate_unit", ['per-day', 'per-night', 'per-session', 'per-week', 'flat'])
 export const recordSource = pgEnum("record_source", ['app', 'gingr', 'seed'])
 export const refundStatus = pgEnum("refund_status", ['pending', 'succeeded', 'failed', 'unroutable', 'resolved-external'])
@@ -466,7 +467,7 @@ export const reports = pgTable("reports", {
 
 export const mediaAssets = pgTable("media_assets", {
 	id: uuid().defaultRandom().primaryKey().notNull(),
-	ownerId: uuid("owner_id").notNull(),
+	ownerId: uuid("owner_id"),
 	dogId: uuid("dog_id"),
 	reportId: uuid("report_id"),
 	kind: mediaKind().notNull(),
@@ -485,8 +486,10 @@ export const mediaAssets = pgTable("media_assets", {
 	source: recordSource().default('app').notNull(),
 	createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	expiredAt: timestamp("expired_at", { withTimezone: true, mode: 'string' }),
+	classMeetingId: uuid("class_meeting_id"),
 }, (table) => {
 	return {
+		classMeetingIdx: index("media_assets_class_meeting_idx").using("btree", table.classMeetingId.asc().nullsLast().op("uuid_ops")).where(sql`(class_meeting_id IS NOT NULL)`),
 		dogIdx: index("media_assets_dog_idx").using("btree", table.dogId.asc().nullsLast().op("uuid_ops")),
 		ownerIdx: index("media_assets_owner_idx").using("btree", table.ownerId.asc().nullsLast().op("uuid_ops")),
 		reportIdx: index("media_assets_report_idx").using("btree", table.reportId.asc().nullsLast().op("uuid_ops")),
@@ -506,6 +509,13 @@ export const mediaAssets = pgTable("media_assets", {
 			foreignColumns: [reports.id],
 			name: "media_assets_report_id_fkey"
 		}).onDelete("cascade"),
+		mediaAssetsClassMeetingIdFkey: foreignKey({
+			columns: [table.classMeetingId],
+			foreignColumns: [classMeetings.id],
+			name: "media_assets_class_meeting_id_fkey"
+		}).onDelete("cascade"),
+		mediaAssetsOwnerPurposeCheck: check("media_assets_owner_purpose_check", sql`(owner_id IS NULL) = (purpose = 'class-week'::media_purpose)`),
+		mediaAssetsClassWeekCheck: check("media_assets_class_week_check", sql`((class_meeting_id IS NOT NULL) = (purpose = 'class-week'::media_purpose)) AND ((purpose <> 'class-week'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (dog_id IS NULL) AND (report_id IS NULL)))`),
 	}
 });
 
@@ -593,6 +603,7 @@ export const bookings = pgTable("bookings", {
 	bookedByStaffId: uuid("booked_by_staff_id"),
 	overCapacity: boolean("over_capacity").default(false).notNull(),
 	overCapacityByStaffId: uuid("over_capacity_by_staff_id"),
+	classAttendance: classAttendanceMark("class_attendance"),
 }, (table) => {
 	return {
 		cohortIdx: index("bookings_cohort_idx").using("btree", table.cohortId.asc().nullsLast().op("uuid_ops")),
@@ -659,6 +670,7 @@ export const bookings = pgTable("bookings", {
 		bookingsLessonAddressWholeCheck: check("bookings_lesson_address_whole_check", sql`(lesson_address_line1 IS NOT NULL) OR ((lesson_address_line2 IS NULL) AND (lesson_address_city IS NULL) AND (lesson_address_state IS NULL) AND (lesson_address_zip IS NULL))`),
 		bookingsLessonAddressLessonCheck: check("bookings_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
 		bookingsOverCapacityByCheck: check("bookings_over_capacity_by_check", sql`(over_capacity_by_staff_id IS NULL) OR over_capacity`),
+		bookingsClassAttendanceCheck: check("bookings_class_attendance_check", sql`(category = 'group-class'::service_category) OR (class_attendance IS NULL)`),
 	}
 });
 

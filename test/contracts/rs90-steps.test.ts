@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { parseStep } from '../../src/db/migrate.js';
+import { FIXTURE_IDS } from './_fixture.js';
+import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+
+/**
+ * Item 110 Slice 2's three steps (wire 9.3.0-pre.90 (placeholder; main assigns);
+ * designs/group-class-weeks-110.md R3.3, written as the first lander of DECISIONS 1518; pins B15
+ * and B21's header half). M5.90 and M5.91 each add one enum value in their own bracket: their
+ * bytes carry `BEGIN … COMMIT`, so a replay would commit into the test database, which already
+ * holds both values (`schema.sql`); the migration rehearsal proves them, and here their headers and
+ * the enums' order are pinned. M5.92's bytes are replayed onto a database without it, after the
+ * reverse its own header writes, in one transaction rolled back: what it leaves is schema.sql's,
+ * name for name. B15 runs each CHECK on rows written straight into the tables.
+ */
+
+registerFixtureHooks();
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const STEPS = path.join(REPO_ROOT, 'migrations', 'rs90');
+const M590 = 'M5.90_media_purpose_class_week.sql';
+const M591 = 'M5.91_notification_type_class_meeting_moved.sql';
+const M592 = 'M5.92_class_weeks_slice2.sql';
+const stepBytes = (name: string): Buffer => fs.readFileSync(path.join(STEPS, name));
+
+async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    await run(client);
+  } finally {
+    await client.query('ROLLBACK').catch(() => undefined);
+    await client.end();
+  }
+}
+
+/** Everything M5.92 makes, each named, in one sorted list. */
+async function stepShape(client: pg.Client): Promise<string[]> {
+  const columns = await client.query<{ line: string }>(
+    `SELECT 'column ' || table_name || '.' || column_name || ' ' || udt_name || ' null=' || is_nullable AS line
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND ((table_name = 'bookings' AND column_name = 'class_attendance')
+          OR (table_name = 'media_assets' AND column_name IN ('class_meeting_id', 'owner_id')))`,
+  );
+  const constraints = await client.query<{ line: string }>(
+    `SELECT 'constraint ' || conname || ': ' || pg_get_constraintdef(oid) AS line FROM pg_constraint
+      WHERE conname IN ('bookings_class_attendance_check', 'media_assets_owner_purpose_check',
+                        'media_assets_class_week_check', 'media_assets_class_meeting_id_fkey')`,
+  );
+  const indexes = await client.query<{ line: string }>(
+    `SELECT 'index ' || indexdef AS line FROM pg_indexes WHERE indexname = 'media_assets_class_meeting_idx'`,
+  );
+  const types = await client.query<{ line: string }>(
+    `SELECT 'type ' || t.typname || ' ' || string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) AS line
+       FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+      WHERE t.typname = 'class_attendance_mark' GROUP BY t.typname`,
+  );
+  return [...columns.rows, ...constraints.rows, ...indexes.rows, ...types.rows]
+    .map((r) => r.line)
+    .sort();
+}
+
+/** The reverse M5.92's header writes, read from the file itself so the two cannot drift. */
+function headerReverse(): string {
+  const lines = stepBytes(M592).toString('utf8').split('\n');
+  const start = lines.findIndex((l) => l.startsWith('-- Rev. (1518 (5))'));
+  assert.ok(start >= 0, 'the header names its reverse');
+  const body: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith('--   ')) break;
+    body.push(line.slice(2));
+  }
+  return body.join('\n');
+}
+
+/**
+ * A class row of Allison's at the puppy run's first week. The fixture has none, and the booking
+ * gates' triggers ask for a card and vaccines this probe is not about, so it is written past them
+ * (the `requests.test.ts` seam), inside the probe's own rolled-back transaction, every key valid.
+ */
+async function plantClassRow(client: pg.Client): Promise<string> {
+  await client.query('SET LOCAL session_replication_role = replica');
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO bookings (owner_id, lead_dog_id, category, status, scheduled_at, duration_minutes, cohort_id, location)
+     SELECT $1, $2, 'group-class', 'upcoming', starts_at, 50, cohort_id, location
+       FROM class_meetings WHERE cohort_id = $3 ORDER BY starts_at LIMIT 1
+     RETURNING id`,
+    [FIXTURE_IDS.ownerId, FIXTURE_IDS.dog1Id, FIXTURE_IDS.cohortPuppyId],
+  );
+  await client.query('SET LOCAL session_replication_role = origin');
+  const id = rows[0]?.id;
+  assert.ok(id !== undefined, 'a class row');
+  return id;
+}
+
+/** The constraint a statement trips (23514), or null when it succeeds. */
+async function trips(client: pg.Client, statement: string, values: unknown[] = []): Promise<string | null> {
+  await client.query('SAVEPOINT probe');
+  try {
+    await client.query(statement, values);
+    await client.query('ROLLBACK TO SAVEPOINT probe');
+    return null;
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT probe');
+    const { code, constraint } = error as { code?: string; constraint?: string };
+    return code === '23514' ? (constraint ?? 'no-constraint') : `error ${code ?? '?'}`;
+  }
+}
+
+test("B21: M5.90 and M5.91 run outside the runner's transaction, each in its own bracket; M5.92 inside it", () => {
+  for (const [name, id, value] of [
+    [M590, 'M5.90', "ALTER TYPE media_purpose ADD VALUE 'class-week'"],
+    [M591, 'M5.91', "ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'"],
+  ] as const) {
+    const parsed = parseStep(name, stepBytes(name));
+    assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
+    assert.equal(parsed.step.stepId, id);
+    assert.deepEqual([...parsed.step.directives], ['no-transaction']);
+    const sql = parsed.step.sql
+      .split('\n')
+      .filter((l) => !l.startsWith('--') && l.trim() !== '')
+      .join('\n');
+    assert.equal(sql, `BEGIN;\n${value};\nCOMMIT;`, `${name} adds its one value and nothing else`);
+    assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.90 \(placeholder; main assigns\)/);
+  }
+  const m592 = parseStep(M592, stepBytes(M592));
+  assert.ok(m592.ok, m592.ok ? '' : m592.reason);
+  assert.equal(m592.step.stepId, 'M5.92');
+  assert.equal(m592.step.directives.size, 0);
+  assert.deepEqual(m592.step.censusEmpty, []);
+  assert.match(m592.step.sql, /wire 9\.3\.0-pre\.90 \(placeholder; main assigns\)/);
+  assert.match(m592.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
+});
+
+test(
+  "B21: each new value is its enum's last, in the wire's order; the mark's type is ('present', 'absent')",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await withClient(async (client) => {
+      const labels = async (type: string): Promise<string[]> =>
+        (
+          await client.query<{ label: string }>(
+            `SELECT e.enumlabel AS label FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
+              WHERE t.typname = $1 ORDER BY e.enumsortorder`,
+            [type],
+          )
+        ).rows.map((r) => r.label);
+      assert.equal((await labels('media_purpose')).at(-1), 'class-week');
+      assert.equal((await labels('notification_type')).at(-1), 'class-meeting-moved');
+      assert.deepEqual(await labels('class_attendance_mark'), ['present', 'absent']);
+    });
+  },
+);
+
+test(
+  "B21: M5.92 replayed onto a database without it, after its header's own reverse, gives back schema.sql's columns, CHECKs, foreign key, index and type, name for name; rows already there pass",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await withClient(async (client) => {
+      const born = await stepShape(client);
+      assert.deepEqual(born, [
+        'column bookings.class_attendance class_attendance_mark null=YES',
+        'column media_assets.class_meeting_id uuid null=YES',
+        'column media_assets.owner_id uuid null=YES',
+        "constraint bookings_class_attendance_check: CHECK (((category = 'group-class'::service_category) OR (class_attendance IS NULL)))",
+        'constraint media_assets_class_meeting_id_fkey: FOREIGN KEY (class_meeting_id) REFERENCES class_meetings(id) ON DELETE CASCADE',
+        "constraint media_assets_class_week_check: CHECK ((((class_meeting_id IS NOT NULL) = (purpose = 'class-week'::media_purpose)) AND ((purpose <> 'class-week'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (dog_id IS NULL) AND (report_id IS NULL)))))",
+        "constraint media_assets_owner_purpose_check: CHECK (((owner_id IS NULL) = (purpose = 'class-week'::media_purpose)))",
+        'index CREATE INDEX media_assets_class_meeting_idx ON public.media_assets USING btree (class_meeting_id) WHERE (class_meeting_id IS NOT NULL)',
+        'type class_attendance_mark present,absent',
+      ]);
+
+      // What a revert meets: a class file, a pending place notice and a mark.
+      const week = await client.query<{ id: string }>(
+        'SELECT id FROM class_meetings WHERE cohort_id = $1 ORDER BY starts_at LIMIT 1',
+        [FIXTURE_IDS.cohortPuppyId],
+      );
+      await client.query(
+        `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by, class_meeting_id)
+         VALUES (NULL, 'image', 'class-week', 'class-week/staff-x/a.jpg', 'image/jpeg', 1, 'staff', $1)`,
+        [week.rows[0]?.id],
+      );
+      const notice = await client.query<{ id: string }>(
+        `INSERT INTO scheduled_notifications (owner_id, type, trigger, dedupe_key, scheduled_for, title, body)
+         VALUES ($1, 'class-meeting-moved', 'class-meeting-moved', 'class-meeting-moved:rs90-probe', now(), 't', 'b')
+         RETURNING id`,
+        [FIXTURE_IDS.ownerId],
+      );
+      const marked = await plantClassRow(client);
+      await client.query(`UPDATE bookings SET class_attendance = 'present' WHERE id = $1`, [marked]);
+
+      await client.query(headerReverse());
+      assert.deepEqual(
+        await stepShape(client),
+        ['column media_assets.owner_id uuid null=NO'],
+        'the reverse left part of the step',
+      );
+      const cancelled = await client.query<{ status: string }>(
+        'SELECT status FROM scheduled_notifications WHERE id = $1',
+        [notice.rows[0]?.id],
+      );
+      assert.equal(cancelled.rows[0]?.status, 'cancelled', 'the reverse cancels a pending place notice first');
+
+      // A row written before the step: an owner's photo, which every CHECK must pass.
+      await client.query(
+        `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
+         VALUES ($1, 'image', 'dog-profile', 'dog-profile/owner-x/b.jpg', 'image/jpeg', 1, 'owner')`,
+        [FIXTURE_IDS.ownerId],
+      );
+      await client.query(stepBytes(M592).toString('utf8'));
+      assert.deepEqual(await stepShape(client), born);
+    });
+  },
+);
+
+test(
+  'B15: each CHECK refuses its own rows (23514 naming it), and the rows the design allows are written',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    await withClient(async (client) => {
+      const week = (
+        await client.query<{ id: string }>(
+          'SELECT id FROM class_meetings WHERE cohort_id = $1 ORDER BY starts_at LIMIT 1',
+          [FIXTURE_IDS.cohortPuppyId],
+        )
+      ).rows[0]?.id;
+      assert.ok(week !== undefined, 'a fixture week');
+      const media = (over: Record<string, string | null>): [string, unknown[]] => {
+        const row: Record<string, string | null> = {
+          owner_id: null,
+          dog_id: null,
+          report_id: null,
+          purpose: 'class-week',
+          created_by: 'staff',
+          class_meeting_id: week,
+          ...over,
+        };
+        const keys = Object.keys(row);
+        return [
+          `INSERT INTO media_assets (kind, object_key, content_type, bytes, ${keys.join(', ')})
+           VALUES ('image', 'probe/x.jpg', 'image/jpeg', 1, ${keys.map((_, i) => `$${i + 1}`).join(', ')})`,
+          Object.values(row),
+        ];
+      };
+      const owner = FIXTURE_IDS.ownerId;
+      const cases: Array<[string, [string, unknown[]], string | null]> = [
+        ['a class file as the staff arm writes it', media({}), null],
+        ["an owner's dog photo", media({ owner_id: owner, purpose: 'dog-profile', created_by: 'owner', class_meeting_id: null, dog_id: FIXTURE_IDS.dog1Id }), null],
+        ['a NULL owner on dog-profile', media({ purpose: 'dog-profile', created_by: 'owner', class_meeting_id: null, dog_id: FIXTURE_IDS.dog1Id }), 'media_assets_owner_purpose_check'],
+        ['an owner on class-week', media({ owner_id: owner }), 'media_assets_owner_purpose_check'],
+        ['class-week without a week', media({ class_meeting_id: null }), 'media_assets_class_week_check'],
+        ['a week on dog-profile', media({ owner_id: owner, purpose: 'dog-profile', created_by: 'owner', dog_id: FIXTURE_IDS.dog1Id }), 'media_assets_class_week_check'],
+        ["class-week with created_by 'owner'", media({ created_by: 'owner' }), 'media_assets_class_week_check'],
+        ['class-week with a dog_id', media({ dog_id: FIXTURE_IDS.dog1Id }), 'media_assets_class_week_check'],
+        ['class-week with a report_id', media({ report_id: FIXTURE_IDS.reportFoundationId }), 'media_assets_class_week_check'],
+      ];
+      const wrong: string[] = [];
+      for (const [name, [statement, values], expected] of cases) {
+        const got = await trips(client, statement, values);
+        if (got !== expected) wrong.push(`${name}: expected ${expected ?? 'written'}, got ${got ?? 'written'}`);
+      }
+
+      const dayRow = await client.query<{ id: string }>(
+        `SELECT id FROM bookings WHERE category = 'day-school' ORDER BY id LIMIT 1`,
+      );
+      const classRow = await plantClassRow(client);
+      assert.ok(dayRow.rows[0] !== undefined);
+      const markDay = await trips(client, `UPDATE bookings SET class_attendance = 'present' WHERE id = $1`, [dayRow.rows[0].id]);
+      if (markDay !== 'bookings_class_attendance_check') wrong.push(`a mark on a day-school row: ${markDay ?? 'written'}`);
+      const markClass = await trips(client, `UPDATE bookings SET class_attendance = 'absent' WHERE id = $1`, [classRow]);
+      if (markClass !== null) wrong.push(`a mark on a class row: ${markClass}`);
+      assert.deepEqual(wrong, []);
+    });
+  },
+);
