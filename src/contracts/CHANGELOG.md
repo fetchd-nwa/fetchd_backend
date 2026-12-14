@@ -12,6 +12,49 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.90] — 2026-12-13
+
+ADDITIVE. Her item 110, group-class weeks, Slice 2 (plan unit O-CLASS-WEEKS-S2; build DECISIONS 1265, 1518;
+`designs/group-class-weeks-110.md` Revision 3.1 (Slice 2) R3.1, adopted by Endpoints branch 2, EP2-15). Builds on
+9.3.0-pre.4 (Slice 1) and 9.3.0-pre.9 (one meeting's cancel). **Label and migration numbers are placeholders
+(placeholder; main assigns):** `9.3.0-pre.90`, migrations `M5.90`, `M5.91`, `M5.92` in `migrations/rs90/`; main names
+the label, the numbers and what this lands after, and the branch re-labels in one commit on its word.
+
+### Added
+- `MediaPurpose` `'class-week'` (appended; `MEDIA_PURPOSES` with it): a photo or video staff add to one class week, with
+  no owner. Read by the run's families only inside `ClassWeekWire.media`; their `GET /media/:id` is 404.
+- `NotificationType` `'class-meeting-moved'` (appended; `NOTIFICATION_TYPES` with it): staff gave a class week a new place
+  before it met. One per family with a dog coming that week; it opens that dog's booking. No category switch mutes it;
+  the master switch does.
+- `PostMediaUploadClassWeekQuery`, the third arm of `POST /media/upload` (staff only; `class_meeting_id` names a live week
+  of a live run, else 404; an image or a video up to 25 MB; any staff member removes it with `DELETE /media/:id`).
+- `ClassAttendanceMark` and `CLASS_ATTENDANCE_MARKS` (`'present' | 'absent'`; pgEnum `class_attendance_mark`; §16 pin), and
+  `PutStaffBookingsClassAttendanceRequest` for `PUT /staff/bookings/:id/class-attendance` (any staff role; an owner is 403;
+  `Idempotency-Key` required; `null` clears a mark; 409 `conflict` for a row that is not a group class, is cancelled, is
+  neither upcoming nor past, or is not yet on its meeting's day in America/Chicago). A mark moves no credit and no money,
+  writes no check-in, and is never read by a family.
+- `ClassWeekWire.media: MediaWire[]` (oldest first; each link lasts 5 minutes; signed at every answer, never stored).
+- `BookingWire.class_attendance?` (staff reads only; omitted when not taken, and never on an owner's read).
+- `GetCohortWeeksResponse` for `GET /cohorts/:id/weeks`: a run's live weeks with what staff posted. Any staff role, or an
+  owner with a live, not-cancelled group-class booking in the run (`GET /enrollments`' rule); anyone else, and an unknown
+  or expired run, the same 404.
+
+### Changed
+- (behaviour) `PATCH /staff/class-meetings/:id` now queues the place notice when a week's place changes before it meets,
+  and its answer carries `media`, signed at each answer, a replay's included (the stored answer holds no links).
+- (behaviour) `POST /uploads/sign` and `POST /media` answer 403 `forbidden` for `purpose: 'class-week'`, for any caller,
+  before anything is signed or stored.
+- `ClassWeekWire`'s doc: read by staff (`GET /staff/cohorts/:id`) and by the run's families (`GET /cohorts/:id/weeks`).
+  `GET /staff/cohorts/:id` keeps its shape; its weeks now carry `media` too.
+
+### Migrations (numbers are placeholders)
+- `M5.90` (no transaction): `ALTER TYPE media_purpose ADD VALUE 'class-week'`.
+- `M5.91` (no transaction): `ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'`.
+- `M5.92`: the `class_attendance_mark` enum and `bookings.class_attendance` (group-class rows only, by a CHECK); `media_assets.class_meeting_id` (CASCADE);
+  `media_assets.owner_id` nullable under the shared `media_assets_owner_purpose_check` (DECISIONS 1518) and
+  `media_assets_class_week_check`; the index.
+- Money and credits: none. An attendance mark, a class file and a place notice move no credit and no money.
+
 ## [9.3.0-pre.10] — 2026-12-13
 
 NO TYPE CHANGE. F-L5, the NUL sweep: O-ANNOUNCE-FIXES slice S6 (`designs/o-announce-fixes.md` §9; adopted by the
