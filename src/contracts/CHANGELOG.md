@@ -14,6 +14,57 @@ where one exists.
 
 ## [9.3.0-pre.11] — 2026-12-13
 
+ADDITIVE in shape, with narrowed staff announcement writes disclosed below. Her item 115 ("do announcements get a
+notification? if not, they should. also there should not be a button and a sign up button") and her items 116–121
+(a composer per kind), O-ANNOUNCE-FIXES slices S1 and S2 (`designs/o-announce-fixes.md` §1.3, §4, §5; adopted by the
+Announcements branch, AN-30). Label provisional: written in the Announcements branch clone; main names the label at
+landing. Migration M-a (`announcement_actions`) lands with S2's backend; main names its M5 number.
+- Added `AnnouncementPushSummary` (`families`, `held_until`, `events_off`) and `PostStaffAnnouncementResponse`
+  (`StaffAnnouncementWire & { push }`): `POST /staff/announcements` now queues one notification per family in the
+  post's audience, held by the quiet hours unless its class is bypassed, and says what it queued. A replay of a post
+  completed before this version has no `push`.
+- Added `PatchStaffAnnouncementResponse` (`StaffAnnouncementWire & { push? }`): `PATCH /staff/announcements/:id`
+  rewrites or re-plans the notifications still waiting, and re-plans a post none of whose notifications has gone
+  out before its send time; `push` is present when it re-planned, and as the zero answer `{families: 0, held_until:
+  null, events_off}` when a change of campus, kind, Type, classes or event meets a post no family received that can no
+  longer notify.
+- Changed (behaviour, no type change) `DELETE /staff/announcements/:id`: it also cancels the announcement's
+  notifications still waiting.
+- Changed (docs) `NotificationType` `'announcement'` and `NotificationDeepLinkKind` `'announcement'` name their
+  producer; `MeWire.push_notification_categories` names `announcements` and `urgent-updates` as read for
+  announcements; `ReportsSettingsWire.events_enabled` names its readers (an Event post queues nothing while it is
+  false; a non-null `event_id` answers 400); `OwnerNotificationSettingsWire` says the quiet-hours keys are now read
+  for announcements (still read-only).
+- Added `AnnouncementSubtype`, `AnnouncementLinkWire`, `AnnouncementRunWire`, `AnnouncementEventWire`;
+  `AnnouncementWire.subtype?`, `.links?`, `.runs?`, `.event?`; `StaffAnnouncementWire.run_ids` and `.event_id` (the
+  stored values, never omitted); `PostStaffAnnouncementRequest.subtype?`, `.links?`, `.run_ids?`, `.event_id?`;
+  `PatchStaffAnnouncementRequest` the same, `subtype` and `event_id` nullable.
+- Added `ApiErrorCode` `'announcement_action_refused'` (400): an announcement write that would hold two actions, a
+  button on Urgent, or a new sign-up on Class.
+
+### Changed (behaviour; no shape changes)
+
+- **Kept at a minor by build DECISIONS 619(4), as main DECISIONS 1488 rules.** `POST /staff/announcements` and
+  `PATCH /staff/announcements/:id` answer 400 `announcement_action_refused`, and write nothing, when the write would
+  leave an announcement holding two actions (a button, an open sign-up, an event, a package, classes), a button on
+  Urgent, or a new sign-up on Class. Before 9.3.0-pre.11 a button and a sign-up could sit together
+  (designs/o-announce-signup.md D18), a sign-up could be added on Class (D16), and a button was taken on Urgent.
+  **A staff portal tab loaded before 9.3.0-pre.11** can still send four of these, and each gets the 400 with nothing
+  written: a Post with *Button in the app* and *Add sign-up* both set; a save that adds a sign-up to an announcement
+  with a button, adds a button to one with an open sign-up, or reopens a closed sign-up beside a button; a Post or a
+  save that adds a sign-up to a Class announcement; a save that changes the kind to Urgent while a button is set. That
+  tab says "That wasn't accepted." (with "Check the class, then try again." when it sent an *Enroll in a class*
+  button); reloading the page loads the new composer, which never sends them. Such a tab can send a fifth refused
+  save, answered 400 `bad_request` naming the field (for example `invalid body: run_ids: only Class and Urgent take
+  classes`), nothing written: a kind change on an announcement holding a Type (`subtype`), links, classes or an
+  event, or a change of its campus that leaves a class it holds at the other campus (`invalid body: run_ids: a class
+  is at the other campus`). Only the new composer writes those fields, so no save that worked before 9.3.0-pre.11 is
+  refused. Announcements already holding a button and a sign-up are not rewritten and still read (the app shows
+  the sign-up); an edit that adds no action to such a row is accepted. A completed `Idempotency-Key` replays its stored answer before this check. The only caller is the
+  staff portal, whose new composer lands with this version, back to back; 10.0.0 stays reserved (DECISIONS 558, 561).
+
+## [9.3.0-pre.11] — 2026-12-13
+
 ADDITIVE. Her item 110, group-class weeks, Slice 2 (plan unit O-CLASS-WEEKS-S2; build DECISIONS 1265, 1518;
 `designs/group-class-weeks-110.md` Revision 3.1 (Slice 2) R3.1, adopted by Endpoints branch 2, EP2-15; build text through Revision 3.4). Builds on
 9.3.0-pre.4 (Slice 1), 9.3.0-pre.9 (one meeting's cancel) and 9.3.0-pre.10 (the NUL sweep: a U+0000 anywhere is

@@ -349,7 +349,8 @@ export type ApiErrorCode =
   | 'package_changed' // offerings edit blocked — the pack changed after the staffer read it (9.3.0-pre.7)
   | 'package_label_taken' // offerings create or edit blocked — another pack at the campus has that name (9.3.0-pre.7)
   | 'signup_full' // an announcement sign-up blocked — her added dogs would take the live dogs past its capacity (9.3.0-pre.8, item 66)
-  | 'signup_closed'; // an announcement sign-up blocked — staff have closed sign-ups and she is adding a dog (9.3.0-pre.8, item 66)
+  | 'signup_closed' // an announcement sign-up blocked — staff have closed sign-ups and she is adding a dog (9.3.0-pre.8, item 66)
+  | 'announcement_action_refused'; // an announcement write blocked — it would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent, or a new sign-up on Class; nothing written (9.3.0-pre.11, item 115)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -419,6 +420,7 @@ export const API_ERROR_CODES = [
   'package_label_taken',
   'signup_full',
   'signup_closed',
+  'announcement_action_refused',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -560,6 +562,10 @@ export const API_ERROR_STATUS = {
   // (the `event_full` precedent).
   signup_full: 422,
   signup_closed: 422,
+  // 9.3.0-pre.11 (new code, so its status is set in the same bump; item 115). 400, not 422: a portal tab loaded before
+  // 9.3.0-pre.11 reads only a 400 as "not accepted" (P:src/features/announcements/lib/announcementView.ts:607-625); a 422
+  // would read there as "Couldn't save. Check your connection and try again." No `details` (the `event_full` precedent).
+  announcement_action_refused: 400,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -1522,6 +1528,9 @@ export type NotificationType =
   | 'booking-confirmed'
   | 'report-published'
   | 'booking-cancelled'
+  // 9.3.0-pre.11 (item 115): produced by `POST /staff/announcements`, one row per family in the post's audience, held
+  // by the quiet hours unless its class is bypassed. Push category `announcements`, or `urgent-updates` for an
+  // Urgent post; the bell row is written whatever the categories say.
   | 'announcement'
   | 'message-received'
   | 'booking-reminder'
@@ -1573,8 +1582,9 @@ export type NotificationType =
 /** The deep-link target a notification points at (`NotificationDeepLink.kind`).
  *  `deepLinkToPath` maps each arm to its owner-app route. `credits` opens the
  *  owner's credits screen and has no id, since credits are the owner's and not
- *  a dog's (5.0.0-lg4.2; CRED-U10). `announcement` is a reserved arm with no
- *  producer today. `request` (9.0.0; plan unit P49) opens one of her requests,
+ *  a dog's (5.0.0-lg4.2; CRED-U10). `announcement` opens one announcement, `id`
+ *  the announcement's; its one producer, from 9.3.0-pre.11 (item 115), is
+ *  `POST /staff/announcements`. `request` (9.0.0; plan unit P49) opens one of her requests,
  *  `id` the request's and `params.category` its service; its producers are
  *  `'request-approved'`, and from 9.3.0-pre.3 `'request-declined'` and `'request-expired'`. */
 export type NotificationDeepLinkKind =
@@ -1898,8 +1908,10 @@ export interface MeWire {
    *  `session-photos`, `urgent-updates`, `announcements`
    *  (`lib/pushPreferences.ts:17-25`; mobile `types/user.ts:26-32`). Only
    *  `booking-confirmations` (since her #50: a staff approval's notice),
-   *  `booking-reminders` and `urgent-updates` gate anything server-side
-   *  (`PUSH_TYPE_CATEGORY`, `lib/pushPreferences.ts:60-72`). Semantics are
+   *  `booking-reminders`, `urgent-updates` and, from 9.3.0-pre.11 (item 115),
+   *  `announcements` gate anything server-side (`PUSH_TYPE_CATEGORY`,
+   *  `lib/pushPreferences.ts:60-72`): an announcement's push reads
+   *  `announcements`, an Urgent one `urgent-updates`. Semantics are
    *  opt-OUT: a missing key, a non-boolean, or `true` all mean SEND; only an
    *  explicit `false` mutes. The contract fixture emits a DIFFERENT vocabulary
    *  entirely (`{ booking: true, message: true }`,
@@ -6866,6 +6878,13 @@ export interface AnnouncementCtaWire {
  * state and capacity, the parts only a staff write changes, so they ride this cached read (each staff write bumps
  * the generation). OMITTED when it takes none. The live count, `full` and her own sign-up are never cached:
  * `GET /announcements/:id/signup`.
+ *
+ * 9.3.0-pre.11 (item 115; one action per announcement): `subtype` is the Type of a Class or Urgent post, OMITTED when it
+ * has none. `links` (Event and General) OMITTED when empty. `runs` (Class and Urgent) are the linked classes still
+ * live, in start order, joined at read; OMITTED when none is live. `event` (Event) is the linked event, OMITTED when
+ * none is linked, the event is removed, or its start plus its length has passed. A linked class or event that ends
+ * or goes does not bump the cache generation, so a family's read can lag it by up to 300 s; an *Enroll* on a class
+ * that has ended is refused by the enrolment itself.
  */
 export interface AnnouncementWire {
   id: string;
@@ -6877,7 +6896,34 @@ export interface AnnouncementWire {
   cta?: AnnouncementCtaWire;
   location?: LocationKey;
   signup?: AnnouncementSignupWire;
+  subtype?: AnnouncementSubtype;
+  links?: AnnouncementLinkWire[];
+  runs?: AnnouncementRunWire[];
+  event?: AnnouncementEventWire;
 }
+
+/** The Type of a Class or Urgent announcement (9.3.0-pre.11, item 115). Class takes `new-class`, `schedule-change`,
+ *  `cancelled`, `general-update`; Urgent takes `cancelled`, `closure`, `schedule-change`, `other`. Any other kind
+ *  takes none. */
+export type AnnouncementSubtype =
+  | 'new-class' | 'schedule-change' | 'cancelled' | 'general-update' | 'closure' | 'other';
+
+/** A link on an Event or General announcement (9.3.0-pre.11, item 115). Staff send plain addresses; the server sets
+ *  `kind`: `video` when the host is `youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be`, `vimeo.com`,
+ *  `www.vimeo.com` or `player.vimeo.com`, else `link`. */
+export interface AnnouncementLinkWire { url: string; kind: 'link' | 'video'; }
+
+/** A class (a live cohort) linked to a Class or Urgent announcement, joined at read (9.3.0-pre.11, item 115).
+ *  `start_date` is the class's first session, an ISO-8601 instant (`pgTimestampToIso`), as
+ *  {@link EnrollmentWire.start_date}. */
+export interface AnnouncementRunWire {
+  id: string; class_key: GroupClassKey; class_name: string; location: LocationKey;
+  start_date: string; weekly_time: string; weeks: number;
+}
+
+/** The event linked to an Event announcement, joined at read (9.3.0-pre.11, item 115). `date` is the event's
+ *  start (`events.starts_at`), an ISO-8601 instant (`pgTimestampToIso`), not a calendar day. */
+export interface AnnouncementEventWire { id: string; name: string; date: string; location_label: string; }
 
 /**
  * The categories staff may write (9.3.0-pre.5, item 82). `report` is the card-level legacy link to
@@ -6907,7 +6953,17 @@ export interface StaffAnnouncementCtaInput {
  * `target_location` null = both campuses; `is_pinned` defaults to false.
  * `signup` (9.3.0-pre.8, item 66): Class or Event only (another category: 400 `bad_request`); the poster is stored as
  * `created_by_staff_id`.
- * 201 `StaffAnnouncementWire`; 400 `bad_request`, 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ * 9.3.0-pre.11 (item 115), the kind fields, each 400 `bad_request` `invalid body: <field>: <text>` when refused:
+ * `subtype` must be a Type of the post's kind (`AnnouncementSubtype`). `links` (Event and General only): at most 3
+ * addresses, each at most 2000 characters, starting with a literal lowercase `https://`, holding no backslash and no
+ * control character, naming no user or password, whose host as written equals the host it parses to; duplicates
+ * dropped. `run_ids` (Class and Urgent only): at most 10 distinct live classes at the post's campus (either, when it
+ * is for both). `event_id` (Event only): a live event starting after now, and only while
+ * `ReportsSettingsWire.events_enabled` is true. **One action:** 400 `announcement_action_refused`, nothing written,
+ * when the post would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent,
+ * or a sign-up on Class.
+ * 201 `PostStaffAnnouncementResponse` (since 9.3.0-pre.11: the row plus `push`); 400 `bad_request` / `announcement_action_refused`,
+ * 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
 export interface PostStaffAnnouncementRequest {
   category: StaffAnnouncementCategory;
@@ -6917,6 +6973,10 @@ export interface PostStaffAnnouncementRequest {
   is_pinned?: boolean;
   cta?: StaffAnnouncementCtaInput;
   signup?: StaffAnnouncementSignupInput;
+  subtype?: AnnouncementSubtype;
+  links?: string[];
+  run_ids?: string[];
+  event_id?: string;
 }
 
 /**
@@ -6931,7 +6991,19 @@ export interface PostStaffAnnouncementRequest {
  * a category change away from Class or Event while it takes sign-ups: 400 `bad_request`. While any family is
  * signed up, `target_location` may change only to null (both campuses), else 409 `conflict`; re-sending the
  * value it holds is no change. Every PATCH locks the announcement and reads the live count under that lock.
- * 200 `StaffAnnouncementWire`; 400, 401, 403, 404 `not_found` (unknown or removed), 409 `conflict` / `idempotency_inflight` / 422 `idempotency_mismatch`.
+ * 9.3.0-pre.11 (item 115): the kind fields take POST's rules, checked on the row as it would be after the save; `subtype: null`
+ * and `event_id: null` clear, `links: []` and `run_ids: []` clear. A change of `target_location` that sends no `run_ids`
+ * is checked against the classes stored: each still live must be at the new campus. Sending a key with the value it
+ * holds is no change (an `event_id` sent as stored is not checked again). One action as on POST: 400
+ * `announcement_action_refused` when the save would add a second action, add a sign-up to Class, reopen a closed
+ * sign-up beside a button, or leave a button on Urgent; a row already holding two actions is accepted by an edit that
+ * adds none. **Its notification:** while any of the post's notifications still waits, a change of the title, the
+ * message, the campus or the kind (and the Type, classes or event) rewrites or re-plans the waiting ones; a change of
+ * the campus, kind, Type, classes or event also re-plans a post none of whose notifications has gone out when its
+ * send time has not come. Nothing already sent is sent again.
+ * 200 `PatchStaffAnnouncementResponse` (since 9.3.0-pre.11: `push` when the save re-planned the notification); 400
+ * `bad_request` / `announcement_action_refused`, 401, 403, 404 `not_found` (unknown or removed), 409 `conflict` /
+ * `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
 export interface PatchStaffAnnouncementRequest {
   category?: StaffAnnouncementCategory;
@@ -6941,6 +7013,10 @@ export interface PatchStaffAnnouncementRequest {
   is_pinned?: boolean;
   cta?: StaffAnnouncementCtaInput | null;
   signup?: PatchStaffAnnouncementSignupInput | null;
+  subtype?: AnnouncementSubtype | null;
+  links?: string[];
+  run_ids?: string[];
+  event_id?: string | null;
 }
 
 /**
@@ -6959,6 +7035,9 @@ export interface GetStaffAnnouncementsQuery {
  * `created_by_staff_id` (9.3.0-pre.8): who posted it; OMITTED on rows posted before 9.3.0-pre.8 (and after that
  * staffer's row is deleted). `signup` (9.3.0-pre.8) adds the live dogs and families, both counted by the one live rule
  * (the sign-up row, its dog and its owner live); a removed announcement keeps it.
+ * `run_ids` and `event_id` (9.3.0-pre.11, item 115) are the stored values, never omitted, even when the class has ended or
+ * the event is gone (the family's `runs` and `event` drop those), so the composer can show a target that is gone and
+ * let staff clear it. `[]` and `null` = none.
  */
 export interface StaffAnnouncementWire extends AnnouncementWire {
   target_location: LocationKey | null;
@@ -6967,12 +7046,49 @@ export interface StaffAnnouncementWire extends AnnouncementWire {
   removed_at?: string;
   created_by_staff_id?: string;
   signup?: AnnouncementSignupWire & { dogs_signed_up: number; families: number };
+  run_ids: string[];
+  event_id: string | null;
 }
+
+/**
+ * What a staff write did to an announcement's notification (9.3.0-pre.11, item 115). `families`: the families whose
+ * notification waits to be sent (one row each; a row parked after failed deliveries is not counted). `held_until`:
+ * the instant they are held to by the quiet hours; null when they go now, on every answer where `events_off` is
+ * true, and on a closed post's zero answer (see `PatchStaffAnnouncementResponse`). `events_off`: true when the post
+ * is an Event and `ReportsSettingsWire.events_enabled` was false when the write ran, so nothing was queued; the
+ * portal words its toast by it and need not read the flag.
+ */
+export interface AnnouncementPushSummary {
+  families: number;
+  held_until: string | null;
+  events_off: boolean;
+}
+
+/**
+ * `POST /staff/announcements` 201 (9.3.0-pre.11, item 115). `push` reports the notification the post queued. A retry under a
+ * completed `Idempotency-Key` replays the stored answer, `push` included; one exception: a post completed before
+ * 9.3.0-pre.11 replays its stored 201, which has no `push` (read an absent `push` as the toast before 9.3.0-pre.11).
+ */
+export type PostStaffAnnouncementResponse = StaffAnnouncementWire & { push: AnnouncementPushSummary };
+
+/**
+ * `PATCH /staff/announcements/:id` 200 (9.3.0-pre.11, item 115). `push` is present when the save re-planned the
+ * notification: a row of it still waited, or nothing of the post had gone out and its send time had not come; then
+ * `families` counts the rows still waiting after it. Absent when the re-plan leaves no row waiting and a row of the
+ * post was sent, or a title or message change finds no row still waiting. Present as `{families: 0, held_until:
+ * null, events_off}` when a change of campus, kind, Type, classes or event meets a post no family received that can
+ * no longer notify (`events_off` true when the saved row is an Event and the flag is off, as on any answer). A key
+ * sent with the value it holds is no change. A replay returns the stored answer, `push` included.
+ */
+export type PatchStaffAnnouncementResponse = StaffAnnouncementWire & { push?: AnnouncementPushSummary };
 
 /**
  * `DELETE /staff/announcements/:id` 200 body (9.3.0-pre.5; `Idempotency-Key` required), any staff
  * role. A soft remove (`expired_at`); nothing is ever hard-deleted. Idempotent by state: a removed
  * row answers its first `removed_at`. 400 (path), 401, 403, 404 (unknown id), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
+ * 9.3.0-pre.11 (item 115): the remove also cancels the announcement's notifications still waiting, in the same transaction;
+ * those already sent keep their bell rows (a tap then opens the app's *Update not found*). Posting again from *Removed*
+ * is a new announcement and notifies anew.
  */
 export interface DeleteStaffAnnouncementResponse {
   id: string;
@@ -9784,7 +9900,11 @@ export type PaymentSettingWire = {
  * is M9.03's table, not here.
  */
 export interface ReportsSettingsWire extends SettingsAuditWire {
-  /** Seed false; registry key `rpt.events_enabled_flag` (§3.17:5997). */
+  /** Seed false; registry key `rpt.events_enabled_flag` (§3.17:5997).
+   *  Read by the announcement writes (9.3.0-pre.11, item 115): while false, an Event post
+   *  queues no notification (`AnnouncementPushSummary.events_off`, on POST and on a re-planning PATCH), and a
+   *  non-null `event_id` answers 400 `bad_request` (`null`, which unlinks, never does). Read when a write runs,
+   *  never at send: switching it does not move or cancel notifications already queued. */
   events_enabled: boolean;
   /** Dogs; seed 5; registry key `rpt.event_max_dogs_per_rsvp_count`
    *  (§3.17:5995). */
@@ -10087,7 +10207,13 @@ export type OwnerMessagingSettingsWire = Pick<
 >;
 
 /** The owner document's `notif` section — the reminder lead and the three
- *  quiet-hours keys, served but read by nothing in v1 (§1.1:621-622). */
+ *  quiet-hours keys (§1.1:621-622). The app reads none of them. Until
+ *  9.3.0-pre.11 nothing read the quiet-hours keys; from it (item 115) the server reads
+ *  them when it queues an announcement's notification: a post made inside the
+ *  window is held to one minute past its end, unless its quiet class is in
+ *  `quiet_hours_bypass_types` (`'closure'`: an Urgent post typed Closure or
+ *  Cancellation, or with no Type). A later change moves no queued row. The
+ *  keys stay read-only (PATCH 422 `setting_inert`). */
 export type OwnerNotificationSettingsWire = Pick<
   NotificationSettingsWire,
   | 'booking_reminder_lead_hours'
