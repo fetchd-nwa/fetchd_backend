@@ -34,7 +34,7 @@ import {
   idempotencyRows,
   movedTables,
   nulMessage,
-  tableCounts,
+  tableSnapshot,
 } from './_nulGuard.js';
 import { clearPlantedPools, plantLot } from './_poolFixture.js';
 import * as rs from './_requestServices.js';
@@ -82,7 +82,7 @@ describe('P-S6-4: one arm per road, each 400 naming the field and writing nothin
   test('the decline road: POST /staff/requests/:id/deny {reason: "Full\\u0000y booked"}', SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'private-lesson' });
     const row = await rs.requestRow(id);
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(await rs.deny(id, rs.staffApp(), 'Full\u0000y booked'), 'reason');
     assert.deepEqual(await rs.requestRow(id), row, 'the request is still open and byte-equal');
     assert.equal(row?.status, 'submitted');
@@ -99,7 +99,7 @@ describe('P-S6-4: one arm per road, each 400 naming the field and writing nothin
       lesson_address: { line1: '1 Wil\u0000son Park Dr', city: 'Fayetteville', state: 'AR', zip: '72701' },
     };
     const key = `s6-app-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(await rs.post(rs.ownerApp(), '/requests', body, key), 'lesson_address.line1');
     await assertNothingWritten(before, 'a refused request (pending_requests included)');
     assert.equal(await idempotencyRows(key), 0, 'no idempotency_keys row for the key');
@@ -107,7 +107,7 @@ describe('P-S6-4: one arm per road, each 400 naming the field and writing nothin
 
   test('the staff lesson book: POST /staff/owners/:id/lessons with notes "Gate\\u0000code 4411"', SKIP_WHEN_NO_DB, async () => {
     const key = `s6-sl-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(
       await postLesson(staffServiceApp().app, FAMILY_A, lessonBody({ notes: 'Gate\u0000code 4411' }), key),
       'notes',
@@ -118,7 +118,7 @@ describe('P-S6-4: one arm per road, each 400 naming the field and writing nothin
 
   test('the staff Board & Train: POST /staff/owners/:id/board-and-train with notes "Crate\\u0000trained"', SKIP_WHEN_NO_DB, async () => {
     const key = `s6-sbt-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(
       await postBoardTrain(
         staffServiceApp().app,
@@ -143,7 +143,7 @@ describe('the CHANGELOG’s other roads from success to 400', () => {
   test('a Board & Train approve note (POST /staff/requests/:id/approve)', SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'board-and-train' });
     const row = await rs.requestRow(id);
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(await rs.approveBoardTrain(id, { notes: 'Crate\u0000 pad' }), 'notes');
     assert.deepEqual(await rs.requestRow(id), row);
     await assertNothingWritten(before, 'a refused approve');
@@ -152,7 +152,7 @@ describe('the CHANGELOG’s other roads from success to 400', () => {
   test('a suggestion note (POST /staff/requests/:id/counter)', SKIP_WHEN_NO_DB, async () => {
     const id = await rs.plantRequest({ category: 'private-lesson' });
     const row = await rs.requestRow(id);
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(await rs.counterLesson(id, { notes: 'Bring\u0000 treats.' }), 'notes');
     assert.deepEqual(await rs.requestRow(id), row);
     await assertNothingWritten(before, 'a refused suggestion');
@@ -165,7 +165,7 @@ describe('the CHANGELOG’s other roads from success to 400', () => {
       lessonAddress: rs.WILSON_PARK,
     });
     const row = await rs.requestRow(id);
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(
       await rs.editRequest(id, { lesson_address: { ...rs.WILSON_PARK, line1: '2 Wil\u0000son Park Dr' } }),
       'lesson_address.line1',
@@ -175,7 +175,7 @@ describe('the CHANGELOG’s other roads from success to 400', () => {
   });
 
   test('a staff lesson’s place (POST /staff/owners/:id/lessons)', SKIP_WHEN_NO_DB, async () => {
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     refusedNaming(
       await postLesson(
         staffServiceApp().app,
@@ -189,12 +189,14 @@ describe('the CHANGELOG’s other roads from success to 400', () => {
 });
 
 /**
- * Roads from success to 400 that the 9.3.0-pre.10 CHANGELOG sentence does not name, found by the
- * S6 build's §9 edge (a) inventory and pinned here so the report rests on a run, not a read. No
- * field here reaches Postgres, so a NUL in it was accepted before S6. The check-in arm is edge (a)
- * itself: a replay under a completed key, on a money route, answers 400 instead of its stored answer.
+ * Roads from success to 400 that the 9.3.0-pre.10 CHANGELOG names in its second bullet, item (b):
+ * a NUL in a query parameter a route ignores, in `retry_of` on a pay-later `POST /enrollments`, and
+ * a replay under a completed `Idempotency-Key`. Found by the S6 build's §9 edge (a) inventory and
+ * pinned here so the CHANGELOG rests on a run, not a read. No field here reaches Postgres, so a NUL
+ * in it was accepted before S6. The check-in arm is edge (a) itself: a replay under a completed
+ * key, on a money route, answers 400 instead of its stored answer.
  */
-describe('roads from success to 400 the CHANGELOG does not name', () => {
+describe('roads from success to 400, as the CHANGELOG’s item (b) names them', () => {
   test('a query parameter the route never reads (GET /vets, GET /dogs)', SKIP_WHEN_NO_DB, async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
     registerVetsRoute(app, { authenticate });
@@ -226,7 +228,7 @@ describe('roads from success to 400 the CHANGELOG does not name', () => {
     const stripe = makeStripeStub();
     registerEnrollmentsRoute(app, { authenticate, stripe, now: FIXTURE_NOW });
     const key = `s6-enr-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     const res = await app.inject({
       method: 'POST',
       url: '/enrollments',
@@ -260,7 +262,7 @@ describe('roads from success to 400 the CHANGELOG does not name', () => {
       const key = `s6-ci-${randomUUID()}`;
       const first = await verb(staff, { bookingId, dogId, verb: 'check-in', key });
       assert.equal(first.statusCode, 200, `the first check-in: ${first.body}`);
-      const before = await tableCounts();
+      const before = await tableSnapshot();
       refusedNaming(
         await verb(staff, { bookingId, dogId, verb: 'check-in', key, body: { note: 'Gate\u0000 left open' } }),
         'note',
@@ -340,7 +342,7 @@ describe('edge (a) on a money road: a completed POST /invoices/:id/pay, then a N
     };
     let failure: unknown;
     try {
-      const firstBefore = await tableCounts();
+      const firstBefore = await tableSnapshot();
       const first = await pay(key, {});
       assert.equal(first.statusCode, 201, `the first payment: ${first.body}`);
       chargeId = (first.json() as { charge_id: string }).charge_id;
@@ -350,7 +352,7 @@ describe('edge (a) on a money road: a completed POST /invoices/:id/pay, then a N
 
       const step = async (label: string, run: () => ReturnType<typeof pay>): Promise<string> => {
         const calls = stripe.calls.length;
-        const before = await tableCounts();
+        const before = await tableSnapshot();
         const res = await run();
         const moved = await movedTables(before);
         return `${label} → ${res.statusCode} ${canonical(res.body)} · Stripe calls +${stripe.calls.length - calls} · moved [${moved.join('; ')}]`;
@@ -384,5 +386,41 @@ describe('edge (a) on a money road: a completed POST /invoices/:id/pay, then a N
       if (failure === undefined) throw err;
     }
     if (failure !== undefined) throw failure;
+  });
+});
+
+/**
+ * The instrument every "nothing written" above rests on (S6 code round 1: the Fable seat's L3,
+ * the Opus seat's L2). A refused road must not have UPDATEd a row either: a status flip or a lot
+ * decrement leaves every row count where it was. So the snapshot holds each table's content hash
+ * beside its count, and `movedTables` names a table whose content moved under an equal count.
+ * Proven here on a real UPDATE-only write: an open invoice flipped to in-person (the column
+ * `POST /invoices/:id/pay-in-person` flips), then flipped back.
+ */
+describe('the nothing-written instrument sees an UPDATE that moves no row count', () => {
+  test('an open invoice flipped to in-person: invoices named with its count unchanged; flipped back, nothing named', SKIP_WHEN_NO_DB, async () => {
+    const invoice = await poolDb.transaction(async (tx) =>
+      invoicesRepository.createOpen(tx, {
+        ownerId: FIXTURE_IDS.ownerId,
+        amountCents: 120_000,
+        purpose: 'board-train',
+        paymentMethodId: FIXTURE_IDS.paymentMethod1Id,
+        dueAt: '2026-06-15T00:00:00Z',
+      }),
+    );
+    const invoiceRows = async (): Promise<number> => (await db.select({ id: invoices.id }).from(invoices)).length;
+    const flip = (to: 'in-person' | 'card') =>
+      db.update(invoices).set({ paymentExpected: to }).where(eq(invoices.id, invoice.id));
+    try {
+      const before = await tableSnapshot();
+      const rows = await invoiceRows();
+      await flip('in-person');
+      assert.equal(await invoiceRows(), rows, 'an UPDATE only: the row count is unchanged');
+      assert.deepEqual(await movedTables(before), [`invoices: ${rows} rows, content changed`]);
+      await flip('card');
+      assert.deepEqual(await movedTables(before), [], 'the same rows again: nothing named');
+    } finally {
+      await db.delete(invoices).where(eq(invoices.id, invoice.id));
+    }
   });
 });

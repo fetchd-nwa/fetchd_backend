@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { after, afterEach, describe, test } from 'node:test';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../../src/db/client.js';
 import { stripeEvents } from '../../src/db/schema/schema.js';
 import { bypassHeaderEnabled, env } from '../../src/env.js';
+import { MAX_UPLOAD_BYTES } from '../../src/lib/mediaKeys.js';
 import { registerAuthWebhook } from '../../src/routes/authWebhook.js';
 import { registerMediaRoute } from '../../src/routes/media.js';
 import { registerStaffSettingsRoute } from '../../src/routes/staffSettings.js';
@@ -27,7 +28,7 @@ import {
   idempotencyRows,
   nestedArrays,
   nulMessage,
-  tableCounts,
+  tableSnapshot,
 } from './_nulGuard.js';
 import { makeR2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
@@ -49,6 +50,11 @@ import { makeStripeStub } from './_stripeStub.js';
  * The `buildApp()` arms are the production composition through the real auth guard (the dev
  * header, as `route-id-params.test.ts` does); the contract-app arms carry the same hook through
  * `makeContractApp` (`_harness.ts`), as every contract app does.
+ *
+ * P-S6-5 (§9 r3.5 · M1, S6's code round 1): the walker's input is at most 1 MiB on every road it
+ * walks. `POST /media/upload` once set a route-level 25 MiB `bodyLimit`, and Fastify applies a
+ * route's limit to every parser the route uses, JSON and text included, so an unsigned 25 MiB
+ * JSON body was parsed and walked before auth. The 25 MiB now sits on the upload's Buffer parser.
  */
 
 registerFixtureHooks();
@@ -107,7 +113,7 @@ test('the dev header is on here: the buildApp() arms go through the real auth gu
 describe('P-S6-1: a NUL anywhere in a request is 400 naming its path, before auth and before any write', () => {
   test('a body string (POST /vets, 500 before S6: the name reached a text column)', SKIP_WHEN_NO_DB, async () => {
     const key = `s6-vet-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     const res = await app.inject({
       method: 'POST',
       url: '/vets',
@@ -130,7 +136,7 @@ describe('P-S6-1: a NUL anywhere in a request is 400 naming its path, before aut
 
   test('a body string, the 22021 road (POST /requests notes.joint, 500 before S6)', SKIP_WHEN_NO_DB, async () => {
     const key = `s6-req-${randomUUID()}`;
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     const res = await rs.post(
       rs.ownerApp(),
       '/requests',
@@ -150,7 +156,7 @@ describe('P-S6-1: a NUL anywhere in a request is 400 naming its path, before aut
   });
 
   test('an array element (POST /requests focus.descriptor_keys.1, 500 before S6: a text[] element)', SKIP_WHEN_NO_DB, async () => {
-    const before = await tableCounts();
+    const before = await tableSnapshot();
     const res = await rs.post(rs.ownerApp(), '/requests', {
       category: 'private-lesson',
       lead_dog_id: FIXTURE_IDS.dog1Id,
@@ -467,5 +473,121 @@ describe('P-S6-3: exactly five routes skip the hook, read off the built app', ()
       'POST /webhooks/stripe',
       'POST /workers/tick',
     ]);
+  });
+});
+
+// ── P-S6-5 ──────────────────────────────────────────────────────────────────────────────────
+
+/** Fastify's default `bodyLimit`: `buildApp()` and the contract apps set none of their own. */
+const ONE_MIB = 1024 * 1024;
+
+/** A JSON array that parses and is just over 1 MiB of text: `[0,0,…,0,<last>]`. */
+function jsonJustOver1MiB(last: string): string {
+  const zeros = Math.ceil((ONE_MIB + 1 - (2 + last.length)) / 2);
+  return `[${'0,'.repeat(zeros)}${last}]`;
+}
+
+/**
+ * The methods Fastify reads a body for, read off the built app: its `bodywith` set
+ * (`node_modules/fastify/fastify.js:138-145` at 5.8.5: DELETE, OPTIONS, PATCH, PUT, POST). A
+ * method in it goes to the content-type parser when a body is sent
+ * (`node_modules/fastify/lib/handle-request.js:34-61`); a GET, HEAD or TRACE goes to its handler
+ * with the body unread (`:29-32`), so no body limit can apply to it.
+ */
+function bodyMethods(instance: FastifyInstance): Set<string> {
+  const key = Object.getOwnPropertySymbols(instance).find(
+    (symbol) => symbol.description === 'fastify.acceptedHTTPMethods',
+  );
+  assert.ok(key !== undefined, 'Fastify keeps its method sets under another symbol now: read them again');
+  const sets = (instance as unknown as Record<symbol, { bodywith?: Set<string> } | undefined>)[key];
+  assert.ok(sets?.bodywith instanceof Set, 'Fastify keeps no `bodywith` set now: read its method sets again');
+  return sets.bodywith;
+}
+
+describe('P-S6-5: the NUL walker reads at most 1 MiB; only a file uploads up to 25 MiB (r3.5 · M1)', () => {
+  test('(i) POST /media/upload unsigned, a JSON or text body just over 1 MiB: 413 before auth, the walker never run', SKIP_WHEN_NO_DB, async () => {
+    const clean = jsonJustOver1MiB('0');
+    const nulLast = jsonJustOver1MiB('"\\u0000"');
+    const textNulLast = `${'x'.repeat(ONE_MIB)}\u0000`;
+    for (const body of [clean, nulLast, textNulLast]) {
+      assert.ok(body.length > ONE_MIB && body.length <= ONE_MIB + 2, `${body.length} bytes`);
+    }
+    // Both JSON bodies parse, so only their size can refuse them; the last element of the second
+    // is a NUL the hook would name, so a 400 here would mean the walker ran.
+    assert.deepEqual((JSON.parse(clean) as unknown[]).at(-1), 0);
+    assert.deepEqual((JSON.parse(nulLast) as unknown[]).at(-1), '\u0000');
+    const send = (url: string, contentType: string, payload: string) =>
+      app.inject({ method: 'POST', url, headers: { 'content-type': contentType }, payload });
+    // The answer every other route gives a body over the limit (P-S6-5 (iii) walks them all).
+    const control = await send('/vets', 'application/json', clean);
+    assert.equal(control.statusCode, 413, control.body);
+    const answers: string[] = [];
+    for (const [label, contentType, payload] of [
+      ['JSON', 'application/json', clean],
+      ['JSON, a NUL last', 'application/json', nulLast],
+      ['text, a NUL last', 'text/plain', textNulLast],
+    ] as const) {
+      const res = await send('/media/upload', contentType, payload);
+      answers.push(`${label} → ${res.statusCode} ${res.body}`);
+    }
+    assert.deepEqual(answers, [
+      `JSON → 413 ${control.body}`,
+      `JSON, a NUL last → 413 ${control.body}`,
+      `text, a NUL last → 413 ${control.body}`,
+    ]);
+  });
+
+  test('(ii) staff, an image/png body just under 25 MiB uploads: 201, the R2 fake holds exactly those bytes; one byte over 25 MiB is 413', SKIP_WHEN_NO_DB, async () => {
+    const { app: portal, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
+    withTestBus(portal);
+    const r2 = makeR2Stub();
+    registerMediaRoute(portal, { authenticate, r2 });
+    const upload = (payload: Buffer) =>
+      portal.inject({
+        method: 'POST',
+        url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
+        headers: { 'content-type': 'image/png', 'idempotency-key': `s6-25mib-${randomUUID()}` },
+        payload,
+      });
+    const puts = () => r2.calls.filter((call) => call.method === 'putObjectBytes');
+
+    const bytes = randomBytes(MAX_UPLOAD_BYTES - 1);
+    const res = await upload(bytes);
+    assert.equal(res.statusCode, 201, res.body.slice(0, 300));
+    const media = res.json() as { purpose: string; kind: string };
+    assert.deepEqual([media.purpose, media.kind], ['report-photo', 'image']);
+    assert.equal(puts().length, 1, 'one PUT to R2');
+    const stored = r2.objects.get(puts()[0]!.key);
+    assert.ok(stored !== undefined, 'the object is in the R2 fake');
+    assert.equal(stored.contentType, 'image/png');
+    assert.equal(stored.bytes.byteLength, MAX_UPLOAD_BYTES - 1);
+    assert.ok(Buffer.from(stored.bytes).equals(bytes), 'the R2 fake holds exactly the bytes sent');
+
+    const over = await upload(randomBytes(MAX_UPLOAD_BYTES + 1));
+    assert.equal(over.statusCode, 413, over.body);
+    assert.equal(puts().length, 1, 'nothing more reached R2');
+  });
+
+  test('(iii) every route of buildApp() that reads a body answers 413 to a JSON body over 1 MiB', SKIP_WHEN_NO_DB, async () => {
+    const methods = bodyMethods(app);
+    assert.ok(methods.has('POST') && !methods.has('GET'), `read ${[...methods].join(', ')}`);
+    const body = jsonJustOver1MiB('0');
+    const routes = await routeTable(app);
+    assert.ok(routes.length > 100, `the table read ${routes.length} routes: the walk would prove nothing`);
+    const sent: string[] = [];
+    const not413: string[] = [];
+    for (const route of routes) {
+      const url = route.path.replace(/:\w+/g, randomUUID()).replace(/\*/g, 'x');
+      for (const method of route.methods.filter((m) => methods.has(m))) {
+        const res = await app.inject({ method, url, headers: { 'content-type': 'application/json' }, payload: body });
+        sent.push(`${method} ${route.path} → ${res.statusCode}`);
+        if (res.statusCode !== 413) not413.push(`${method} ${route.path} → ${res.statusCode} ${res.body.slice(0, 160)}`);
+      }
+    }
+    console.log(
+      `[P-S6-5 (iii)] body methods ${[...methods].sort().join(', ')}; ${sent.length} method-routes sent ${body.length} bytes of JSON:\n${sent.join('\n')}`,
+    );
+    assert.ok(sent.length > 80, `sent ${sent.length} method-routes: the walk would prove nothing`);
+    assert.deepEqual(not413, []);
   });
 });

@@ -311,9 +311,18 @@ function registerMediaUploadProxy(
   r2: R2Client,
 ): void {
   app.register(async (scope) => {
-    // Within this encapsulated scope ONLY, every body is read as a raw Buffer.
-    // The portal sends the file with its real image/video Content-Type; the
-    // app's default JSON parsing is untouched outside this scope.
+    // Within this encapsulated scope ONLY, a body of any type without a parser
+    // of its own is read as a raw Buffer, up to 25 MiB: the portal sends the
+    // file with its real image/video Content-Type. JSON and text keep the app's
+    // parsers and their 1 MiB limit (413 above it), and the app's default JSON
+    // parsing is untouched outside this scope.
+    //
+    // The 25 MiB sits on this parser, never on the route (O-ANNOUNCE-FIXES
+    // §9, r3.5 · M1): Fastify applies a route's `bodyLimit` to every parser the
+    // route uses (`fastify/lib/content-type-parser.js:235`), the JSON and text
+    // ones included, so a route-level limit let an unsigned 25 MiB JSON body be
+    // parsed and walked by the NUL hook before auth. Pinned by P-S6-5
+    // (`test/contracts/nul-guard.test.ts`).
     scope.addContentTypeParser(
       '*',
       { parseAs: 'buffer', bodyLimit: MAX_UPLOAD_BYTES },
@@ -322,7 +331,7 @@ function registerMediaUploadProxy(
 
     scope.post(
       '/media/upload',
-      { preHandler: [authHook], bodyLimit: MAX_UPLOAD_BYTES },
+      { preHandler: [authHook] },
       async (request, reply): Promise<MediaWire> => {
         const principal = requirePrincipal(request);
         requireStaff(principal, 'author report media');

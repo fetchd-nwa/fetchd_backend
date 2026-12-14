@@ -28,50 +28,71 @@ export const MONEY_TABLES = [
   'stripe_events',
 ] as const;
 
+/** One table in a snapshot: its row count, and an md5 over its rows. */
+export interface TableState {
+  rows: number;
+  md5: string;
+}
+
+/** Every base table of the database, by name. */
+export type TableSnapshot = Record<string, TableState>;
+
 /**
- * Every base table of the database, counted. A refusal before any handler writes none of them:
- * the domain rows, `audit_log`, `idempotency_keys`, the notices and every money table included.
- * The table list is read from the catalog, so a table added later is counted too.
+ * Every base table of the database, counted and hashed. A refusal before any handler writes none
+ * of them: the domain rows, `audit_log`, `idempotency_keys`, the notices and every money table
+ * included. The hash is an md5 over the table's rows as text, in the order of that text, so an
+ * UPDATE that leaves the count where it was (a status flip, a lot decrement) moves it too (S6
+ * code round 1: the Fable seat's L3, the Opus seat's L2). The table list is read from the
+ * catalog, so a table added later is counted and hashed too.
  */
-export async function tableCounts(): Promise<Record<string, number>> {
+export async function tableSnapshot(): Promise<TableSnapshot> {
   const { rows: tables } = await db.execute<{ name: string }>(
     sql`SELECT table_name::text AS name FROM information_schema.tables
         WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name`,
   );
-  assert.ok(tables.length > 0, 'no tables found: the count would prove nothing');
+  assert.ok(tables.length > 0, 'no tables found: the snapshot would prove nothing');
   for (const money of MONEY_TABLES) {
     assert.ok(
       tables.some((t) => t.name === money),
       `${money} is not a table here: the money list is stale`,
     );
   }
-  const counts = sql.join(
+  // `ROW(snap.*)` is the whole row whatever the table's columns are called (a bare alias would
+  // read a column of the same name instead).
+  const states = sql.join(
     tables.map(
-      ({ name }) => sql`SELECT ${name}::text AS name, count(*)::int AS n FROM ${sql.identifier(name)}`,
+      ({ name }) =>
+        sql`SELECT ${name}::text AS name, count(*)::int AS n,
+              coalesce(md5(string_agg(ROW(snap.*)::text, '|' ORDER BY ROW(snap.*)::text)), '-') AS md5
+            FROM ${sql.identifier(name)} snap`,
     ),
     sql` UNION ALL `,
   );
-  const { rows } = await db.execute<{ name: string; n: number }>(counts);
-  return Object.fromEntries(rows.map((row) => [row.name, row.n]));
+  const { rows } = await db.execute<{ name: string; n: number; md5: string }>(states);
+  return Object.fromEntries(rows.map((row) => [row.name, { rows: row.n, md5: row.md5 }]));
+}
+
+/**
+ * Every table that moved since `before`: `name: before → after` when its row count moved, and
+ * `name: <n> rows, content changed` when only its rows did.
+ */
+export async function movedTables(before: TableSnapshot): Promise<string[]> {
+  const after = await tableSnapshot();
+  return Object.keys({ ...before, ...after })
+    .filter((t) => before[t]?.rows !== after[t]?.rows || before[t]?.md5 !== after[t]?.md5)
+    .map((t) =>
+      before[t]?.rows === after[t]?.rows
+        ? `${t}: ${after[t]?.rows} rows, content changed`
+        : `${t}: ${before[t]?.rows} → ${after[t]?.rows}`,
+    );
 }
 
 /** `before` and now, table by table: equal, or the failure names each table that moved. */
-/** Every table whose row count moved since `before`, as `name: before → after`. */
-export async function movedTables(before: Record<string, number>): Promise<string[]> {
-  const after = await tableCounts();
-  return Object.keys({ ...before, ...after })
-    .filter((t) => before[t] !== after[t])
-    .map((t) => `${t}: ${before[t]} → ${after[t]}`);
-}
-
-export async function assertNothingWritten(
-  before: Record<string, number>,
-  what: string,
-): Promise<void> {
+export async function assertNothingWritten(before: TableSnapshot, what: string): Promise<void> {
   assert.deepEqual(
     await movedTables(before),
     [],
-    `${what} wrote rows (money tables: ${MONEY_TABLES.join(', ')})`,
+    `${what} wrote or changed rows (money tables: ${MONEY_TABLES.join(', ')})`,
   );
 }
 
