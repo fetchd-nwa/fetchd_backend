@@ -137,7 +137,14 @@ import type { Tx } from './tx.js';
  * the pool comes last.
  *
  * A class week's save (`PATCH /staff/class-meetings/:id`, her #110) takes claim → its
- * `class_meetings` row (`FOR NO KEY UPDATE`) and nothing else, and nothing else takes that row.
+ * `class_meetings` row (`FOR NO KEY UPDATE`) → (item 110 Slice 2, a change of place) its own
+ * `class-meeting-moved:<meeting>:` queue rows, whose cancel waits on a row the tick has claimed.
+ * The tick takes no `class_meetings` row and skips the rows it cannot lock, so the two never
+ * wait on each other in a circle. The attendance PUT (`PUT /staff/bookings/:id/class-attendance`)
+ * takes claim → one booking row (`FOR NO KEY UPDATE`) and nothing after it; the class upload arm
+ * (`POST /media/upload?purpose=class-week`) reads its week and locks nothing. No cycle with the
+ * tick, unit 5's cancel (claim → cohort → booking) or the withdraw (claim → cohort → charges →
+ * bookings). Pinned on real connections by B19 (`class-move-notice.test.ts`).
  *
  * The staff cancel of one class meeting (item 85 part 2, `lib/cancelClassMeeting.ts`) takes
  * claim → the cohort → its booking row (`bookingsRepository.lockByIdNoKey`), both `FOR NO KEY

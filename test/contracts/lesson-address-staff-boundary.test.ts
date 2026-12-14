@@ -325,6 +325,7 @@ const OTHER_FILL: Record<string, (ids: Ids) => string> = {
   '/events/:id': (ids) => `/events/${ids.owner}`,
   '/announcements/:id/signup': (ids) => `/announcements/${ids.owner}/signup`,
   '/cohorts/:id': (ids) => `/cohorts/${ids.owner}`,
+  '/cohorts/:id/weeks': (ids) => `/cohorts/${ids.owner}/weeks`,
   '/threads/:id': (ids) => `/threads/${ids.owner}`,
   '/threads/:id/messages': (ids) => `/threads/${ids.owner}/messages`,
   '/group-classes/:key': () => '/group-classes/manners-1',

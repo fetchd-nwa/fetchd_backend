@@ -1,11 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { resolveAuthHook, requirePrincipal, type AuthRouteOptions } from '../auth/plugin.js';
+import { classWeekMedia } from '../lib/classWeekMedia.js';
+import { defaultR2Client, type R2Client } from '../lib/r2.js';
+import { classMeetingsRepository } from '../db/repositories/classMeetingsRepository.js';
+import { enrollmentsRepository } from '../db/repositories/enrollmentsRepository.js';
 import { ApiError } from '../lib/errors.js';
 import { formatZodIssues } from '../lib/zodIssues.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import {
   computeEligibility,
+  toClassWeekWire,
   toCohortWire,
   toGroupClassWire,
   type CohortWire,
@@ -17,7 +22,7 @@ import { groupClassesRepository } from '../db/repositories/groupClassesRepositor
 import { cohortsRepository } from '../db/repositories/cohortsRepository.js';
 import { dogCompletedClassesRepository } from '../db/repositories/dogCompletedClassesRepository.js';
 import { groupClassKey } from '../db/schema/schema.js';
-import type { GetDogsGroupEligibilityQuery } from '../contracts/wire.js';
+import type { GetCohortWeeksResponse, GetDogsGroupEligibilityQuery } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 
 /**
@@ -26,6 +31,7 @@ import type { Equal, Expect } from '../contracts/typeAsserts.js';
  *   GET /group-classes/:key                  — single class
  *   GET /group-classes/:key/cohorts          — cohorts for one class
  *   GET /cohorts/:id                         — single cohort
+ *   GET /cohorts/:id/weeks                   — its weeks, for staff and its families (item 110)
  *   GET /dogs/:id/group-eligibility?class=   — R7 server-derived check
  *
  * The first four are catalog reads — owner + staff both see the same
@@ -62,8 +68,17 @@ export type GetDogsGroupEligibilityQueryConformance = Expect<
   Equal<z.input<typeof eligibilityQuerySchema>, GetDogsGroupEligibilityQuery>
 >;
 
-export function registerGroupClassesRoute(app: FastifyInstance, opts: AuthRouteOptions = {}): void {
+export interface GroupClassesRouteOptions extends AuthRouteOptions {
+  /** Signs each week's files in `GET /cohorts/:id/weeks` (contract tests inject the stub). */
+  r2?: R2Client;
+}
+
+export function registerGroupClassesRoute(
+  app: FastifyInstance,
+  opts: GroupClassesRouteOptions = {},
+): void {
   const authHook = resolveAuthHook(opts);
+  const r2 = opts.r2 ?? defaultR2Client;
 
   // --- GET /group-classes -------------------------------------------------
   app.get('/group-classes', { preHandler: [authHook] }, async (): Promise<GroupClassWire[]> => {
@@ -105,6 +120,34 @@ export function registerGroupClassesRoute(app: FastifyInstance, opts: AuthRouteO
     }
     return toCohortWire(row);
   });
+
+  // --- GET /cohorts/:id/weeks ---------------------------------------------
+  // Item 110 Slice 2 (wire 9.3.0-pre.90 (placeholder; main assigns)): a run's live weeks with
+  // what staff posted for each, its files signed as it answers. Any staff role; or an owner with
+  // a dog in the run by `GET /enrollments`' own rule (`enrolledClassRow`). An unknown or expired
+  // run and an owner not in it read one and the same 404, so existence never leaks.
+  app.get(
+    '/cohorts/:id/weeks',
+    { preHandler: [authHook] },
+    async (request): Promise<GetCohortWeeksResponse> => {
+      const principal = requirePrincipal(request);
+      const { id } = parseUuidParam(request.params);
+      const cohort = await cohortsRepository.findById(id);
+      if (
+        cohort === undefined ||
+        (principal.kind === 'owner' &&
+          !(await enrollmentsRepository.ownerHasRun(principal.ownerId, id)))
+      ) {
+        throw new ApiError('not_found', `cohort ${id} not found`);
+      }
+      const weeks = await classMeetingsRepository.findByCohort(id);
+      const media = await classWeekMedia(
+        weeks.map((w) => w.id),
+        r2,
+      );
+      return weeks.map((w) => toClassWeekWire(w, media.get(w.id) ?? []));
+    },
+  );
 
   // --- GET /dogs/:id/group-eligibility?class= ----------------------------
   // Owner-scoped via dog ownership. Same 404 response for unknown dog OR

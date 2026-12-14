@@ -1,7 +1,8 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import type { EnrollmentPaymentStatus } from '../../contracts/wire.js';
 import { z } from 'zod';
 import { db } from '../client.js';
+import type { Tx } from '../tx.js';
 import { pgTimestampToIso } from '../../lib/pgTimestamp.js';
 
 /**
@@ -60,7 +61,38 @@ const ENROLLMENT_ROW_SCHEMA = z.object({
   payment_status: z.enum(['paid', 'pay-later', 'pending']),
 });
 
+/**
+ * THE read rule for "their dog is in this class", over a `bookings b` row: one of their
+ * group-class rows that is not cancelled and not expired. `GET /enrollments` lists by it, and
+ * (item 110 Slice 2) `GET /cohorts/:id/weeks` admits an owner by it
+ * ({@link enrollmentsRepository.ownerHasRun}), one fragment so the two can never drift: a
+ * family that withdrew (every row cancelled) is in neither, and one whose single week staff
+ * cancelled is in both.
+ */
+export function enrolledClassRow(ownerId: string): SQL {
+  return sql`b.owner_id = ${ownerId}
+        AND b.category = 'group-class'
+        AND b.status <> 'cancelled'
+        AND b.expired_at IS NULL`;
+}
+
 export const enrollmentsRepository = {
+  /** Item 110 Slice 2: is one of their dogs in this run, by {@link enrolledClassRow}? */
+  async ownerHasRun(
+    ownerId: string,
+    cohortId: string,
+    runner: Tx | typeof db = db,
+  ): Promise<boolean> {
+    const result = await runner.execute(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM bookings b
+         WHERE ${enrolledClassRow(ownerId)}
+           AND b.cohort_id = ${cohortId}
+      ) AS in_run
+    `);
+    return (result.rows[0] as { in_run: boolean } | undefined)?.in_run === true;
+  },
+
   async listForOwner(ownerId: string): Promise<EnrollmentRow[]> {
     const result = await db.execute(sql`
       SELECT DISTINCT ON (b.cohort_id, b.lead_dog_id)
@@ -123,10 +155,7 @@ export const enrollmentsRepository = {
       FROM bookings b
       JOIN cohorts c        ON c.id = b.cohort_id
       JOIN group_classes gc ON gc.key = c.class_key
-      WHERE b.owner_id = ${ownerId}
-        AND b.category = 'group-class'
-        AND b.status <> 'cancelled'
-        AND b.expired_at IS NULL
+      WHERE ${enrolledClassRow(ownerId)}
       ORDER BY b.cohort_id, b.lead_dog_id, c.start_date
     `);
 

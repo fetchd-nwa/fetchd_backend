@@ -169,10 +169,11 @@ export async function wireManyBookings(
 }
 
 /**
- * The staff reader's three stamps (9.3.0-pre.6, items 85 and 60; designs/o-staff-book.md §13
+ * The staff reader's stamps (9.3.0-pre.6, items 85 and 60; designs/o-staff-book.md §13
  * AM1, AM6): `booked_by_staff` while the booker's row and name are on file, `over_capacity:
  * true` on a session booked over its date's cap, and `over_capacity_by_staff` beside it while
- * the overrider's name is on file. Never called for her read.
+ * the overrider's name is on file; and (item 110 Slice 2) a class row's `class_attendance`
+ * when a mark was taken. Never called for the family's read.
  */
 function addStaffStamps(
   wire: BookingWire,
@@ -184,6 +185,8 @@ function addStaffStamps(
   if (typeof row.bookedByStaffId === 'string' && bookerName !== undefined) {
     wire.booked_by_staff = { staff_id: row.bookedByStaffId, name: bookerName };
   }
+  // Before the over-capacity return below: a class row is never over its cap, and keeps its mark.
+  if (row.classAttendance !== null) wire.class_attendance = row.classAttendance;
   if (row.overCapacity !== true) return;
   wire.over_capacity = true;
   const overriderName =

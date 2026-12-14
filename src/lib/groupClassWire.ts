@@ -2,6 +2,7 @@ import { pgTimestampToIso } from './pgTimestamp.js';
 import type {
   ClassWeekWire,
   CohortWire,
+  MediaWire,
   GroupClassEnrollmentType,
   GroupClassWire,
   GroupEligibilityWire,
@@ -54,9 +55,13 @@ export function toCohortWire(row: CohortRow): CohortWire {
   return wire;
 }
 
-/** One week of a run as staff read it. `place_label` is omitted when it meets at its campus. */
-export function toClassWeekWire(row: ClassWeekRow): ClassWeekWire {
-  const wire: ClassWeekWire = {
+/**
+ * One week of a run without its files: `place_label` is omitted when it meets at its campus.
+ * Exactly the body `PATCH /staff/class-meetings/:id` stores for a replay (item 110 Slice 2, r1
+ * M1): a signed link is never stored, so the files are added at each answer.
+ */
+export function classWeekFields(row: ClassWeekRow): Omit<ClassWeekWire, 'media'> {
+  const wire: Omit<ClassWeekWire, 'media'> = {
     id: row.id,
     cohort_id: row.cohortId,
     class_key: row.classKey,
@@ -70,6 +75,11 @@ export function toClassWeekWire(row: ClassWeekRow): ClassWeekWire {
   };
   if (row.placeLabel !== null) wire.place_label = row.placeLabel;
   return wire;
+}
+
+/** One week of a run with its files, signed by the caller as it answers (`lib/classWeekMedia.ts`). */
+export function toClassWeekWire(row: ClassWeekRow, media: MediaWire[]): ClassWeekWire {
+  return { ...classWeekFields(row), media };
 }
 
 /**

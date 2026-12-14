@@ -48,7 +48,8 @@ export function assertContentTypeMatchesPurpose(purpose: MediaPurpose, contentTy
   const isImage = IMAGE_TYPES.has(contentType);
   const isVideo = VIDEO_TYPES.has(contentType);
 
-  if (purpose === 'message-attachment') {
+  // A class week's file (item 110 Slice 2) is a photo or a video, as a chat attachment is.
+  if (purpose === 'message-attachment' || purpose === 'class-week') {
     if (!isImage && !isVideo) {
       throw new ApiError(
         'bad_request',

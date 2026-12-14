@@ -94,7 +94,11 @@ export type ScheduledNotificationType =
   // Nothing enqueues `request-expired` until #103's Slice 2.
   | 'request-approved'
   | 'request-declined'
-  | 'request-expired';
+  | 'request-expired'
+  // Item 110 Slice 2 (wire 9.3.0-pre.90 (placeholder; main assigns)): staff gave a class week a
+  // new place before it met (`class-meeting-moved:<meeting>:<owner>:<revision>:<believes>`,
+  // `lib/classMoveNotice.ts`). Pushed, and left out of `PushCapableType` on purpose.
+  | 'class-meeting-moved';
 
 export interface ScheduledNotificationRow {
   id: string;
@@ -385,6 +389,34 @@ export const scheduledNotificationsRepository = {
       )
       .returning({ id: scheduledNotifications.id });
     return updated.length;
+  },
+
+  /**
+   * {@link cancelPendingByDedupePrefix}, answering what it cancelled: each row's owner and key
+   * (item 110 Slice 2: the place push reads, from a cancelled key, the place the family was
+   * never told otherwise). A row a tick has claimed is waited on (its `FOR UPDATE`), then
+   * re-read: one the tick marked sent is left alone and not answered.
+   */
+  async cancelPendingByDedupePrefixReturning(
+    tx: Tx,
+    prefix: string,
+  ): Promise<{ ownerId: string; dedupeKey: string }[]> {
+    const rows = await tx
+      .update(scheduledNotifications)
+      .set({ status: 'cancelled' })
+      .where(
+        and(
+          eq(scheduledNotifications.status, 'pending'),
+          like(scheduledNotifications.dedupeKey, `${prefix}%`),
+        ),
+      )
+      .returning({
+        ownerId: scheduledNotifications.ownerId,
+        dedupeKey: scheduledNotifications.dedupeKey,
+      });
+    return rows.flatMap((r) =>
+      r.dedupeKey === null ? [] : [{ ownerId: r.ownerId, dedupeKey: r.dedupeKey }],
+    );
   },
 
   /**

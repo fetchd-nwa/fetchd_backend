@@ -6,6 +6,7 @@ import {
   MEDIA_PURPOSES,
   type MediaWire,
   type PostMediaRequest,
+  type PostMediaUploadClassWeekQuery,
   type PostMediaUploadMessageAttachmentQuery,
   type PostMediaUploadQuery,
 } from '../contracts/wire.js';
@@ -21,7 +22,8 @@ import {
 import { mediaDerivativeJobsRepository } from '../db/repositories/mediaDerivativeJobsRepository.js';
 import { reportsRepository } from '../db/repositories/reportsRepository.js';
 import { threadsRepository } from '../db/repositories/threadsRepository.js';
-import { mediaAssets } from '../db/schema/schema.js';
+import { classMeetings, cohorts, mediaAssets } from '../db/schema/schema.js';
+import { live } from '../db/softExpire.js';
 import type { Tx } from '../db/tx.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import { liveThreadsAttaching } from '../realtime/mediaThreads.js';
@@ -66,6 +68,12 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  *     staffer's photo or video for a thread, through the `POST /media/upload`
  *     proxy's second arm (`purpose=message-attachment&thread_id=…`). The row is
  *     stamped with that thread's owner and `createdBy='staff'`.
+ *
+ *   - **A class week's photos and videos (item 110 Slice 2):** the proxy's third
+ *     arm (`purpose=class-week&class_meeting_id=…`). The row has NO owner
+ *     (`ownsMedia` answers no for every family), `createdBy='staff'`, and
+ *     the week set; families read it only in the weeks reads. `POST /media`
+ *     and `POST /uploads/sign` refuse the purpose (`assertNotProxyOnly`).
  *
  * Read/delete scope: an owner sees + soft-expires only their own media
  * (cross-tenant → 404, never reveal existence), and from 9.2.0 never a row the
@@ -159,19 +167,39 @@ export type PostMediaUploadMessageAttachmentQueryConformance = Expect<
   >
 >;
 
-/** The route's schema: both arms, told apart by `purpose`, each `.strict()`. */
+/**
+ * POST /media/upload query, its third arm (wire 9.3.0-pre.90 (placeholder; main assigns), item
+ * 110 Slice 2): a staffer's photo or video for one class week. `class_meeting_id` names a live
+ * week of a live run, else 404; the row has no owner, no dog and no report, and is the week's
+ * (see {@link resolveClassWeekLinkage}). Families read it only in the weeks reads.
+ */
+const uploadClassWeekQuerySchema = z
+  .object({
+    purpose: z.literal('class-week'),
+    class_meeting_id: uuidId(),
+  })
+  .strict();
+
+// §5.1.3 — the third arm is its own interface too.
+export type PostMediaUploadClassWeekQueryConformance = Expect<
+  Equal<z.input<typeof uploadClassWeekQuerySchema>, PostMediaUploadClassWeekQuery>
+>;
+
+/** The route's schema: the three arms, told apart by `purpose`, each `.strict()`. */
 const uploadQueryArmsSchema = z.discriminatedUnion('purpose', [
   uploadQuerySchema,
   uploadMessageAttachmentQuerySchema,
+  uploadClassWeekQuerySchema,
 ]);
 
 type UploadQuery = z.infer<typeof uploadQueryArmsSchema>;
 
-// §5.1.3 — "The server pins its schema to the union of both arms" (wire.ts 9.2.0).
+// §5.1.3 — "The server pins its schema to the union of both arms" (wire.ts 9.2.0); the
+// class-week arm makes three (9.3.0-pre.90 (placeholder; main assigns)).
 export type PostMediaUploadQueryArmsConformance = Expect<
   Equal<
     z.input<typeof uploadQueryArmsSchema>,
-    PostMediaUploadQuery | PostMediaUploadMessageAttachmentQuery
+    PostMediaUploadQuery | PostMediaUploadMessageAttachmentQuery | PostMediaUploadClassWeekQuery
   >
 >;
 
@@ -361,9 +389,9 @@ function registerMediaUploadProxy(
         const key = mediaObjectKey(query.purpose, `staff-${principal.staffId}`, contentType);
         await r2.putObjectBytes({ key, contentType, bytes: new Uint8Array(bytes) });
 
-        // A conversation attachment is a photo OR a video, by what was sent.
+        // A conversation attachment or a class week's file is a photo OR a video, by what was sent.
         const kind: MediaKind =
-          query.purpose === 'message-attachment'
+          query.purpose === 'message-attachment' || query.purpose === 'class-week'
             ? mediaKindForContentType(contentType)
             : query.purpose === 'report-video'
               ? 'video'
@@ -380,14 +408,17 @@ function registerMediaUploadProxy(
             const linkage =
               query.purpose === 'message-attachment'
                 ? await resolveStaffThreadLinkage(tx, query.thread_id)
-                : {
-                    ...(await resolveStaffReportLinkage(tx, query.report_id)),
-                    reportId: query.report_id,
-                  };
+                : query.purpose === 'class-week'
+                  ? await resolveClassWeekLinkage(tx, query.class_meeting_id)
+                  : {
+                      ...(await resolveStaffReportLinkage(tx, query.report_id)),
+                      reportId: query.report_id,
+                    };
             const row = await createMediaRow(tx, {
               ownerId: linkage.ownerId,
               dogId: linkage.dogId,
               reportId: linkage.reportId,
+              classMeetingId: 'classMeetingId' in linkage ? linkage.classMeetingId : null,
               kind,
               purpose: query.purpose,
               objectKey: key,
@@ -607,6 +638,28 @@ async function resolveStaffThreadLinkage(
 }
 
 /**
+ * A class week's file (item 110 Slice 2): the week must be live and its run live, else 404 with
+ * the PATCH's text. The row is the week's: no owner, no dog, no report. A plain read in the
+ * upload's transaction: the arm locks nothing (`db/locks.ts`), and a week removed after it is
+ * read takes its files with it (`class_meeting_id`'s `ON DELETE CASCADE`).
+ */
+async function resolveClassWeekLinkage(
+  tx: Tx,
+  meetingId: string,
+): Promise<{ ownerId: null; dogId: null; reportId: null; classMeetingId: string }> {
+  const [week] = await tx
+    .select({ id: classMeetings.id })
+    .from(classMeetings)
+    .innerJoin(cohorts, eq(cohorts.id, classMeetings.cohortId))
+    .where(and(eq(classMeetings.id, meetingId), live(classMeetings), live(cohorts)))
+    .limit(1);
+  if (week === undefined) {
+    throw new ApiError('not_found', `class meeting ${meetingId} not found`);
+  }
+  return { ownerId: null, dogId: null, reportId: null, classMeetingId: week.id };
+}
+
+/**
  * The live row's owner stamp and uploader, for `DELETE /media/:id`'s scope check
  * (A2 OL5). Read here rather than through `mediaAssetsRepository.findById`, whose
  * row carries no `created_by`. `undefined` when the id is missing or expired.
@@ -678,7 +731,7 @@ async function finishMedia(
  * seam — tests inject the stub which returns predictable `stub.r2.invalid`
  * URLs the assertions can match on.
  */
-async function signMediaUrls(row: MediaAssetRow, r2: R2Client): Promise<MediaWire> {
+export async function signMediaUrls(row: MediaAssetRow, r2: R2Client): Promise<MediaWire> {
   // Sign the base + every derivative URL in parallel. The stub returns
   // synchronously; the production AWS SDK signer is async (SigV4 over
   // crypto) so each `signGetUrl` is an independent IO unit — `Promise.all`

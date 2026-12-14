@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import type { ClassAttendanceMark } from '../../contracts/wire.js';
 import { db } from '../client.js';
 import { bookingDogs, bookings } from '../schema/schema.js';
 import { live } from '../softExpire.js';
@@ -63,6 +64,11 @@ export interface BookingRow extends LessonAddressColumns {
   overCapacity: boolean;
   /** M5.40 (AM6): the owner or manager who booked it over the cap; only with `overCapacity`. */
   overCapacityByStaffId: string | null;
+  /**
+   * Item 110 Slice 2: a group-class row's attendance mark, or NULL when not taken (a CHECK keeps
+   * it NULL on every other category). Read by `wireManyBookings` for the staff reader only.
+   */
+  classAttendance: ClassAttendanceMark | null;
 }
 
 /**
@@ -144,6 +150,8 @@ const BOOKING_PROJECTION = {
   bookedByStaffId: bookings.bookedByStaffId,
   overCapacity: bookings.overCapacity,
   overCapacityByStaffId: bookings.overCapacityByStaffId,
+  // Item 110 Slice 2: the staff reader's attendance stamp; the family's read never emits it.
+  classAttendance: bookings.classAttendance,
 } as const;
 
 const BOOKING_FULL_PROJECTION = {
@@ -971,6 +979,15 @@ export const bookingsRepository = {
    * `KEY SHARE` an insert naming this row takes (a class charge's or invoice's foreign key,
    * `db/locks.ts`), and it conflicts with itself and with `lockById`.
    */
+  /**
+   * Item 110 Slice 2: write one class row's attendance mark (`null` clears it) on a row the
+   * caller locked (`lockByIdNoKey`). The mark is the only column it moves: no status, no check-in,
+   * no `last_seen_on`, no credit and no money (R20; B10).
+   */
+  async setClassAttendance(tx: Tx, id: string, mark: ClassAttendanceMark | null): Promise<void> {
+    await tx.update(bookings).set({ classAttendance: mark }).where(eq(bookings.id, id));
+  },
+
   async lockByIdNoKey(tx: Tx, id: string): Promise<BookingFullRow | undefined> {
     const [row] = await tx
       .select(BOOKING_FULL_PROJECTION)

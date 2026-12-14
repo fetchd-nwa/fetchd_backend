@@ -8,7 +8,6 @@ import type { Principal } from '../../src/auth/principal.js';
 import { MEDIA_PURPOSES, type MediaPurpose } from '../../src/contracts/wire.js';
 import { pool } from '../../src/db/pool.js';
 import * as mediaAssetsModule from '../../src/db/repositories/mediaAssetsRepository.js';
-import { mediaDerivativeJobsRepository } from '../../src/db/repositories/mediaDerivativeJobsRepository.js';
 import * as mediaKeys from '../../src/lib/mediaKeys.js';
 import { registerDogsRoute } from '../../src/routes/dogs.js';
 import { registerMediaRoute } from '../../src/routes/media.js';
@@ -133,19 +132,35 @@ async function firstPuppyWeek(): Promise<string> {
   return id;
 }
 
-/** A class file on that week, stored as the staff arm stores it: no owner, `created_by = 'staff'`. */
-async function plantClassFile(
+/** A real PNG, so the derivatives worker can size it. */
+async function pngBytes(): Promise<Uint8Array> {
+  return new Uint8Array(
+    await sharp({
+      create: { width: 640, height: 480, channels: 3, background: { r: 30, g: 120, b: 200 } },
+    })
+      .png()
+      .toBuffer(),
+  );
+}
+
+/**
+ * A class file on that week, made through the staff arm (`POST /media/upload?purpose=class-week`):
+ * no owner, `created_by = 'staff'`, its derivatives job queued with it. Its bytes land in `r2`.
+ */
+async function uploadClassFile(
+  r2: R2Stub,
   meetingId: string,
-  kind: 'image' | 'video',
   contentType: string,
-  bytes: number,
-): Promise<{ id: string; objectKey: string }> {
-  const id = randomUUID();
-  const objectKey = `class-week/staff-${FIXTURE_IDS.staffDonavanId}/${id}`;
-  await db.execute(sql`
-    INSERT INTO media_assets (id, owner_id, class_meeting_id, kind, purpose, object_key, content_type, bytes, created_by)
-    VALUES (${id}, NULL, ${meetingId}, ${kind}, 'class-week', ${objectKey}, ${contentType}, ${bytes}, 'staff')`);
-  return { id, objectKey };
+  bytes: Uint8Array,
+): Promise<{ id: string }> {
+  const res = await mediaApp(FIXTURE_STAFF_PRINCIPAL, r2).inject({
+    method: 'POST',
+    url: `/media/upload?purpose=class-week&class_meeting_id=${meetingId}`,
+    headers: { 'idempotency-key': `seam-${randomUUID()}`, 'content-type': contentType },
+    payload: Buffer.from(bytes),
+  });
+  assert.equal(res.statusCode, 201, res.body);
+  return { id: res.json<{ id: string }>().id };
 }
 
 async function liveRow(
@@ -181,11 +196,11 @@ function mediaApp(principal: Principal, r2: R2Stub) {
 
 describe('item 110 Slice 2: the class-week media seam', SKIP_WHEN_NO_DB, () => {
   let week: string;
-  let classFile: { id: string; objectKey: string };
+  let classFile: { id: string };
 
   before(async () => {
     week = await firstPuppyWeek();
-    classFile = await plantClassFile(week, 'image', 'image/png', 4096);
+    classFile = await uploadClassFile(makeDelayedR2(), week, 'image/png', await pngBytes());
   });
 
   after(async () => {
@@ -377,21 +392,8 @@ describe('item 110 Slice 2: the class-week media seam', SKIP_WHEN_NO_DB, () => {
 
   test('B13 (c): the worker sizes a class photo (done) and fails a class video as any video', async () => {
     const r2 = makeDelayedR2();
-    const png = new Uint8Array(
-      await sharp({
-        create: { width: 640, height: 480, channels: 3, background: { r: 30, g: 120, b: 200 } },
-      })
-        .png()
-        .toBuffer(),
-    );
-    const photo = await plantClassFile(week, 'image', 'image/png', png.byteLength);
-    const video = await plantClassFile(week, 'video', 'video/mp4', 8192);
-    r2.seedObject({ key: photo.objectKey, contentType: 'image/png', bytes: png });
-    r2.seedObject({ key: video.objectKey, contentType: 'video/mp4', bytes: new Uint8Array(8192) });
-    await db.transaction(async (tx) => {
-      await mediaDerivativeJobsRepository.enqueue(tx, { mediaAssetId: photo.id });
-      await mediaDerivativeJobsRepository.enqueue(tx, { mediaAssetId: video.id });
-    });
+    const photo = await uploadClassFile(r2, week, 'image/png', await pngBytes());
+    const video = await uploadClassFile(r2, week, 'video/mp4', new Uint8Array(8192));
 
     const tick = await runMediaDerivativesOnce({ r2, limit: 20 });
     const outcomes = new Map(tick.results.map((r) => [r.mediaAssetId, r.outcome] as const));

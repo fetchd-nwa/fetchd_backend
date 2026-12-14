@@ -140,6 +140,8 @@ describe('GET /staff/cohorts/:id', SKIP_WHEN_NO_DB, () => {
         homework: '',
         tutorials: [],
         revision: 0,
+        // Item 110 Slice 2: each week's files; none posted here.
+        media: [],
       })),
     );
   });

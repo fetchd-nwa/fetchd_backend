@@ -184,7 +184,7 @@ export function buildApp(): FastifyInstance {
   registerStaffReportsRoute(app); // [staff] — Day-19 portal verb 2 (report authoring)
   registerStaffAnnouncementsRoute(app); // [staff] — create, edit, pin, delete announcements (item 82)
   registerGroupClassesRoute(app); // [auth] — catalogs (owner+staff); eligibility owner-only
-  registerStaffGroupClassesRoute(app); // [staff] — a run's weeks, and one week's save (her #110, 9.3.0-pre.4)
+  registerStaffGroupClassesRoute(app); // [staff] — a run's weeks, one week's save, attendance (her #110; item 110 Slice 2)
   registerReportsRoute(app); // [auth] — owner-only (scoped via dog FK)
   registerThreadsRoute(app); // [auth] — owner-only
   registerEventsRoute(app); // [auth] — catalog reads (owner+staff); rsvps owner-only

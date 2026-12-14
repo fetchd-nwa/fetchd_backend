@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../client.js';
 import type { MediaPurpose } from '../../contracts/wire.js';
 import { mediaAssets } from '../schema/schema.js';
@@ -51,6 +51,8 @@ export interface MediaAssetRow {
   ownerId: string | null;
   dogId: string | null;
   reportId: string | null;
+  /** The class week a `'class-week'` file belongs to (item 110 Slice 2); NULL on every other purpose. */
+  classMeetingId: string | null;
   kind: MediaKind;
   purpose: MediaPurpose;
   objectKey: string;
@@ -73,6 +75,7 @@ const MEDIA_ASSET_PROJECTION = {
   ownerId: mediaAssets.ownerId,
   dogId: mediaAssets.dogId,
   reportId: mediaAssets.reportId,
+  classMeetingId: mediaAssets.classMeetingId,
   kind: mediaAssets.kind,
   purpose: mediaAssets.purpose,
   objectKey: mediaAssets.objectKey,
@@ -101,6 +104,7 @@ function projectMediaAssetRow(raw: {
   ownerId: string | null;
   dogId: string | null;
   reportId: string | null;
+  classMeetingId: string | null;
   kind: MediaKind;
   purpose: MediaPurpose;
   objectKey: string;
@@ -146,6 +150,7 @@ export const mediaAssetsRepository = {
       ownerId: string | null;
       dogId?: string | null;
       reportId?: string | null;
+      classMeetingId?: string | null;
       kind: MediaKind;
       purpose: MediaPurpose;
       objectKey: string;
@@ -160,6 +165,7 @@ export const mediaAssetsRepository = {
         ownerId: values.ownerId,
         dogId: values.dogId ?? null,
         reportId: values.reportId ?? null,
+        classMeetingId: values.classMeetingId ?? null,
         kind: values.kind,
         purpose: values.purpose,
         objectKey: values.objectKey,
@@ -201,6 +207,25 @@ export const mediaAssetsRepository = {
       .select(MEDIA_ASSET_PROJECTION)
       .from(mediaAssets)
       .where(and(inArray(mediaAssets.id, ids), isNull(mediaAssets.expiredAt)));
+    return raws.map(projectMediaAssetRow);
+  },
+
+  /**
+   * The live files of these class weeks (item 110 Slice 2), oldest first: the weeks reads and
+   * the PATCH's answer sign them (`lib/classWeekMedia.ts`). A removed file is gone from both.
+   */
+  async findLiveByMeetingIds(
+    meetingIds: readonly string[],
+    runner: Runner = db,
+  ): Promise<MediaAssetRow[]> {
+    if (meetingIds.length === 0) return [];
+    const raws = await runner
+      .select(MEDIA_ASSET_PROJECTION)
+      .from(mediaAssets)
+      .where(
+        and(inArray(mediaAssets.classMeetingId, [...meetingIds]), isNull(mediaAssets.expiredAt)),
+      )
+      .orderBy(asc(mediaAssets.createdAt), asc(mediaAssets.id));
     return raws.map(projectMediaAssetRow);
   },
 
