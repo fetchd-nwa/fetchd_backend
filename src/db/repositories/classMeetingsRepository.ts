@@ -116,6 +116,8 @@ export const classMeetingsRepository = {
    * not cancelled group-class booking at that week (its run, at its `starts_at`), with the
    * booking's dog and that dog's name; ordered by owner, then dog name. A dog whose week staff
    * cancelled is not coming, so is not here; a withdrawn family (every row cancelled) is not.
+   * Nor is a removed dog: removing one only expires the dog and leaves her class rows live
+   * (`dogsRepository` softExpire), so the dog must be live too (Revision 3.4 item 4).
    */
   async findAudience(
     tx: Tx,
@@ -139,6 +141,7 @@ export const classMeetingsRepository = {
           ne(bookings.status, 'cancelled'),
           live(bookings),
           live(owners),
+          live(dogs),
         ),
       )
       .orderBy(asc(bookings.ownerId), asc(dogs.name), asc(bookings.id));

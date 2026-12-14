@@ -294,6 +294,34 @@ describe('item 110 Slice 2: the place push', SKIP_WHEN_NO_DB, () => {
     );
   });
 
+  test('B17 (Revision 3.4 item 4): a removed dog is never the notice\'s dog; a family whose only dog coming was removed gets none', async () => {
+    // Its own run (Saturdays from Feb 6, 2027), so no other arm's week is touched.
+    const own = await plantRun({ start: '2027-02-06T16:00:00.000Z' });
+    await enrolAllison(own.id, [FIXTURE_IDS.dog1Id, FIXTURE_IDS.dog2Id]);
+    const wafflesOwn = (await allisonRows(own.id)).get(FIXTURE_IDS.dog1Id) ?? [];
+    const solo = await plantClassFamily(own, { name: 'The Abernathys', dogName: 'Biscuit' });
+    const week = own.weeks[0]!; // Sat Feb 6, 2027
+    try {
+      // Allison removes Lola and the Abernathys remove Biscuit: the owner's road soft-expires a dog
+      // (`dogsRepository.ts` softExpire) and leaves her class rows live.
+      await pool.query(`UPDATE dogs SET expired_at = now() WHERE id = ANY($1::uuid[])`, [
+        [FIXTURE_IDS.dog2Id, solo.dogId],
+      ]);
+      const { rows: live } = await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM bookings WHERE id = ANY($1::uuid[]) AND status <> 'cancelled' AND expired_at IS NULL`,
+        [[solo.rows[0], (await allisonRows(own.id)).get(FIXTURE_IDS.dog2Id)?.[0]]],
+      );
+      assert.equal(live[0]!.n, 2, 'both removed dogs still hold a live row at that week');
+      await movePlace(week.id, 'Gulley Park', chicago('2027-02-02', 14, 10));
+      assert.deepEqual(
+        (await queueOf(week.id)).map((r) => [r.owner_id, r.booking_id, r.dog_id]),
+        [[FIXTURE_IDS.ownerId, wafflesOwn[0], FIXTURE_IDS.dog1Id]],
+      );
+    } finally {
+      await pool.query(`UPDATE dogs SET expired_at = NULL WHERE id = $1`, [FIXTURE_IDS.dog2Id]);
+    }
+  });
+
   // -----------------------------------------------------------------------------------------
   // B11
   // -----------------------------------------------------------------------------------------
