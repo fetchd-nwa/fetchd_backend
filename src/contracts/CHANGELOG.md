@@ -15,16 +15,17 @@ where one exists.
 ## [9.3.0-pre.90] — 2026-12-13
 
 ADDITIVE. Her item 110, group-class weeks, Slice 2 (plan unit O-CLASS-WEEKS-S2; build DECISIONS 1265, 1518;
-`designs/group-class-weeks-110.md` Revision 3.1 (Slice 2) R3.1, adopted by Endpoints branch 2, EP2-15). Builds on
+`designs/group-class-weeks-110.md` Revision 3.1 (Slice 2) R3.1, adopted by Endpoints branch 2, EP2-15; build text through Revision 3.4). Builds on
 9.3.0-pre.4 (Slice 1) and 9.3.0-pre.9 (one meeting's cancel). **Label and migration numbers are placeholders
-(placeholder; main assigns):** `9.3.0-pre.90`, migrations `M5.90`, `M5.91`, `M5.92` in `migrations/rs90/`; main names
-the label, the numbers and what this lands after, and the branch re-labels in one commit on its word.
+(placeholder; main assigns):** `9.3.0-pre.90`, migrations `M5.90`, `M5.91`, `M5.92` in `migrations/rs90/`; main writes
+the label and the numbers at landing, the next free ones on backend `v1/build` then (build DECISIONS 1523).
 
 ### Added
 - `MediaPurpose` `'class-week'` (appended; `MEDIA_PURPOSES` with it): a photo or video staff add to one class week, with
   no owner. Read by the run's families only inside `ClassWeekWire.media`; their `GET /media/:id` is 404.
 - `NotificationType` `'class-meeting-moved'` (appended; `NOTIFICATION_TYPES` with it): staff gave a class week a new place
-  before it met. One per family with a dog coming that week; it opens that dog's booking. No category switch mutes it;
+  before it met. At most one per family with a dog coming that week: one whose family was told or shown another place;
+  it opens that dog's booking. No category switch mutes it;
   the master switch does.
 - `PostMediaUploadClassWeekQuery`, the third arm of `POST /media/upload` (staff only; `class_meeting_id` names a live week
   of a live run, else 404; an image or a video up to 25 MB; any staff member removes it with `DELETE /media/:id`).

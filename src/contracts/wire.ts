@@ -1565,9 +1565,9 @@ export type NotificationType =
   //                        item 103's Slice 2. Push category `booking-confirmations`.
   | 'request-declined'
   | 'request-expired'
-  // 9.3.0-pre.90 (item 110, Slice 2): `class-meeting-moved` — staff gave a class week a new place before it met. One per
-  // family with a dog coming that week; it opens that dog's booking. No category switch mutes it (P28's rule); the master
-  // switch does.
+  // 9.3.0-pre.90 (item 110, Slice 2): `class-meeting-moved` — staff gave a class week a new place before it met. At most
+  // one per family with a dog coming that week: one whose family was told or shown another place; it opens that dog's
+  // booking. No category switch mutes it (P28's rule); the master switch does.
   | 'class-meeting-moved';
 
 /** The deep-link target a notification points at (`NotificationDeepLink.kind`).
@@ -5960,7 +5960,7 @@ export type PostEnrollmentsErrorDetails =
  * is written. `place_label`: `null`, or text with no visible character, is the usual campus again. `tutorials` replaces the
  * list. Text is trimmed. Over a limit, an unknown key, a link that is not `http(s)`, an empty `label`, or `revision` alone:
  * 400 `bad_request`, and so is a NUL character in any text. An unknown or expired meeting, or one whose run is expired: 404.
- * `Idempotency-Key` is required (§0): the same key again answers the stored week, its `media` read and signed again (9.3.0-pre.90, item 110); a new key from the same `revision` is the 409. P28 adds `starts_at`, `duration_minutes`, `location`, `place_address`.
+ * `Idempotency-Key` is required (§0): the same key again answers the stored week, its `media` read and signed again (9.3.0-pre.90, item 110); a new key from the same `revision` is the 409. A change of place before the class queues `class-meeting-moved` (9.3.0-pre.90, item 110). P28 adds `starts_at`, `duration_minutes`, `location`, `place_address`.
  */
 export interface PatchStaffClassMeetingsRequest {
   revision: number;
