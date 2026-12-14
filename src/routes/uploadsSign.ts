@@ -11,6 +11,7 @@ import { ApiError } from '../lib/errors.js';
 import {
   MAX_UPLOAD_BYTES,
   assertContentTypeMatchesPurpose,
+  assertNotProxyOnly,
   mediaObjectKey,
 } from '../lib/mediaKeys.js';
 import { defaultR2Client, type R2Client } from '../lib/r2.js';
@@ -87,6 +88,9 @@ export function registerUploadsSignRoute(
       }
       const { purpose, content_type, byte_size } = parsed.data;
 
+      // Item 110 Slice 2: a purpose staff upload only through `POST /media/upload` is 403 for
+      // any caller, before the content-type check and before anything is signed.
+      assertNotProxyOnly(purpose);
       assertContentTypeMatchesPurpose(purpose, content_type);
 
       const principalScope =

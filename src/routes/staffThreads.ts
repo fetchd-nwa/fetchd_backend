@@ -6,6 +6,7 @@ import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/muta
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import {
   mediaAssetsRepository,
+  ownsMedia,
   type MediaAssetRow,
 } from '../db/repositories/mediaAssetsRepository.js';
 import { messagesRepository, type MessageRow } from '../db/repositories/messagesRepository.js';
@@ -633,7 +634,7 @@ async function validateStaffAttachments(
   const ordered: MediaAssetRow[] = [];
   for (const mediaId of ids) {
     const row = rowById.get(mediaId);
-    if (row === undefined || row.ownerId !== ownerId || row.createdBy !== 'staff') {
+    if (row === undefined || !ownsMedia(row, ownerId) || row.createdBy !== 'staff') {
       throw new ApiError('not_found', `attachment media ${mediaId} not found`);
     }
     if (row.purpose !== 'message-attachment') {

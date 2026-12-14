@@ -20,6 +20,7 @@ import { wireManyMessages, wireManyThreads } from '../lib/wireManyThreads.js';
 import { messagesRepository, type MessageRow } from '../db/repositories/messagesRepository.js';
 import {
   mediaAssetsRepository,
+  ownsMedia,
   type MediaAssetRow,
 } from '../db/repositories/mediaAssetsRepository.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
@@ -561,7 +562,7 @@ async function validateOwnerAttachments(
   const ordered: MediaAssetRow[] = [];
   for (const mediaId of ids) {
     const row = rowById.get(mediaId);
-    if (row === undefined || row.ownerId !== ownerId || row.createdBy !== 'owner') {
+    if (row === undefined || !ownsMedia(row, ownerId) || row.createdBy !== 'owner') {
       throw new ApiError('not_found', `attachment media ${mediaId} not found`);
     }
     if (row.purpose !== 'message-attachment') {

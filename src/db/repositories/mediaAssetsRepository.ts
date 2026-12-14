@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../client.js';
+import type { MediaPurpose } from '../../contracts/wire.js';
 import { mediaAssets } from '../schema/schema.js';
 import type { Tx } from '../tx.js';
 
@@ -30,12 +31,9 @@ type Runner = Tx | typeof db;
 
 export type MediaKind = 'image' | 'video';
 
-export type MediaPurpose =
-  | 'dog-profile'
-  | 'owner-avatar'
-  | 'report-photo'
-  | 'report-video'
-  | 'message-attachment';
+// The contract's own union (item 110 Slice 2): a purpose the wire adds reaches every reader
+// here at once, instead of a hand-kept copy that drifts.
+export type { MediaPurpose };
 
 /** One derivative variant produced by sharp (size + key + dims). */
 export interface MediaDerivative {
@@ -48,7 +46,9 @@ export interface MediaDerivative {
 
 export interface MediaAssetRow {
   id: string;
-  ownerId: string;
+  /** NULL exactly for the purposes in `media_assets_owner_purpose_check` (item 110 Slice 2:
+   *  `'class-week'`; main's DECISIONS 1518). Never compare it yourself: ask {@link ownsMedia}. */
+  ownerId: string | null;
   dogId: string | null;
   reportId: string | null;
   kind: MediaKind;
@@ -98,7 +98,7 @@ const MEDIA_ASSET_PROJECTION = {
  */
 function projectMediaAssetRow(raw: {
   id: string;
-  ownerId: string;
+  ownerId: string | null;
   dogId: string | null;
   reportId: string | null;
   kind: MediaKind;
@@ -121,6 +121,18 @@ function projectMediaAssetRow(raw: {
   };
 }
 
+/**
+ * Is this row hers? The one answer every "is it mine?" reader asks (main's DECISIONS 1518 (4);
+ * the name and behaviour Announcements S3 chose, o-announce-fixes.md §6). Fail closed and
+ * purpose-blind: a row with no owner is nobody's, whatever its purpose, so each reader takes
+ * its own miss for it. A bare `row.ownerId !== ownerId` would refuse NULL too, but only by
+ * accident of `!==`, and typecheck does not force a reader through it; this helper and its pin
+ * (B13) do.
+ */
+export function ownsMedia(row: Pick<MediaAssetRow, 'ownerId'>, ownerId: string): boolean {
+  return row.ownerId !== null && row.ownerId === ownerId;
+}
+
 export const mediaAssetsRepository = {
   /**
    * INSERT a new media-asset row. Called by POST /media after `r2.headObject`
@@ -131,7 +143,7 @@ export const mediaAssetsRepository = {
   async create(
     tx: Tx,
     values: {
-      ownerId: string;
+      ownerId: string | null;
       dogId?: string | null;
       reportId?: string | null;
       kind: MediaKind;

@@ -157,7 +157,7 @@ async function mediaRowCount(): Promise<number> {
 
 async function rawRow(id: string): Promise<
   | {
-      ownerId: string;
+      ownerId: string | null;
       dogId: string | null;
       reportId: string | null;
       purpose: string;

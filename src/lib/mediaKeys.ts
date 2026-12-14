@@ -73,6 +73,24 @@ export function assertContentTypeMatchesPurpose(purpose: MediaPurpose, contentTy
   }
 }
 
+/**
+ * The purposes staff upload only through `POST /media/upload` (wire 9.3.0-pre.90 (placeholder;
+ * main assigns), item 110 Slice 2: `'class-week'`). The owner roads, `POST /uploads/sign` and
+ * `POST /media`, refuse each of them for any caller, before any signing or storing, with one
+ * sentence. Announcements S3 adds `'announcement-image'` when it lands (design R3.4).
+ */
+export const PROXY_ONLY_PURPOSES: ReadonlySet<MediaPurpose> = new Set<MediaPurpose>(['class-week']);
+
+/** 403 `forbidden` when `purpose` is uploaded only through the staff proxy (R3.1's sentence). */
+export function assertNotProxyOnly(purpose: MediaPurpose): void {
+  if (PROXY_ONLY_PURPOSES.has(purpose)) {
+    throw new ApiError(
+      'forbidden',
+      `purpose '${purpose}' is uploaded by staff through POST /media/upload`,
+    );
+  }
+}
+
 /** Map a content type to its media kind. Videos are `video/*`; everything else image. */
 export function mediaKindForContentType(contentType: string): 'image' | 'video' {
   return contentType.startsWith('video/') ? 'video' : 'image';

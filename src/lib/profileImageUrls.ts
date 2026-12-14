@@ -1,5 +1,6 @@
 import {
   mediaAssetsRepository,
+  ownsMedia,
   type MediaPurpose,
 } from '../db/repositories/mediaAssetsRepository.js';
 import type { Tx } from '../db/tx.js';
@@ -78,7 +79,7 @@ export async function assertOwnedImagePath(
 ): Promise<void> {
   if (!isMediaId(path)) return;
   const row = await mediaAssetsRepository.findById(path, tx);
-  if (row === undefined || row.ownerId !== ownerId || row.purpose !== expectedPurpose) {
+  if (row === undefined || !ownsMedia(row, ownerId) || row.purpose !== expectedPurpose) {
     throw new ApiError(
       'invalid_payload',
       `image media ${path} is not an uploadable ${expectedPurpose}`,

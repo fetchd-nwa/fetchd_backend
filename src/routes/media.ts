@@ -13,6 +13,7 @@ import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import {
   mediaAssetsRepository,
+  ownsMedia,
   type MediaAssetRow,
   type MediaKind,
   type MediaPurpose,
@@ -29,6 +30,7 @@ import { ApiError } from '../lib/errors.js';
 import {
   MAX_UPLOAD_BYTES,
   assertContentTypeMatchesPurpose,
+  assertNotProxyOnly,
   mediaKindForContentType,
   mediaObjectKey,
 } from '../lib/mediaKeys.js';
@@ -195,6 +197,10 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     const principal = requirePrincipal(request);
     const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
     const body = parsePostBody(request.body);
+    // A purpose staff upload only through `POST /media/upload` (item 110 Slice 2: `class-week`)
+    // is refused here for any caller, before the split, so staff and owners read one sentence
+    // and no R2 call is made. `ownerUploadLinkage`'s fall-through stays as the defence.
+    assertNotProxyOnly(body.purpose);
 
     // Split on purpose: report-photo/report-video are staff-authored (resolve
     // report → dog → owner); the other three are owner uploads. The role gate
@@ -227,7 +233,8 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     // 403, so existence never leaks. Staff are cross-owner trusted (the staff
     // portal reads dogs/bookings/threads cross-owner; a staffer reviewing a
     // report needs the dog's photos regardless of which owner authored them).
-    if (principal.kind === 'owner' && row.ownerId !== principal.ownerId) {
+    // A row with no owner (a class file) is nobody's: `ownsMedia` (item 110 Slice 2).
+    if (principal.kind === 'owner' && !ownsMedia(row, principal.ownerId)) {
       throw new ApiError('not_found', 'media not found');
     }
 
@@ -266,7 +273,7 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
         if (
           row === undefined ||
           (principal.kind === 'owner' &&
-            (row.ownerId !== principal.ownerId || row.createdBy === 'staff'))
+            (!ownsMedia(row, principal.ownerId) || row.createdBy === 'staff'))
         ) {
           throw new ApiError('not_found', 'media not found');
         }
@@ -607,7 +614,7 @@ async function resolveStaffThreadLinkage(
 async function findLiveMediaUploaderInTx(
   tx: Tx,
   id: string,
-): Promise<{ ownerId: string; createdBy: 'owner' | 'staff' } | undefined> {
+): Promise<{ ownerId: string | null; createdBy: 'owner' | 'staff' } | undefined> {
   const [row] = await tx
     .select({ ownerId: mediaAssets.ownerId, createdBy: mediaAssets.createdBy })
     .from(mediaAssets)
