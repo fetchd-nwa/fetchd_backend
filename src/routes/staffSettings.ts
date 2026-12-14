@@ -884,7 +884,11 @@ export function registerStaffSettingsRoute(
 
     app.patch(
       path,
-      { preHandler: [authHook] },
+      // Never the NUL hook's to refuse (O-ANNOUNCE-FIXES S6, `lib/refuseNul.ts`), on both paths:
+      // this PATCH already refuses every control character with its own documented answer, 422
+      // `invalid_payload` (D66), and maps Postgres 22021/22P05 to the same 422 (`isValueRefusal`),
+      // so it has no 500 to fix, and the portal keys a sentence on that code.
+      { preHandler: [authHook], config: { nulGuard: false } },
       async (request): Promise<PatchStaffSettingsResponse> => {
         const principal = requirePrincipal(request);
         requireStaff(principal, 'edit the settings');

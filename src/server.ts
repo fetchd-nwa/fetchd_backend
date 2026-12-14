@@ -61,6 +61,7 @@ import { deliveredAckSink } from './realtime/delivered.js';
 import { messageElementFromGet } from './realtime/messageElement.js';
 import { decorateRealtime, registerRealtimeRoute } from './realtime/server.js';
 import { defaultR2Client } from './lib/r2.js';
+import { refuseNul } from './lib/refuseNul.js';
 
 /**
  * Builds the Fastify app and registers routes. Kept separate from the boot
@@ -119,6 +120,13 @@ export function buildApp(): FastifyInstance {
       );
     }
   });
+
+  // The NUL sweep (O-ANNOUNCE-FIXES S6, wire 9.3.0-pre.10; `lib/refuseNul.ts`): a U+0000 anywhere
+  // in a request's body, query or path is 400 `bad_request` naming where, on every route of this
+  // app, today's and tomorrow's. A `preValidation` hook, so it answers before auth (a preHandler)
+  // and before any handler writes. Added before any route, so every route, a child scope's
+  // included, carries it. A route opts out only by `config: { nulGuard: false }` (five do).
+  app.addHook('preValidation', refuseNul);
 
   // Auth first: it decorates `request.principal` and installs the one
   // ApiError→HTTP mapper every route relies on.

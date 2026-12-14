@@ -83,7 +83,10 @@ export function registerWorkersTickRoute(app: FastifyInstance, opts: WorkersTick
     ((tickOpts: { expoPush?: ExpoPushClient; r2?: R2Client; log: WorkerLogger }) =>
       runSchedulerTickOnce(tickOpts));
 
-  app.post('/workers/tick', async (request, reply) => {
+  // Never the NUL hook's to refuse (O-ANNOUNCE-FIXES S6, `lib/refuseNul.ts`): signed by the bearer
+  // secret, and its body is pg_cron's own and unused. The tick runs the money phases (the capture
+  // reconciler, refund retries), so a 400 here would stop every tick.
+  app.post('/workers/tick', { config: { nulGuard: false } }, async (request, reply) => {
     const auth = firstHeader(request.headers['authorization']);
     if (auth === undefined || !auth.startsWith('Bearer ')) {
       throw new ApiError('unauthenticated', 'missing or malformed Authorization header');

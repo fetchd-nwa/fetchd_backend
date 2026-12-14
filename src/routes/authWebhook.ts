@@ -66,7 +66,11 @@ export function registerAuthWebhook(app: FastifyInstance, verify: Verify = verif
       }
     });
 
-    scope.post('/auth/webhook', async (request, reply) => {
+    // Never the NUL hook's to refuse (O-ANNOUNCE-FIXES S6, `lib/refuseNul.ts`): signed by Supabase
+    // and parsed from `rawBody` like the Stripe webhook, so a NUL escape in a record would be
+    // refused before its signature is checked. The record is logged by key names only and
+    // written nowhere.
+    scope.post('/auth/webhook', { config: { nulGuard: false } }, async (request, reply) => {
       verify(
         {
           id: firstHeader(request.headers['webhook-id']),

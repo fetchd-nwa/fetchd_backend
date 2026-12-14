@@ -93,7 +93,12 @@ export function registerStripeWebhookRoute(
       }
     });
 
-    scope.post('/webhooks/stripe', async (request, reply) => {
+    // Never the NUL hook's to refuse (O-ANNOUNCE-FIXES S6, `lib/refuseNul.ts`): this scope's parser
+    // hands Fastify `JSON.parse(rawBody)`, so a `\u0000` escape in any string of a Stripe event is
+    // a real U+0000 in `request.body`, and a 400 before the signature check would be final (Stripe
+    // stops retrying on 4xx, and any retry carries the same NUL): the purchase it settles is
+    // already paid and would never settle. The body is Stripe's, verified against `rawBody`.
+    scope.post('/webhooks/stripe', { config: { nulGuard: false } }, async (request, reply) => {
       const event = stripe.constructWebhookEvent(
         request.rawBody ?? '',
         firstHeader(request.headers['stripe-signature']),

@@ -271,14 +271,19 @@ describe('a lesson suggestion', () => {
     assert.equal(other.approved_lesson_address?.line1, '1214 Oak St');
   });
 
-  // Code r1 L3 (Fable): Postgres text holds no NUL.
-  test('a NUL in a place is dropped, on a suggestion and on her own request; a part of nothing else → 422', SKIP_WHEN_NO_DB, async () => {
+  // Code r1 L3 (Fable): Postgres text holds no NUL. O-ANNOUNCE-FIXES S6 (designs/o-announce-fixes.md
+  // §9; main DECISIONS 1497): the NUL was dropped and the rest saved, and a part of only a NUL was
+  // 422 `invalid_payload`. The hook now refuses each before the handler, naming the part.
+  test('a NUL in a place is 400 naming the part, on a suggestion and on her own request; a part of only a NUL too', SKIP_WHEN_NO_DB, async () => {
     const nul = { ...rs.WILSON_PARK, line1: '1 Wil\0son Park Dr\0' };
+    const at = (part: string) => `invalid body: lesson_address.${part}: must not hold a NUL character`;
     const id = await rs.plantRequest({ category: 'private-lesson' });
-    await refused(id, () => rs.counterLesson(id, { lesson_address: { ...nul, zip: '\0' } }), 422, 'invalid_payload');
-    const wire = rs.answered(await rs.counterLesson(id, { lesson_address: nul }));
-    assert.deepEqual(wire.approved_lesson_address, rs.WILSON_PARK);
+    await refused(id, () => rs.counterLesson(id, { lesson_address: { ...rs.WILSON_PARK, zip: '\0' } }), 400, 'bad_request', at('zip'));
+    await refused(id, () => rs.counterLesson(id, { lesson_address: nul }), 400, 'bad_request', at('line1'));
     await rs.clearRequestServiceRows();
+    const hers = () =>
+      db.select({ id: pendingRequests.id }).from(pendingRequests).where(eq(pendingRequests.ownerId, FIXTURE_IDS.ownerId));
+    const before = await hers();
     const sent = await rs.post(rs.ownerApp(), '/requests', {
       lead_dog_id: FIXTURE_IDS.dog1Id,
       category: 'private-lesson',
@@ -286,8 +291,9 @@ describe('a lesson suggestion', () => {
       lesson_setting: 'public',
       lesson_address: nul,
     });
-    assert.equal(sent.statusCode, 201, sent.body);
-    assert.deepEqual((sent.json() as PendingRequestWire).lesson_address, rs.WILSON_PARK);
+    assert.equal(sent.statusCode, 400, sent.body);
+    assert.deepEqual(error(sent), { code: 'bad_request', message: at('line1') });
+    assert.deepEqual(await hers(), before, 'no request was written');
   });
 
   test('her own place sent back is no place: at her own time it is the approve’s job (r6 L3)', SKIP_WHEN_NO_DB, async () => {

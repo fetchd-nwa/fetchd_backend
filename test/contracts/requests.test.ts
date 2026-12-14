@@ -292,16 +292,6 @@ describe('#103 S1: her edit of a suggestion, and who closed a request', () => {
         'Fully booked then',
       ],
       [
-        'a decline whose reason holds a NUL, which Postgres text cannot',
-        async () => {
-          const id = await rs.plantRequest({ category: 'private-lesson' });
-          rs.answered(await rs.deny(id, undefined, 'Full\0y booked'));
-          return id;
-        },
-        'school',
-        'Fully booked',
-      ],
-      [
         "a take-back with no reason: the suggestion's note is not its answer",
         async () => {
           const id = await rs.plantRequest({ category: 'private-lesson' });
@@ -346,6 +336,19 @@ describe('#103 S1: her edit of a suggestion, and who closed a request', () => {
         assert.deepEqual([row?.status, row?.closed_by, row?.staff_note], ['cancelled', closedBy, note], `${label}: ${url}`);
       }
     }
+  });
+
+  // O-ANNOUNCE-FIXES S6 (designs/o-announce-fixes.md §9; main DECISIONS 1497): this was 200 with the
+  // NUL dropped. The hook now refuses it before the handler, naming the field, and nothing moves.
+  test('a decline whose reason holds a NUL is 400 naming reason, and the request is still open', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const before = await rs.requestRow(id);
+    const res = await rs.deny(id, undefined, 'Full\0y booked');
+    assert.equal(res.statusCode, 400, res.body);
+    assert.equal(rs.errorCode(res), 'bad_request');
+    assert.equal(rs.errorMessage(res), 'invalid body: reason: must not hold a NUL character');
+    assert.deepEqual(await rs.requestRow(id), before, 'nothing about the request moved');
+    assert.equal(before?.status, 'submitted');
   });
 });
 

@@ -10,6 +10,7 @@ import { registerAuth } from '../../src/auth/plugin.js';
 import type { Principal } from '../../src/auth/principal.js';
 import { db } from '../../src/db/client.js';
 import { dogs, owners, threads } from '../../src/db/schema/schema.js';
+import { refuseNul } from '../../src/lib/refuseNul.js';
 import { closeRedis, redis } from '../../src/redis.js';
 import { assertNoPoolReadInTransaction, installPoolReadGuard } from './_poolReadGuard.js';
 import {
@@ -205,6 +206,9 @@ export function makeContractApp(principal: Principal, capture?: LogCapture): Con
     capture === undefined
       ? Fastify({ logger: { level: 'error' } })
       : Fastify({ logger: { level: 'trace', stream: capture.stream } });
+  // `buildApp()`'s NUL hook (O-ANNOUNCE-FIXES S6), so every contract app answers a U+0000 as
+  // production does: 400 before the route's own parse, except where a route opts out.
+  app.addHook('preValidation', refuseNul);
   registerAuth(app);
   const authenticate: preHandlerHookHandler = async (request) => {
     request.principal = principal;
