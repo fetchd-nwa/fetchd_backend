@@ -12,6 +12,58 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.10] — 2026-12-13
+
+NO TYPE CHANGE. F-L5, the NUL sweep: O-ANNOUNCE-FIXES slice S6 (`designs/o-announce-fixes.md` §9; adopted by the
+Announcements branch, AN-30), carried from the announcement sign-up Part 1 reviews. One `preValidation` hook refuses
+U+0000 in a request before any handler. The bump exists so both clients resync and the change below is disclosed
+(main DECISIONS 1497). Label provisional: written in the Announcements branch clone; main names the label at landing.
+No migration.
+
+### Changed (behaviour; no shape changes)
+
+- **Kept at a minor, disclosed as main DECISIONS 1497 rules.** Every route except `POST /webhooks/stripe`,
+  `POST /auth/webhook`, `POST /workers/tick` and `PATCH /staff/settings/:domain[/:location]` answers 400
+  `bad_request` `invalid body: <field>: must not hold a NUL character` (`invalid query` / `invalid params`) to a
+  request whose body parses (or that has none) and that holds U+0000 anywhere in its body, query or path, before auth
+  (an unsigned request gets 400, not 401) and before any write. The WebSocket upgrade `GET /realtime` is such a route:
+  a NUL in its query answers 400 where it upgraded before. A body that does not parse keeps the answer it had: malformed
+  JSON, or a raw zero byte inside the JSON text (not the `\u0000` escape), is 400 `internal`; an unsupported content type
+  is 415 `internal`. Two things the hook does not read. A CORS preflight (`OPTIONS`) is answered by the CORS plugin
+  first wherever `PORTAL_ORIGIN` is set, as it always is in production (204, or its own 400 to a malformed preflight),
+  and writes nothing. A body that `POST /media/upload` reads as bytes (any type but `application/json` and
+  `text/plain`) is not walked, since its zero bytes are data: the upload stores it as the file, and the hook still
+  reads that request's query and path. A route that passed the NUL on to the database
+  answered 500 before; the routes that already
+  refused it with 400 `bad_request` keep their status and code. **Two answers change from success to 400, and nothing is written:** a
+  staff note or decline reason (`POST /staff/requests/:id/approve`, `/counter`, `/deny`,
+  `POST /staff/owners/:id/lessons`, `/board-and-train`), and a private-lesson address (`POST /requests`,
+  `PATCH /requests/:id`, `POST /staff/requests/:id/counter`, `POST /staff/owners/:id/lessons`),
+  which before 9.3.0-pre.10 dropped the NUL
+  and saved the rest. A part of a lesson address that holds only a NUL answers 400 `bad_request` instead of 422
+  `invalid_payload`. An app build before 9.3.0-pre.10 that sends such an address gets the 400 and its existing error
+  line; no keyboard types U+0000.
+- **Also changed by the same hook (disclosed, main 12.68; AN-47, AN-48).** (a) **422 to 400:** a NUL in a body that
+  the route refused with 422 `invalid_payload` now gets the hook's 400 `bad_request` naming the field. By the route's
+  own schema: `POST /invoices/:id/pay`, `POST /staff/bookings/:id/dogs/:dogId/check-out`, `/send-home`, `/cancel`,
+  `POST /staff/bookings/:id/cancel`, `POST /staff/reports`, `PATCH /staff/reports/:id` and
+  `POST /staff/threads/:id/messages`. By the handler: `focus.staff_preference` on `POST /requests` and
+  `PATCH /requests/:id` (no trainer matches it). Every other body those routes refuse keeps its 422, so the staff reply's status
+  asymmetry (`PostStaffThreadsMessagesRequest`) holds for everything but a NUL. (b) **Success to 400:** the hook reads
+  every string in the body, query and path, including the ones a route never reads. A NUL in a query parameter a
+  route ignores (`GET /dogs?utm=%00`), in `retry_of` on a pay-later `POST /enrollments`, or in a body sent to a verb
+  that reads none answers 400 where it succeeded before; a request to an unknown path holding a NUL answers 400, not
+  404. A replay of a completed `Idempotency-Key` whose request holds a NUL gets the 400, not its stored answer, and a
+  resend under a key still in flight gets the 400, not 409 `idempotency_inflight`. On `POST /invoices/:id/pay` that
+  is a NUL in the query: the route parses its body before its replay check, so a NUL in the body was already refused
+  with 422. No charge can follow: the request holding the NUL is refused under that key and under any new key, before
+  any write or Stripe call, and the same request without the NUL gets what it got before: the stored success, or 409
+  `idempotency_inflight` while the first is in flight. (c) **Changed for the hook's sake, by a route option:
+  `POST /media/upload` reads at most 1 MiB of a JSON (`application/json`) or `text/plain` body:** either one over
+  1 MiB answers 413 before auth, as on every other route, where the route read up to 25 MiB of it before refusing it
+  (401 unsigned; 400 `bad_request` for staff, since it takes only image and video types). Any other type is read as
+  bytes up to 25 MiB before auth, as before, and never walked. An image or video upload keeps its 25 MiB limit.
+
 ## [9.3.0-pre.9] — 2026-12-07
 
 ADDITIVE. Her item 85, "allow CRUD for all booking types", part 2 (a private lesson, a Board & Train, one class

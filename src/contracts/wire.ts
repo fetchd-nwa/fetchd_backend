@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.9';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.10';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -6520,7 +6520,10 @@ export interface PostStaffThreadsRequest {
  *  400 `bad_request` and reserves `invalid_payload` for semantically-unusable
  *  payloads, so the staff route diverges from the documented convention.
  *  Changing the status is a behavior change wearing a doc change's clothes
- *  (§14.1) — recorded here and filed as STOP-1. */
+ *  (§14.1) — recorded here and filed as STOP-1. From 9.3.0-pre.10 (F-L5) a body
+ *  holding U+0000 anywhere is refused before this schema runs, with 400
+ *  `bad_request` from the server's NUL hook; every other failure of this schema
+ *  stays 422 `invalid_payload`. */
 export interface PostStaffThreadsMessagesRequest {
   text?: string;
   attachment_media_ids?: string[];
