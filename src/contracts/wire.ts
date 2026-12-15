@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.12';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.13';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -350,7 +350,8 @@ export type ApiErrorCode =
   | 'package_label_taken' // offerings create or edit blocked — another pack at the campus has that name (9.3.0-pre.7)
   | 'signup_full' // an announcement sign-up blocked — her added dogs would take the live dogs past its capacity (9.3.0-pre.8, item 66)
   | 'signup_closed' // an announcement sign-up blocked — staff have closed sign-ups and she is adding a dog (9.3.0-pre.8, item 66)
-  | 'announcement_action_refused'; // an announcement write blocked — it would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent, or a new sign-up on Class; nothing written (9.3.0-pre.12, item 115)
+  | 'announcement_action_refused' // an announcement write blocked — it would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent, or a new sign-up on Class; nothing written (9.3.0-pre.12, item 115)
+  | 'package_start_not_allowed'; // offerings edit blocked — `starts_on` is before this change's first allowed day; nothing written (9.3.0-pre.13, her list item 114)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -421,6 +422,7 @@ export const API_ERROR_CODES = [
   'signup_full',
   'signup_closed',
   'announcement_action_refused',
+  'package_start_not_allowed',
 ] as const satisfies readonly [ApiErrorCode, ...ApiErrorCode[]];
 
 /**
@@ -566,6 +568,9 @@ export const API_ERROR_STATUS = {
   // 9.3.0-pre.12 reads only a 400 as "not accepted" (P:src/features/announcements/lib/announcementView.ts:607-625); a 422
   // would read there as "Couldn't save. Check your connection and try again." No `details` (the `event_full` precedent).
   announcement_action_refused: 400,
+  // 9.3.0-pre.13 (her list item 114): 422, not 409. A start day before the floor is a definite answer, not a stale read
+  // (`package_changed` stays the stale read). Details `PackageStartNotAllowedDetails`.
+  package_start_not_allowed: 422,
 } as const satisfies Record<ApiErrorCode, number>;
 
 /**
@@ -1296,6 +1301,16 @@ export interface PackageChangedDetails {
   package: StaffCreditPackageWire;
 }
 
+/** 422 `package_start_not_allowed` (9.3.0-pre.13, her list item 114): `PatchStaffCreditPackagesRequest.starts_on` is before this
+ *  change's first allowed day. Nothing was written. */
+export interface PackageStartNotAllowedDetails {
+  kind: 'package_start_not_allowed';
+  /** `YYYY-MM-DD` Chicago: THIS change's first allowed day, as the server computed it. */
+  earliest: string;
+  /** The pack as it reads now, its `start_window` fresh. */
+  package: StaffCreditPackageWire;
+}
+
 /**
  * Every `details` payload the API can emit, closed. Provably complete at
  * 1.13.0 by full construction-site sweep, and kept complete by the fold-in:
@@ -1314,7 +1329,8 @@ export interface PackageChangedDetails {
  * `AlumniCreditsShortDetails` and `AlumniNoDaySchoolDetails` (`POST /booking-orders`),
  * contract-first: no route emits them until O-CREDITS' backend lands. 9.3.0-pre.3 appends
  * `TrainerUnavailableDetails` (the lesson suggestion). 9.3.0-pre.7 appends `PackageTermsChangedDetails`
- * (a credit purchase) and `PackageChangedDetails` (the offerings PATCH), item 81.
+ * (a credit purchase) and `PackageChangedDetails` (the offerings PATCH), item 81. 9.3.0-pre.13 appends
+ * `PackageStartNotAllowedDetails` (the offerings PATCH's start day, her list item 114).
  */
 export type ApiErrorDetailWire =
   | PaymentRequiredDetails
@@ -1347,7 +1363,8 @@ export type ApiErrorDetailWire =
   | AlumniNoDaySchoolDetails
   | TrainerUnavailableDetails
   | PackageTermsChangedDetails
-  | PackageChangedDetails;
+  | PackageChangedDetails
+  | PackageStartNotAllowedDetails;
 
 // ============================================================================
 // §2 · shared enums + value tuples (orchestrator-owned)
@@ -4490,7 +4507,8 @@ export interface OwnerCreditsWire {
  * wire: the filter is server-side, so a retired pack never surfaces.
  *
  * `price_cents` and `credits` stay the terms a purchase made now charges and grants. A change of
- * either sells 30 days after it is made, and `upcoming` names it (9.3.0-pre.7, item 81).
+ * either sells on a day staff pick, at least 30 days after it is made, and `upcoming` names it (9.3.0-pre.7,
+ * item 81; the day staff pick, 9.3.0-pre.13, her list item 114).
  */
 export interface CreditPackageWire {
   key: string;
@@ -4530,8 +4548,9 @@ export interface CreditPackageWire {
 }
 
 /** item 81: what a pack will sell at, and from which day. A change of `price_cents` or `credits` made by the
- *  owner or a manager sells from the day 30 days after it is made, in America/Chicago (Shanthi: "Price changes
- *  announced 30 days ahead"). Information only: no route sells these terms before `starts_on`. 9.3.0-pre.7. */
+ *  owner or a manager sells on a day staff pick, at least 30 days after it is made, in America/Chicago (Shanthi:
+ *  "Price changes announced 30 days ahead"; the day staff pick, 9.3.0-pre.13, her list item 114). Information only: no route
+ *  sells these terms before `starts_on`. 9.3.0-pre.7. */
 export interface CreditPackageUpcomingWire {
   price_cents: number;
   credits: number;
@@ -4785,10 +4804,20 @@ export interface PatchStaffCreditLotsRequest {
   note: string;
 }
 
+/** When new terms of a pack may start selling (9.3.0-pre.13, her list item 114), Chicago `YYYY-MM-DD`, as of this read. Every
+ *  send is re-checked. There is no latest day (her Q2, build DECISIONS 1516). */
+export interface CreditPackageStartWindowWire {
+  /** First day new terms may start: today + 30 (Shanthi: "Price changes announced 30 days ahead"). */
+  earliest: string;
+  /** First day the scheduled terms may move to: the earlier of their own day and `earliest`. Present exactly when
+   *  `upcoming` is (the file-wide omit rule). */
+  upcoming_earliest?: string;
+}
+
 /** `GET /staff/credit-packages?location=` element (item 81), and the answer of `POST /staff/credit-packages`
  *  and `PATCH /staff/credit-packages/:key`. Every pack on sale at the campus today, read from the database,
  *  never from the shop's cache. Order as `GET /credit-packages`. A SUPERSET of `CreditPackageWire`: every
- *  field of it but the owner-only `withheld_reason`, plus `version`. `upcoming` follows the same omit rule on
+ *  field of it but the owner-only `withheld_reason`, plus `version` and `start_window`. `upcoming` follows the same omit rule on
  *  both types, so a `StaffCreditPackageWire` is assignable to a `CreditPackageWire` (the PATCH answered the
  *  latter before item 81). 9.3.0-pre.7. */
 export interface StaffCreditPackageWire {
@@ -4807,6 +4836,8 @@ export interface StaffCreditPackageWire {
   /** Opaque. Changes on every write to this pack, and on the day a scheduled change starts selling. Send it
    *  back as `PatchStaffCreditPackagesRequest.expected_version`. */
   version: string;
+  /** When new terms may start (9.3.0-pre.13, her list item 114). On every staff answer. */
+  start_window: CreditPackageStartWindowWire;
 }
 
 /** `GET /staff/credit-packages` query (9.3.0-pre.7, item 81). `location` REQUIRED (400 without it). Any staff role. */
@@ -4837,7 +4868,7 @@ export interface PostStaffCreditPackagesRequest {
 /**
  * `PATCH /staff/credit-packages/:key` body (5.0.0-lg4.2; design §1.1:1002-1004, §2.4:3099-3106;
  * CRED-U08), WIDENED at 9.3.0-pre.7 (item 81). `.strict()`; `Idempotency-Key` REQUIRED. At least one of the
- * five fields, else 400. Response 200 `StaffCreditPackageWire` (was `CreditPackageWire`; a superset).
+ * six fields, else 400 (`starts_on` the sixth, 9.3.0-pre.13). Response 200 `StaffCreditPackageWire` (was `CreditPackageWire`; a superset).
  *
  * Roles by field, each checked after the body parses:
  *  - `expiry_months`: the credit hand-edit list, as before item 81 (403 `credit_edit_role_required`);
@@ -4850,11 +4881,19 @@ export interface PostStaffCreditPackagesRequest {
  * effective-dated row from today in America/Chicago, or corrects today's row in place, so a second edit
  * the same day answers 200.
  *
- * THE TERMS, 30 DAYS LATER: `price_cents` (100..1_000_000) and `credits` (2..100; a single-day row's stays
+ * THE TERMS, ON A DAY STAFF PICK: `price_cents` (100..1_000_000) and `credits` (2..100; a single-day row's stays
  * 1, else 422 `invalid_payload`). A field left out keeps the scheduled value if a change is scheduled,
  * else the selling one. Terms equal to the selling terms cancel a scheduled change. Terms equal to the
- * scheduled terms change nothing. Any other terms are scheduled from today + 30 (Chicago), replacing a
- * scheduled change.
+ * scheduled terms change nothing on their own day; on another day they move. Any other terms are scheduled
+ * from `starts_on`, replacing a scheduled change.
+ *
+ * `starts_on` (9.3.0-pre.13, her list item 114): `YYYY-MM-DD` America/Chicago, a real calendar day with a four-digit year,
+ * else 400. The terms sent start on it. Sent alone, it moves the scheduled terms; with nothing scheduled, or
+ * beside the selling terms (a cancel), it is ignored (200). Omitted: the scheduled day for the scheduled terms,
+ * else today + 30 (pre.7's rule, fixed). Before this change's first allowed day (`StaffCreditPackageWire.start_window`):
+ * 422 `package_start_not_allowed` (`PackageStartNotAllowedDetails`), nothing written. There is no latest day: any
+ * later real day is taken (her Q2). Owner or manager (403 `forbidden`); `expected_version` required (400). No terms
+ * sell sooner than 30 days after the save that first scheduled them.
  *
  * `expected_version` REQUIRED when any field other than `expiry_months` is present, else 400; optional on
  * an `expiry_months`-only body (the shape before item 81, unchanged). A stale one is 409 `package_changed`
@@ -4869,6 +4908,8 @@ export interface PatchStaffCreditPackagesRequest {
   price_cents?: number;
   credits?: number;
   expected_version?: string;
+  /** 9.3.0-pre.13 (her list item 114): the day the terms sent start, Chicago `YYYY-MM-DD`. See the rule above. */
+  starts_on?: string;
 }
 
 /** `POST /staff/credit-packages/:key/retire` response (9.3.0-pre.7, item 81). Body `{}` (`.strict()`, no wire type, as

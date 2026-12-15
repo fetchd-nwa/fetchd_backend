@@ -12,6 +12,26 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.13] — 2026-12-14
+
+ADDITIVE. Her #114, *"…that should be an option of change price immediately, or new price change is effective on X
+date"*, answered *"can start as soon as company wants … when is the effective date"* (Q2), under Shanthi's *"Price changes
+announced 30 days ahead"* (O-PRICE-START-DATE, `designs/o-price-start-date.md` §0.1, Revision 5 + 5a; build DECISIONS 1483,
+1515, 1516, 1533). Written by main on top of `9.3.0-pre.10` (Session 12.71). No migration. An older client sends no
+`starts_on` and keeps pre.7's behaviour. Label provisional: main writes the next free one at landing (build
+DECISIONS 1585, 1591, 1619).
+- Added `PatchStaffCreditPackagesRequest.starts_on?` (`YYYY-MM-DD` Chicago, a real day with a four-digit year, else 400):
+  the day the terms sent start. Sent alone it moves the scheduled terms; with nothing scheduled, or beside the selling
+  terms (a cancel), it is ignored (200). Omitted: the scheduled day for the scheduled terms, else today + 30.
+- Added `CreditPackageStartWindowWire` (`earliest`, `upcoming_earliest?`) and the required
+  `StaffCreditPackageWire.start_window`, on every staff answer. There is no latest day.
+- Added `ApiErrorCode` `'package_start_not_allowed'` (422, `PackageStartNotAllowedDetails` `{kind, earliest, package}`),
+  appended last; the details join `ApiErrorDetailWire`. `starts_on` before this change's first allowed day writes nothing.
+- Changed (doc): `PatchStaffCreditPackagesRequest` "At least one of the five fields" → six; "THE TERMS, 30 DAYS LATER" →
+  "ON A DAY STAFF PICK", with the scheduled terms moving on another day; `StaffCreditPackageWire`'s "plus `version`" →
+  "plus `version` and `start_window`"; `CreditPackageWire` and `CreditPackageUpcomingWire`: a change sells "on a day staff
+  pick, at least 30 days after it is made". Resync both clients.
+
 ## [9.3.0-pre.12] — 2026-12-13
 
 ADDITIVE in shape, with narrowed staff announcement writes disclosed below. Her item 115 ("do announcements get a
