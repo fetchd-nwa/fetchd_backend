@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.90';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.11';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -1504,7 +1504,7 @@ export type MediaPurpose =
   | 'report-photo'
   | 'report-video'
   | 'message-attachment'
-  // 9.3.0-pre.90 (item 110, Slice 2): a photo or video staff add to one class week. It belongs to no one family: its
+  // 9.3.0-pre.11 (item 110, Slice 2): a photo or video staff add to one class week. It belongs to no one family: its
   // `owner_id` is empty. The run's families read it only in `ClassWeekWire.media` (`GET /cohorts/:id/weeks`); their
   // `GET /media/:id` is 404. It is uploaded only through `POST /media/upload` (`PostMediaUploadClassWeekQuery`).
   | 'class-week';
@@ -1516,7 +1516,7 @@ export type MediaKind = 'image' | 'video';
  *  5.0.0-lg4.1 (M4.02; CRED-U29, ALUM-U17): `'membership-ended'` and
  *  `'alumni-attendance'` left with the rebuild. 9.0.0 (M5.20; plan unit P49)
  *  appends `'request-approved'`. 9.3.0-pre.3 (M5.38; her item 103) appends
- *  `'request-declined'` and `'request-expired'`. 9.3.0-pre.90 (item 110, Slice 2) appends
+ *  `'request-declined'` and `'request-expired'`. 9.3.0-pre.11 (item 110, Slice 2) appends
  *  `'class-meeting-moved'`. */
 export type NotificationType =
   | 'booking-confirmed'
@@ -1565,7 +1565,7 @@ export type NotificationType =
   //                        item 103's Slice 2. Push category `booking-confirmations`.
   | 'request-declined'
   | 'request-expired'
-  // 9.3.0-pre.90 (item 110, Slice 2): `class-meeting-moved` — staff gave a class week a new place before it met. At most
+  // 9.3.0-pre.11 (item 110, Slice 2): `class-meeting-moved` — staff gave a class week a new place before it met. At most
   // one per family with a dog coming that week: one whose family was told or shown another place; it opens that dog's
   // booking. No category switch mutes it (P28's rule); the master switch does.
   | 'class-meeting-moved';
@@ -1719,7 +1719,7 @@ export const GROUP_CLASS_KEYS = [
  *  M4.02's rebuild keeps the survivors in this order, and `'evaluation-result'`
  *  is not in it: M2.15 appends it after this rebuild, in LG2b (P10). 9.0.0:
  *  M5.20 appends `'request-approved'` (`ALTER TYPE … ADD VALUE`, which appends).
- *  9.3.0-pre.3: M5.38 appends two. 9.3.0-pre.90 (item 110, Slice 2) appends the last. */
+ *  9.3.0-pre.3: M5.38 appends two. 9.3.0-pre.11 (item 110, Slice 2) appends the last. */
 export const NOTIFICATION_TYPES = [
   'booking-confirmed',
   'report-published',
@@ -1745,7 +1745,7 @@ export const NOTIFICATION_TYPES = [
 /** Member order mirrors the `media_purpose` pgEnum declaration order; §16 pins
  *  set equality. New 1.13.0 — the auth-media lane's §5.4 z.enum swaps and the
  *  hand lists in `media.ts`/`uploadsSign.ts`/`lib/mediaKeys.ts` converge on
- *  this tuple (digest reports/S). 9.3.0-pre.90 (item 110, Slice 2) appends
+ *  this tuple (digest reports/S). 9.3.0-pre.11 (item 110, Slice 2) appends
  *  `'class-week'`. */
 export const MEDIA_PURPOSES = [
   'dog-profile',
@@ -2251,7 +2251,7 @@ export interface UploadsSignRequest {
    *  `routes/media.ts:134-139`). So a signed URL is obtainable for a purpose
    *  the caller cannot then register. Transcribed, not fixed: whether to gate
    *  purposes here is digest item auth-media (design/S), deferred.
-   *  A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.90, item 110). */
+   *  A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
   purpose: MediaPurpose;
   content_type: string;
   /** ADVISORY at sign time: logged for observability, never enforced
@@ -2287,7 +2287,7 @@ export interface PostMediaRequest {
   /** The SERVER-generated R2 object key returned by `POST /uploads/sign`.
    *  Clients cannot choose or collide one (`lib/mediaKeys.ts:8-12,69-75`). */
   key: string;
-  /** A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.90, item 110). */
+  /** A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
   purpose: MediaPurpose;
   dog_id?: string | null;
   report_id?: string | null;
@@ -2336,7 +2336,7 @@ export interface PostMediaUploadMessageAttachmentQuery {
   thread_id: string;
 }
 
-/** `POST /media/upload` query, its class-week arm (9.3.0-pre.90, item 110, Slice 2): a photo or video for one class week.
+/** `POST /media/upload` query, its class-week arm (9.3.0-pre.11, item 110, Slice 2): a photo or video for one class week.
  *  Staff only. `class_meeting_id` names a live week of a live run, else 404. The row has no owner and `created_by = 'staff'`;
  *  any staff member removes it with `DELETE /media/:id`. Up to 25 MB, an image or a video type. Families see it at once. */
 export interface PostMediaUploadClassWeekQuery {
@@ -2355,12 +2355,12 @@ export interface PostMediaUploadClassWeekQuery {
 
 // >>> domain:bookings =========================================================
 
-/** A dog's mark at one class meeting (9.3.0-pre.90, item 110, Slice 2; design §1.1 7.0.0, CLS-U13). No mark means not
+/** A dog's mark at one class meeting (9.3.0-pre.11, item 110, Slice 2; design §1.1 7.0.0, CLS-U13). No mark means not
  *  taken. A mark moves no credit and no money, writes no check-in, and is never read by a family. */
 export type ClassAttendanceMark = 'present' | 'absent';
 
 /** Member order mirrors the `class_attendance_mark` pgEnum declaration order; §16 pins set equality, and
- *  `conformance.ts` pins the type to the pgEnum (9.3.0-pre.90, item 110, Slice 2). */
+ *  `conformance.ts` pins the type to the pgEnum (9.3.0-pre.11, item 110, Slice 2). */
 export const CLASS_ATTENDANCE_MARKS = ['present', 'absent'] as const satisfies readonly [
   ClassAttendanceMark,
   ...ClassAttendanceMark[],
@@ -2443,7 +2443,7 @@ export interface BookingWire {
   // Group-class only (9.3.0-pre.4, her item 110): this week's own place, when staff gave it one. Omitted when
   // the class meets at its usual campus (`location`). A client that names a class's place reads this first.
   place_label?: string;
-  // Staff reads only (9.3.0-pre.90, item 110, Slice 2): a group-class row's attendance mark. Omitted when not taken, and
+  // Staff reads only (9.3.0-pre.11, item 110, Slice 2): a group-class row's attendance mark. Omitted when not taken, and
   // never on an owner's read.
   class_attendance?: ClassAttendanceMark;
   // Private-lesson only (Δ 2026-07-14): where the lesson happens — 'home'
@@ -4082,7 +4082,7 @@ export interface PostStaffBookingsCancelRequest {
 }
 
 /**
- * `PUT /staff/bookings/:id/class-attendance` (9.3.0-pre.90, item 110, Slice 2): one dog's mark at one class meeting.
+ * `PUT /staff/bookings/:id/class-attendance` (9.3.0-pre.11, item 110, Slice 2): one dog's mark at one class meeting.
  * Answers the row as `BookingWire` on the staff reader. `null` clears a mistaken tap. Any staff role; an owner is 403.
  * `Idempotency-Key` is required (§0). An unknown or expired booking: 404. A booking that is not a group class, is cancelled,
  * is neither upcoming nor past, or is not yet on its meeting's day in America/Chicago: 409 `conflict`, and nothing is written.
@@ -5698,7 +5698,7 @@ export interface ClassWeekWire extends ClassMeetingWire {
   homework: string;
   tutorials: ClassTutorialWire[];
   revision: number;
-  /** Its photos and videos, oldest first (9.3.0-pre.90, item 110). Each link lasts 5 minutes: read the weeks again
+  /** Its photos and videos, oldest first (9.3.0-pre.11, item 110). Each link lasts 5 minutes: read the weeks again
    *  before opening one. A video has no `derivatives` and no `duration_ms` yet. Every answer that carries a week signs
    *  its links as it answers, `PATCH /staff/class-meetings/:id` and its replay included: a link is never stored. */
   media: MediaWire[];
@@ -5712,7 +5712,7 @@ export interface StaffCohortWire {
 }
 
 /**
- * `GET /cohorts/:id/weeks` (9.3.0-pre.90, item 110, Slice 2): a run's live weeks, each with what staff posted for it,
+ * `GET /cohorts/:id/weeks` (9.3.0-pre.11, item 110, Slice 2): a run's live weeks, each with what staff posted for it,
  * by `starts_at`. Any staff role; or an owner with a dog in the run, by `GET /enrollments`' own rule (a live group-class
  * booking in the run that is not cancelled). Anyone else, and an unknown or expired run: the same 404.
  */
@@ -5960,7 +5960,7 @@ export type PostEnrollmentsErrorDetails =
  * is written. `place_label`: `null`, or text with no visible character, is the usual campus again. `tutorials` replaces the
  * list. Text is trimmed. Over a limit, an unknown key, a link that is not `http(s)`, an empty `label`, or `revision` alone:
  * 400 `bad_request`, and so is a NUL character in any text. An unknown or expired meeting, or one whose run is expired: 404.
- * `Idempotency-Key` is required (§0): the same key again answers the stored week, its `media` read and signed again (9.3.0-pre.90, item 110); a new key from the same `revision` is the 409. A change of place before the class queues `class-meeting-moved` (9.3.0-pre.90, item 110). P28 adds `starts_at`, `duration_minutes`, `location`, `place_address`.
+ * `Idempotency-Key` is required (§0): the same key again answers the stored week, its `media` read and signed again (9.3.0-pre.11, item 110); a new key from the same `revision` is the 409. A change of place before the class queues `class-meeting-moved` (9.3.0-pre.11, item 110). P28 adds `starts_at`, `duration_minutes`, `location`, `place_address`.
  */
 export interface PatchStaffClassMeetingsRequest {
   revision: number;
@@ -10524,7 +10524,7 @@ export type WireTupleConformance = [
   Expect<Equal<(typeof GROUP_CLASS_KEYS)[number], GroupClassKey>>,
   Expect<Equal<(typeof NOTIFICATION_TYPES)[number], NotificationType>>,
   Expect<Equal<(typeof MEDIA_PURPOSES)[number], MediaPurpose>>,
-  // 9.3.0-pre.90 (item 110, Slice 2): the attendance mark's tuple.
+  // 9.3.0-pre.11 (item 110, Slice 2): the attendance mark's tuple.
   Expect<Equal<(typeof CLASS_ATTENDANCE_MARKS)[number], ClassAttendanceMark>>,
   Expect<Equal<(typeof CHARGE_BLOCKERS)[number], ChargeBlocker>>,
   Expect<Equal<(typeof WITHDRAW_MONEY_OUTCOMES)[number], WithdrawMoneyOutcome>>,

@@ -1,4 +1,4 @@
--- M5.92 (item 110, Slice 2; wire 9.3.0-pre.90 (placeholder; main assigns); designs/group-class-weeks-110.md
+-- M5.45 (item 110, Slice 2; wire 9.3.0-pre.11; designs/group-class-weeks-110.md
 -- R3.3 step 3, written as the first lander of DECISIONS 1518): a dog's attendance mark at one class meeting,
 -- and the media seam a class week's photos and videos need.
 --

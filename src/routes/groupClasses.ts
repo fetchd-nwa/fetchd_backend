@@ -122,7 +122,7 @@ export function registerGroupClassesRoute(
   });
 
   // --- GET /cohorts/:id/weeks ---------------------------------------------
-  // Item 110 Slice 2 (wire 9.3.0-pre.90 (placeholder; main assigns)): a run's live weeks with
+  // Item 110 Slice 2 (wire 9.3.0-pre.11): a run's live weeks with
   // what staff posted for each, its files signed as it answers. Any staff role; or an owner with
   // a dog in the run by `GET /enrollments`' own rule (`enrolledClassRow`). An unknown or expired
   // run and an owner not in it read one and the same 404, so existence never leaks.

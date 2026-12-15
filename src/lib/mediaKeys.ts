@@ -75,8 +75,8 @@ export function assertContentTypeMatchesPurpose(purpose: MediaPurpose, contentTy
 }
 
 /**
- * The purposes staff upload only through `POST /media/upload` (wire 9.3.0-pre.90 (placeholder;
- * main assigns), item 110 Slice 2: `'class-week'`). The owner roads, `POST /uploads/sign` and
+ * The purposes staff upload only through `POST /media/upload` (wire 9.3.0-pre.11,
+ * item 110 Slice 2: `'class-week'`). The owner roads, `POST /uploads/sign` and
  * `POST /media`, refuse each of them for any caller, before any signing or storing, with one
  * sentence. Announcements S3 adds `'announcement-image'` when it lands (design R3.4).
  */

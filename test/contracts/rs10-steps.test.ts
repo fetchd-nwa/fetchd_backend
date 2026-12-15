@@ -21,7 +21,7 @@ registerFixtureHooks();
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STEP = 'M5.39_class_meetings.sql';
 const STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs10', STEP);
-/** M5.92's key from a class file to its week (item 110 Slice 2), as the catalog prints it. */
+/** M5.45's key from a class file to its week (item 110 Slice 2), as the catalog prints it. */
 const CLASS_WEEK_FK = 'media_assets_class_meeting_id_fkey';
 const CLASS_WEEK_FK_DEF =
   'FOREIGN KEY (class_meeting_id) REFERENCES class_meetings(id) ON DELETE CASCADE';
@@ -107,7 +107,7 @@ test(
           [randomUUID(), run.starts, run.weeks, run.expired ? run.starts : null],
         );
       }
-      // Item 110 Slice 2 (M5.92): media_assets.class_meeting_id references the table. Its one
+      // Item 110 Slice 2 (M5.45): media_assets.class_meeting_id references the table. Its one
       // foreign key is named and dropped (never CASCADE), so a second dependent fails here by
       // name, and is put back after the step: schema.sql's key binds to the step's table.
       const { rows: refs } = await client.query<{ ref: string }>(
@@ -117,7 +117,7 @@ test(
       assert.deepEqual(
         refs.map((r) => r.ref),
         [`media_assets.${CLASS_WEEK_FK}: ${CLASS_WEEK_FK_DEF}`],
-        "the only key that references class_meetings is M5.92's",
+        "the only key that references class_meetings is M5.45's",
       );
       await client.query(`ALTER TABLE media_assets DROP CONSTRAINT ${CLASS_WEEK_FK}`);
       await client.query('DROP TABLE class_meetings');

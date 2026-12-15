@@ -35,7 +35,7 @@ import { parseOrThrow } from '../lib/zodIssues.js';
 
 /**
  * A running group class, week by week `[staff]` (her #110; wire 9.3.0-pre.4; item 110 Slice 2,
- * wire 9.3.0-pre.90 (placeholder; main assigns)):
+ * wire 9.3.0-pre.11):
  *   GET   /staff/cohorts/:id                        — a run and its weeks, with their files
  *   PATCH /staff/class-meetings/:id                 — save one week: its place, and what staff posted for it
  *   PUT   /staff/bookings/:id/class-attendance      — one dog's mark at one class meeting

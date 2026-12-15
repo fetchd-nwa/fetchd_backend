@@ -12,13 +12,14 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.90] — 2026-12-13
+## [9.3.0-pre.11] — 2026-12-13
 
 ADDITIVE. Her item 110, group-class weeks, Slice 2 (plan unit O-CLASS-WEEKS-S2; build DECISIONS 1265, 1518;
 `designs/group-class-weeks-110.md` Revision 3.1 (Slice 2) R3.1, adopted by Endpoints branch 2, EP2-15; build text through Revision 3.4). Builds on
-9.3.0-pre.4 (Slice 1) and 9.3.0-pre.9 (one meeting's cancel). **Label and migration numbers are placeholders
-(placeholder; main assigns):** `9.3.0-pre.90`, migrations `M5.90`, `M5.91`, `M5.92` in `migrations/rs90/`; main writes
-the label and the numbers at landing, the next free ones on backend `v1/build` then (build DECISIONS 1523).
+9.3.0-pre.4 (Slice 1), 9.3.0-pre.9 (one meeting's cancel) and 9.3.0-pre.10 (the NUL sweep: a U+0000 anywhere is
+answered 400 first, before auth). **Label and migration numbers written by main at landing** (build DECISIONS 1523, 1568),
+the next free ones on backend `v1/build` then: built under the placeholders `9.3.0-pre.90` and `M5.90`-`M5.92` in
+`migrations/rs90/`; landed as `9.3.0-pre.11`, `M5.43`, `M5.44`, `M5.45` in `migrations/rs12/`.
 
 ### Added
 - `MediaPurpose` `'class-week'` (appended; `MEDIA_PURPOSES` with it): a photo or video staff add to one class week, with
@@ -49,9 +50,9 @@ the label and the numbers at landing, the next free ones on backend `v1/build` t
   `GET /staff/cohorts/:id` keeps its shape; its weeks now carry `media` too.
 
 ### Migrations (numbers are placeholders)
-- `M5.90` (no transaction): `ALTER TYPE media_purpose ADD VALUE 'class-week'`.
-- `M5.91` (no transaction): `ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'`.
-- `M5.92`: the `class_attendance_mark` enum and `bookings.class_attendance` (group-class rows only, by a CHECK); `media_assets.class_meeting_id` (CASCADE);
+- `M5.43` (no transaction): `ALTER TYPE media_purpose ADD VALUE 'class-week'`.
+- `M5.44` (no transaction): `ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'`.
+- `M5.45`: the `class_attendance_mark` enum and `bookings.class_attendance` (group-class rows only, by a CHECK); `media_assets.class_meeting_id` (CASCADE);
   `media_assets.owner_id` nullable under the shared `media_assets_owner_purpose_check` (DECISIONS 1518) and
   `media_assets_class_week_check`; the index.
 - Money and credits: none. An attendance mark, a class file and a place notice move no credit and no money.

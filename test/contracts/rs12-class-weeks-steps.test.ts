@@ -9,12 +9,12 @@ import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 
 /**
- * Item 110 Slice 2's three steps (wire 9.3.0-pre.90 (placeholder; main assigns);
+ * Item 110 Slice 2's three steps (wire 9.3.0-pre.11;
  * designs/group-class-weeks-110.md R3.3, written as the first lander of DECISIONS 1518; pins B15
- * and B21's header half). M5.90 and M5.91 each add one enum value in their own bracket: their
+ * and B21's header half). M5.43 and M5.44 each add one enum value in their own bracket: their
  * bytes carry `BEGIN … COMMIT`, so a replay would commit into the test database, which already
  * holds both values (`schema.sql`); the migration rehearsal proves them, and here their headers and
- * the enums' order are pinned. M5.92's bytes are replayed onto a database without it, after the
+ * the enums' order are pinned. M5.45's bytes are replayed onto a database without it, after the
  * reverse its own header writes, in one transaction rolled back: what it leaves is schema.sql's,
  * name for name. B15 runs each CHECK on rows written straight into the tables.
  */
@@ -22,10 +22,10 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 registerFixtureHooks();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const STEPS = path.join(REPO_ROOT, 'migrations', 'rs90');
-const M590 = 'M5.90_media_purpose_class_week.sql';
-const M591 = 'M5.91_notification_type_class_meeting_moved.sql';
-const M592 = 'M5.92_class_weeks_slice2.sql';
+const STEPS = path.join(REPO_ROOT, 'migrations', 'rs12');
+const M543 = 'M5.43_media_purpose_class_week.sql';
+const M544 = 'M5.44_notification_type_class_meeting_moved.sql';
+const M545 = 'M5.45_class_weeks_slice2.sql';
 const stepBytes = (name: string): Buffer => fs.readFileSync(path.join(STEPS, name));
 
 async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
@@ -40,7 +40,7 @@ async function withClient(run: (client: pg.Client) => Promise<void>): Promise<vo
   }
 }
 
-/** Everything M5.92 makes, each named, in one sorted list. */
+/** Everything M5.45 makes, each named, in one sorted list. */
 async function stepShape(client: pg.Client): Promise<string[]> {
   const columns = await client.query<{ line: string }>(
     `SELECT 'column ' || table_name || '.' || column_name || ' ' || udt_name || ' null=' || is_nullable AS line
@@ -67,9 +67,9 @@ async function stepShape(client: pg.Client): Promise<string[]> {
     .sort();
 }
 
-/** The reverse M5.92's header writes, read from the file itself so the two cannot drift. */
+/** The reverse M5.45's header writes, read from the file itself so the two cannot drift. */
 function headerReverse(): string {
-  const lines = stepBytes(M592).toString('utf8').split('\n');
+  const lines = stepBytes(M545).toString('utf8').split('\n');
   const start = lines.findIndex((l) => l.startsWith('-- Rev. (1518 (5))'));
   assert.ok(start >= 0, 'the header names its reverse');
   const body: string[] = [];
@@ -114,10 +114,10 @@ async function trips(client: pg.Client, statement: string, values: unknown[] = [
   }
 }
 
-test("B21: M5.90 and M5.91 run outside the runner's transaction, each in its own bracket; M5.92 inside it", () => {
+test("B21: M5.43 and M5.44 run outside the runner's transaction, each in its own bracket; M5.45 inside it", () => {
   for (const [name, id, value] of [
-    [M590, 'M5.90', "ALTER TYPE media_purpose ADD VALUE 'class-week'"],
-    [M591, 'M5.91', "ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'"],
+    [M543, 'M5.43', "ALTER TYPE media_purpose ADD VALUE 'class-week'"],
+    [M544, 'M5.44', "ALTER TYPE notification_type ADD VALUE 'class-meeting-moved'"],
   ] as const) {
     const parsed = parseStep(name, stepBytes(name));
     assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
@@ -128,15 +128,15 @@ test("B21: M5.90 and M5.91 run outside the runner's transaction, each in its own
       .filter((l) => !l.startsWith('--') && l.trim() !== '')
       .join('\n');
     assert.equal(sql, `BEGIN;\n${value};\nCOMMIT;`, `${name} adds its one value and nothing else`);
-    assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.90 \(placeholder; main assigns\)/);
+    assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.11;/);
   }
-  const m592 = parseStep(M592, stepBytes(M592));
-  assert.ok(m592.ok, m592.ok ? '' : m592.reason);
-  assert.equal(m592.step.stepId, 'M5.92');
-  assert.equal(m592.step.directives.size, 0);
-  assert.deepEqual(m592.step.censusEmpty, []);
-  assert.match(m592.step.sql, /wire 9\.3\.0-pre\.90 \(placeholder; main assigns\)/);
-  assert.match(m592.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
+  const m545 = parseStep(M545, stepBytes(M545));
+  assert.ok(m545.ok, m545.ok ? '' : m545.reason);
+  assert.equal(m545.step.stepId, 'M5.45');
+  assert.equal(m545.step.directives.size, 0);
+  assert.deepEqual(m545.step.censusEmpty, []);
+  assert.match(m545.step.sql, /wire 9\.3\.0-pre\.11;/);
+  assert.match(m545.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
 });
 
 test(
@@ -160,7 +160,7 @@ test(
 );
 
 test(
-  "B21: M5.92 replayed onto a database without it, after its header's own reverse, gives back schema.sql's columns, CHECKs, foreign key, index and type, name for name; rows already there pass",
+  "B21: M5.45 replayed onto a database without it, after its header's own reverse, gives back schema.sql's columns, CHECKs, foreign key, index and type, name for name; rows already there pass",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -189,7 +189,7 @@ test(
       );
       const notice = await client.query<{ id: string }>(
         `INSERT INTO scheduled_notifications (owner_id, type, trigger, dedupe_key, scheduled_for, title, body)
-         VALUES ($1, 'class-meeting-moved', 'class-meeting-moved', 'class-meeting-moved:rs90-probe', now(), 't', 'b')
+         VALUES ($1, 'class-meeting-moved', 'class-meeting-moved', 'class-meeting-moved:rs12-probe', now(), 't', 'b')
          RETURNING id`,
         [FIXTURE_IDS.ownerId],
       );
@@ -214,7 +214,7 @@ test(
          VALUES ($1, 'image', 'dog-profile', 'dog-profile/owner-x/b.jpg', 'image/jpeg', 1, 'owner')`,
         [FIXTURE_IDS.ownerId],
       );
-      await client.query(stepBytes(M592).toString('utf8'));
+      await client.query(stepBytes(M545).toString('utf8'));
       assert.deepEqual(await stepShape(client), born);
     });
   },

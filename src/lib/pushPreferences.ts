@@ -29,7 +29,7 @@ type PushCategoryKey = 'booking-confirmations' | 'booking-reminders' | 'urgent-u
  * The notification types a per-category toggle governs. Every other arm of
  * `NotificationType` is feed-only (or never enqueued to `scheduled_notifications`),
  * with ONE deliberate exception: `class-meeting-moved` (item 110 Slice 2, wire
- * 9.3.0-pre.90 (placeholder; main assigns)) is queued and pushed, and is left out
+ * 9.3.0-pre.11) is queued and pushed, and is left out
  * of this union ON PURPOSE, so no category switch mutes it (P28's rule; tech
  * design q70): a class meeting somewhere else is news a family must not miss. The
  * master switch still mutes it (`shouldSkipPush`'s first gate). Do not "fix" the

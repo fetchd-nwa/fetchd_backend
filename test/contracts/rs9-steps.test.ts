@@ -124,7 +124,7 @@ test(
         'request-approved',
         'request-declined',
         'request-expired',
-        // wire 9.3.0-pre.90 (placeholder; main assigns) (M5.91): appended after M5.38.
+        // wire 9.3.0-pre.11 (M5.44): appended after M5.38.
         'class-meeting-moved',
       ]);
     });

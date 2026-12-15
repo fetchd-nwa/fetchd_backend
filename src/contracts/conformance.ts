@@ -104,6 +104,6 @@ export type ContractEnumConformance = [
   Expect<Equal<AnnouncementCategory, DrizzleEnum<typeof announcementCategory>>>,
   // 2.0.0 (P03): `StaffOwnerWire.source` puts `record_source` on the wire.
   Expect<Equal<RecordSource, DrizzleEnum<typeof recordSource>>>,
-  // 9.3.0-pre.90 (item 110, Slice 2; M5.92): a dog's mark at one class meeting.
+  // 9.3.0-pre.11 (item 110, Slice 2; M5.45): a dog's mark at one class meeting.
   Expect<Equal<ClassAttendanceMark, DrizzleEnum<typeof classAttendanceMark>>>,
 ];

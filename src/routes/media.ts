@@ -168,7 +168,7 @@ export type PostMediaUploadMessageAttachmentQueryConformance = Expect<
 >;
 
 /**
- * POST /media/upload query, its third arm (wire 9.3.0-pre.90 (placeholder; main assigns), item
+ * POST /media/upload query, its third arm (wire 9.3.0-pre.11, item
  * 110 Slice 2): a staffer's photo or video for one class week. `class_meeting_id` names a live
  * week of a live run, else 404; the row has no owner, no dog and no report, and is the week's
  * (see {@link resolveClassWeekLinkage}). Families read it only in the weeks reads.
@@ -195,7 +195,7 @@ const uploadQueryArmsSchema = z.discriminatedUnion('purpose', [
 type UploadQuery = z.infer<typeof uploadQueryArmsSchema>;
 
 // §5.1.3 — "The server pins its schema to the union of both arms" (wire.ts 9.2.0); the
-// class-week arm makes three (9.3.0-pre.90 (placeholder; main assigns)).
+// class-week arm makes three (9.3.0-pre.11).
 export type PostMediaUploadQueryArmsConformance = Expect<
   Equal<
     z.input<typeof uploadQueryArmsSchema>,

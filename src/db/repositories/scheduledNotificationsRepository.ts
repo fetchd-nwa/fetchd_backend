@@ -95,7 +95,7 @@ export type ScheduledNotificationType =
   | 'request-approved'
   | 'request-declined'
   | 'request-expired'
-  // Item 110 Slice 2 (wire 9.3.0-pre.90 (placeholder; main assigns)): staff gave a class week a
+  // Item 110 Slice 2 (wire 9.3.0-pre.11): staff gave a class week a
   // new place before it met (`class-meeting-moved:<meeting>:<owner>:<revision>:<believes>`,
   // `lib/classMoveNotice.ts`). Pushed, and left out of `PushCapableType` on purpose.
   | 'class-meeting-moved';
