@@ -12,6 +12,7 @@ import {
   CREDIT_TIERS,
   type GetStaffCreditPackagesQuery,
   type PackageChangedDetails,
+  type PackageStartNotAllowedDetails,
   type PatchStaffCreditPackagesRequest,
   type PostStaffCreditPackagesRequest,
   type RetiredStaffCreditPackageWire,
@@ -33,7 +34,7 @@ import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { LOCATION_SLUGS, bookingMode, type LocationKey } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { planCatalogEdit, type CatalogWrite } from '../lib/catalogEdit.js';
-import { bucketChicagoToday } from '../lib/chicagoDate.js';
+import { bucketChicagoToday, isValidCalendarDate } from '../lib/chicagoDate.js';
 import { assertProgramOffered } from '../lib/createDayProgramBookings.js';
 import { ApiError } from '../lib/errors.js';
 import { requireStaff } from '../lib/principalNarrows.js';
@@ -45,15 +46,17 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * crud"; designs/o-offerings-crud.md §2.5–§2.10). Four verbs on the credit-package catalog:
  *
  * - `GET /staff/credit-packages?location=` — any staff role. Every pack selling at the
- *   campus today, with its coming terms (`upcoming`) and `version`, read from the database,
- *   never from the shop's cache.
+ *   campus today, with its coming terms (`upcoming`), `version` and `start_window`, read from
+ *   the database, never from the shop's cache.
  * - `POST /staff/credit-packages` — owner or manager. A new pack sells at once (her default
  *   1); the server names its key from the label and the campus.
  * - `PATCH /staff/credit-packages/:key` — a name, Popular or `expiry_months` applies at once
  *   (a successor opens today, or today's row is corrected in place); a price or credit
- *   change sells 30 days later (Chicago), as a scheduled row (`lib/catalogEdit.ts`, T0–T5).
- *   `expiry_months` needs the credit hand-edit list, as before item 81; any other field
- *   owner or manager; a body with both, both (§2.9).
+ *   change sells on a day staff pick (`starts_on`), at least 30 days out (Chicago), as a
+ *   scheduled row (`lib/catalogEdit.ts`, T0–T5; her #114, designs/o-price-start-date.md).
+ *   A day before this change's first allowed day is 422 `package_start_not_allowed`, nothing
+ *   written; there is no latest day. `expiry_months` needs the credit hand-edit list, as
+ *   before item 81; any other field owner or manager; a body with both, both (§2.9).
  * - `POST /staff/credit-packages/:key/retire` — owner or manager. Her "delete": the pack
  *   stops selling at once (its window closed at today), and a scheduled change on it is
  *   cancelled.
@@ -86,6 +89,17 @@ const labelSchema = z.string().trim().min(1).max(60);
 // A one-credit row is a single day, and single days are not made or re-counted here (§2.8).
 const creditsSchema = z.number().int().min(2).max(100);
 const priceCentsSchema = z.number().int().min(100).max(1_000_000);
+/**
+ * A Chicago calendar day (her #114): the shape pins a four-digit year, the bound day order
+ * as string order needs ('10000-01-01' would sort before '2026-06-18'); `isValidCalendarDate`
+ * refuses a shape that is no day. The pair every Chicago day on the wire gets
+ * (`staffBookings.ts`'s `chicagoDayField`). Not a policy limit: there is no latest day.
+ */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const startsOnSchema = z
+  .string()
+  .regex(ISO_DATE, 'must be YYYY-MM-DD')
+  .refine(isValidCalendarDate, 'not a real calendar date');
 
 const staffQuerySchema = z.object({ location: z.enum(LOCATION_SLUGS) });
 
@@ -120,21 +134,29 @@ const patchBodySchema = z
     price_cents: priceCentsSchema.optional(),
     credits: creditsSchema.optional(),
     expected_version: z.string().min(1).max(64).optional(),
+    starts_on: startsOnSchema.optional(),
   })
   .strict()
   .superRefine((body, ctx) => {
-    const edits = [body.expiry_months, body.label, body.is_popular, body.price_cents, body.credits];
+    const edits = [
+      body.expiry_months,
+      body.label,
+      body.is_popular,
+      body.price_cents,
+      body.credits,
+      body.starts_on,
+    ];
     if (edits.every((field) => field === undefined)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'at least one of expiry_months, label, is_popular, price_cents, credits',
+        message: 'at least one of expiry_months, label, is_popular, price_cents, credits, starts_on',
       });
     }
     if (hasOwnerOrManagerField(body) && body.expected_version === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['expected_version'],
-        message: 'expected_version is required with label, is_popular, price_cents or credits',
+        message: 'expected_version is required with label, is_popular, price_cents, credits or starts_on',
       });
     }
   });
@@ -153,12 +175,14 @@ function hasOwnerOrManagerField(body: {
   is_popular?: boolean;
   price_cents?: number;
   credits?: number;
+  starts_on?: string;
 }): boolean {
   return (
     body.label !== undefined ||
     body.is_popular !== undefined ||
     body.price_cents !== undefined ||
-    body.credits !== undefined
+    body.credits !== undefined ||
+    body.starts_on !== undefined
   );
 }
 
@@ -207,13 +231,14 @@ export function registerStaffCreditPackagesRoute(
    * selling while the request ran reads that change selling.
    */
   async function packChanged(tx: Tx, key: string): Promise<never> {
-    const rows = await creditPackagesRepository.rowsOfKey(tx, key, bucketChicagoToday(nowFactory()));
+    const today = bucketChicagoToday(nowFactory());
+    const rows = await creditPackagesRepository.rowsOfKey(tx, key, today);
     if (rows.selling === undefined) {
       throw new ApiError('not_found', `credit package ${key} not found or retired`);
     }
     const details: PackageChangedDetails = {
       kind: 'package_changed',
-      package: toStaffWire({ ...rows, selling: rows.selling }),
+      package: toStaffWire({ ...rows, selling: rows.selling }, today),
     };
     throw new ApiError(
       'package_changed',
@@ -285,7 +310,7 @@ export function registerStaffCreditPackagesRoute(
             });
             const rows = await creditPackagesRepository.rowsOfKey(tx, key, today);
             if (rows.selling === undefined) throw new Error(`created pack ${key} does not read back`);
-            return { status: 201, body: toStaffWire({ ...rows, selling: rows.selling }) };
+            return { status: 201, body: toStaffWire({ ...rows, selling: rows.selling }, today) };
           }),
       );
 
@@ -308,7 +333,7 @@ export function registerStaffCreditPackagesRoute(
       if (hasOwnerOrManagerField(body) && !OWNER_OR_MANAGER.has(principal.role)) {
         throw new ApiError(
           'forbidden',
-          'a name, Popular, price or credit change needs the owner or manager role',
+          'a name, Popular, price, credit or start day change needs the owner or manager role',
         );
       }
       if (body.expiry_months !== undefined) await assertCreditEditRole(principal);
@@ -337,7 +362,7 @@ export function registerStaffCreditPackagesRoute(
             if (body.expected_version !== undefined && body.expected_version !== versionOf(rows)) {
               const details: PackageChangedDetails = {
                 kind: 'package_changed',
-                package: toStaffWire({ ...rows, selling }),
+                package: toStaffWire({ ...rows, selling }, today),
               };
               throw new ApiError(
                 'package_changed',
@@ -354,6 +379,19 @@ export function registerStaffCreditPackagesRoute(
               body,
               today,
             });
+            // Her #114: a start day before this change's floor, before any label check or write.
+            if ('refused' in plan) {
+              const details: PackageStartNotAllowedDetails = {
+                kind: 'package_start_not_allowed',
+                earliest: plan.refused.earliest,
+                package: toStaffWire({ ...rows, selling }, today),
+              };
+              throw new ApiError(
+                'package_start_not_allowed',
+                `credit package ${key}: ${body.starts_on ?? 'the start day'} is before ${plan.refused.earliest}`,
+                details,
+              );
+            }
             if (plan.atOnce.label !== undefined) {
               await assertLabelFree(tx, location, plan.atOnce.label, today, key);
             }
@@ -368,7 +406,7 @@ export function registerStaffCreditPackagesRoute(
             }
             const after = await creditPackagesRepository.rowsOfKey(tx, key, today);
             if (after.selling === undefined) throw new Error(`edited pack ${key} does not read back`);
-            return { status: 200, body: toStaffWire({ ...after, selling: after.selling }) };
+            return { status: 200, body: toStaffWire({ ...after, selling: after.selling }, today) };
           });
         },
       );

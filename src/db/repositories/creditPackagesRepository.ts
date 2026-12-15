@@ -11,7 +11,7 @@ import {
   type CreditTier,
   type StaffCreditPackageWire,
 } from '../../contracts/wire.js';
-import type { AtOnceFields } from '../../lib/catalogEdit.js';
+import { startWindow, type AtOnceFields } from '../../lib/catalogEdit.js';
 import { ApiError } from '../../lib/errors.js';
 import type { Tx } from '../tx.js';
 
@@ -25,8 +25,9 @@ type Runner = Tx | typeof db;
  * service_rates: each key tracks a sequence of rows with non-overlapping
  * `[effective_from, effective_to)` windows (`effective_to NULL` = open-ended
  * current). A price or credit change is "close the selling row's effective_to at the
- * day 30 days on + insert the scheduled row from it" — never an edit (the terms trigger,
- * M5.41), so a past purchase's `package_id` keeps pointing at the exact price it bought.
+ * day staff pick, at least 30 days on (her #114), + insert the scheduled row from it" — never
+ * an edit (the terms trigger, M5.41), so a past purchase's `package_id` keeps pointing at the
+ * exact price it bought.
  * A name, Popular or `expiry_months` edit opens a successor today or corrects today's
  * row in place. Retiring a pack is just closing effective_to at today with no
  * replacement; the window filter is the retirement switch (no separate `active` flag).
@@ -182,8 +183,15 @@ export function upcomingOf(rows: KeyRows): CreditPackageUpcomingWire | undefined
   };
 }
 
-/** The staff wire of a selling row and the row scheduled after it. */
-export function toStaffWire(rows: KeyRows & { selling: CatalogKeyRow }): StaffCreditPackageWire {
+/**
+ * The staff wire of a selling row and the row scheduled after it, as of `today` (Chicago):
+ * `start_window` (her #114) is read at `today`, and its `upcoming_earliest` is present exactly
+ * when `upcoming` is.
+ */
+export function toStaffWire(
+  rows: KeyRows & { selling: CatalogKeyRow },
+  today: string,
+): StaffCreditPackageWire {
   const { selling } = rows;
   const upcoming = upcomingOf(rows);
   return {
@@ -199,6 +207,7 @@ export function toStaffWire(rows: KeyRows & { selling: CatalogKeyRow }): StaffCr
     expiry_months: selling.expiry_months,
     ...(upcoming !== undefined ? { upcoming } : {}),
     version: versionOf(rows),
+    start_window: startWindow(today, upcoming !== undefined ? rows.scheduled : undefined),
   };
 }
 
@@ -501,8 +510,8 @@ export const creditPackagesRepository = {
 
   /**
    * `GET /staff/credit-packages?location=`: every pack selling at the campus on `today`,
-   * with its coming terms and version, straight from the database (never the shop's
-   * cache), in the shop's order (mode, credits, key).
+   * with its coming terms, version and start window, straight from the database (never the
+   * shop's cache), in the shop's order (mode, credits, key).
    */
   async findStaffCatalog(
     runner: Runner,
@@ -530,7 +539,7 @@ export const creditPackagesRepository = {
       if (row.effective_from > today) continue; // a scheduled row rides on its selling one
       const split = splitKeyRows(byKey.get(row.key) ?? [], today);
       if (split.selling?.id !== row.id) continue;
-      out.push(toStaffWire({ ...split, selling: split.selling }));
+      out.push(toStaffWire({ ...split, selling: split.selling }, today));
     }
     return out;
   },

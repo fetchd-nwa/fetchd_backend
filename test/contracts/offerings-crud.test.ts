@@ -279,6 +279,8 @@ test(
       is_popular: false,
       single_day: false,
       expiry_months: 1,
+      // Her #114 (9.3.0-pre.13): every staff answer says when new terms may start.
+      start_window: { earliest: D },
     });
     const [row, ...more] = await rowsOf(FOUR_X_KEY);
     assert.equal(more.length, 0);

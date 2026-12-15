@@ -6192,7 +6192,7 @@ client, write no charge, invoice or refund, and `order.charge_status` is always 
 
 ---
 
-## X. The offerings: create, edit, stop (wire 9.3.0-pre.7, 2026-12-04)
+## X.1 The offerings: create, edit, stop (wire 9.3.0-pre.7, 2026-12-04)
 
 Her item 81, "offerings should have a edit, create, delete - basic crud" (`designs/o-offerings-crud.md`; migration
 M5.41). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/:key` widened, and
@@ -6210,6 +6210,9 @@ M5.41). Δ: `GET`, `POST /staff/credit-packages`, `PATCH /staff/credit-packages/
   months on the charge (`charges.expiry_months`), which the settle stamps.
 - **Roles:** create and stop are owner and manager; a PATCH's `expiry_months` the credit hand-edit list, any
   other field owner or manager; the staff read any staff role.
+- **Δ 9.3.0-pre.13 (her #114; `designs/o-price-start-date.md`; build DECISIONS 1533, 1560):** a price or credit change
+  starts on a day staff pick (`starts_on`, owner or manager), at least 30 days out with no latest day; before this
+  change's first allowed day, 422 `package_start_not_allowed` and nothing written; every staff answer carries `start_window`.
 
 ---
 

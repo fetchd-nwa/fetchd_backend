@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import * as catalogEdit from '../src/lib/catalogEdit.js';
 import {
   planCatalogEdit,
   type CatalogEditBody,
+  type CatalogEditPlan,
   type CatalogRow,
   type CatalogWrite,
 } from '../src/lib/catalogEdit.js';
@@ -34,13 +36,21 @@ const L_BEFORE_S: CatalogRow = { ...L, effective_to: S_DAY };
 const S: CatalogRow = { ...L, id: 'S', price_cents: 48_000, effective_from: S_DAY };
 const L_OPENED_TODAY: CatalogRow = { ...L, id: 'L-today', effective_from: TODAY };
 
-function plan(selling: CatalogRow, body: CatalogEditBody, scheduled?: CatalogRow) {
+/** The planner's answer: a plan, or (her #114) a start day refused. */
+function outcome(selling: CatalogRow, body: CatalogEditBody, scheduled?: CatalogRow, today = TODAY) {
   return planCatalogEdit({
     selling,
     ...(scheduled !== undefined ? { scheduled } : {}),
     body,
-    today: TODAY,
+    today,
   });
+}
+
+/** A plan the planner did not refuse. */
+function plan(selling: CatalogRow, body: CatalogEditBody, scheduled?: CatalogRow): CatalogEditPlan {
+  const p = outcome(selling, body, scheduled);
+  assert.ok(!('refused' in p), `refused: ${JSON.stringify(p)}`);
+  return p;
 }
 
 interface ModelRow {
@@ -115,6 +125,15 @@ function replay(
     assert.ok(open.length <= 1, `step ${step} (${write.op}): ${open.length} open rows (23505)`);
     const days = rows.map((r) => r.effective_from);
     assert.equal(new Set(days).size, days.length, `step ${step} (${write.op}): two rows on one day`);
+  }
+  // After the last write (her #114, §3.1): a scheduled row left starts where the selling row
+  // ends, or every reader drops its "From …" line (`upcomingOf`) and the overlap stays.
+  if (scheduledId !== undefined) {
+    assert.equal(
+      find(scheduledId).effective_from,
+      find(sellingId).effective_to,
+      'the scheduled row left starts where the selling row ends',
+    );
   }
   return rows.sort((a, b) => a.effective_from.localeCompare(b.effective_from));
 }
@@ -295,5 +314,184 @@ describe('the terms', () => {
     const p = plan(L, { price_cents: 40_000 });
     assert.equal(p.termsCase, 'T4');
     assert.deepEqual(p.writes[1], { op: 'schedule', price_cents: 40_000, credits: 8, from: D });
+  });
+});
+
+/**
+ * Her #114 (designs/o-price-start-date.md §1.1–§1.2, §3.1 K1–K8; Revision 5, 5a): staff pick
+ * the day a price change starts, at least 30 days out (Shanthi: "Price changes announced 30
+ * days ahead"), with no latest day (her Q2). The fixture day is Tue 2026-05-19, so the first
+ * day new terms may start is Thu 2026-06-18 (D). `startWindow` and `assertNotice` are read off
+ * the module object, so a planner without them fails each test that needs them, alone.
+ */
+describe('the start day (her #114)', () => {
+  /** The selling row, closed where a change scheduled for `day` starts. */
+  const lUntil = (day: string): CatalogRow => ({ ...L, effective_to: day });
+  /** $480.00 for 8, scheduled from `day`. */
+  const sFrom = (day: string): CatalogRow => ({ ...S, effective_from: day });
+
+  test('K1: startWindow is today + 30; the scheduled terms may move to the earlier of their own day and it; nothing else', () => {
+    assert.deepEqual(catalogEdit.startWindow(TODAY), { earliest: D });
+    assert.deepEqual(catalogEdit.startWindow(TODAY, sFrom('2026-06-25')), { earliest: D, upcoming_earliest: D });
+    assert.deepEqual(catalogEdit.startWindow(TODAY, sFrom('2026-06-01')), {
+      earliest: D,
+      upcoming_earliest: '2026-06-01',
+    });
+    assert.deepEqual(catalogEdit.startWindow(TODAY, sFrom('2028-05-19')), { earliest: D, upcoming_earliest: D });
+  });
+
+  test('K2: a change waiting for Mon 1 Jun: its own day is T3; a later day moves it (T5); before its day is refused at its day; new terms on any day before D are refused at D', () => {
+    const l = lUntil('2026-06-01');
+    const s = sFrom('2026-06-01');
+    const own = plan(l, { starts_on: '2026-06-01' }, s);
+    assert.equal(own.termsCase, 'T3');
+    assert.deepEqual(own.writes, []);
+
+    const later = plan(l, { starts_on: '2026-06-10' }, s);
+    assert.equal(later.termsCase, 'T5');
+    assert.deepEqual(later.writes, [
+      { op: 'delete-scheduled' },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: '2026-06-10' },
+      { op: 'end-selling', at: '2026-06-10' },
+    ]);
+    replay(l, s, later.writes);
+
+    assert.deepEqual(outcome(l, { starts_on: '2026-05-30' }, s), { refused: { earliest: '2026-06-01' } });
+    assert.deepEqual(outcome(l, { price_cents: 49_000, starts_on: '2026-06-10' }, s), {
+      refused: { earliest: D },
+    });
+    assert.deepEqual(outcome(l, { price_cents: 49_000, starts_on: '2026-06-01' }, s), {
+      refused: { earliest: D },
+    });
+  });
+
+  test('K3: new terms start on the day sent; omitted, on today + 30, even over a change waiting for a later day', () => {
+    const picked = plan(L, { price_cents: 48_000, starts_on: '2026-07-01' });
+    assert.equal(picked.termsCase, 'T4');
+    assert.deepEqual(picked.writes, [
+      { op: 'end-selling', at: '2026-07-01' },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: '2026-07-01' },
+    ]);
+    replay(L, undefined, picked.writes);
+
+    const omitted = plan(L, { price_cents: 48_000 });
+    assert.deepEqual(omitted.writes, [
+      { op: 'end-selling', at: D },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: D },
+    ]);
+
+    const l = lUntil('2026-06-25');
+    const s = sFrom('2026-06-25');
+    const over = plan(l, { price_cents: 47_000 }, s);
+    assert.equal(over.termsCase, 'T5');
+    assert.deepEqual(over.writes, [
+      { op: 'delete-scheduled' },
+      { op: 'schedule', price_cents: 47_000, credits: 8, from: D },
+      { op: 'end-selling', at: D },
+    ]);
+    replay(l, s, over.writes);
+  });
+
+  test('K4: day 29 is refused at D with no writes; day 181, day 300, two years and 9999-12-31 are each taken, exactly; a single day the same', () => {
+    const SINGLE: CatalogRow = { ...L, id: 'L-1', price_cents: 6_000, credits: 1, label: 'Single Day School Day' };
+    for (const [row, terms] of [
+      [L, { price_cents: 48_000, credits: 8 }],
+      [SINGLE, { price_cents: 5_600, credits: 1 }],
+    ] as const) {
+      assert.deepEqual(outcome(row, { price_cents: terms.price_cents, starts_on: '2026-06-17' }), {
+        refused: { earliest: D },
+      });
+      for (const day of ['2026-11-16', '2027-03-15', '2028-05-19', '9999-12-31']) {
+        const p = plan(row, { price_cents: terms.price_cents, starts_on: day });
+        assert.equal(p.termsCase, 'T4', day);
+        assert.deepEqual(
+          p.writes,
+          [
+            { op: 'end-selling', at: day },
+            { op: 'schedule', ...terms, from: day },
+          ],
+          day,
+        );
+        replay(row, undefined, p.writes);
+      }
+    }
+  });
+
+  test('K5: assertNotice reads TERMS_NOTICE_DAYS itself: new terms before today + 30 throw; the scheduled terms before the earlier of their day and today + 30 throw', () => {
+    // Its own throw, not a TypeError (a planner without the export).
+    const NOTICE_BREACH = { name: 'Error', message: /^assertNotice: / };
+    const newFrom = (day: string): CatalogWrite[] => [
+      { op: 'end-selling', at: day },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: day },
+    ];
+    assert.throws(() => catalogEdit.assertNotice({ selling: L, today: TODAY, writes: newFrom('2026-06-17') }), NOTICE_BREACH);
+    assert.doesNotThrow(() => catalogEdit.assertNotice({ selling: L, today: TODAY, writes: newFrom(D) }));
+    assert.doesNotThrow(() => catalogEdit.assertNotice({ selling: L, today: TODAY, writes: newFrom('2028-05-19') }));
+
+    const l = lUntil('2026-06-01');
+    const s = sFrom('2026-06-01');
+    const moveTo = (day: string): CatalogWrite[] => [
+      { op: 'delete-scheduled' },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: day },
+      { op: 'end-selling', at: day },
+    ];
+    assert.throws(
+      () => catalogEdit.assertNotice({ selling: l, scheduled: s, today: TODAY, writes: moveTo('2026-05-31') }),
+      NOTICE_BREACH,
+    );
+    assert.doesNotThrow(() => catalogEdit.assertNotice({ selling: l, scheduled: s, today: TODAY, writes: moveTo('2026-06-01') }));
+  });
+
+  test('K6: the waiting terms moved earlier, to D: exactly DELETE, INSERT from D, and the selling row closed at D', () => {
+    const l = lUntil('2026-06-25');
+    const s = sFrom('2026-06-25');
+    const p = plan(l, { starts_on: D }, s);
+    assert.equal(p.termsCase, 'T5');
+    assert.deepEqual(p.writes, [
+      { op: 'delete-scheduled' },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: D },
+      { op: 'end-selling', at: D },
+    ]);
+    assert.deepEqual(
+      replay(l, s, p.writes).map((r) => [r.id, r.price_cents, r.effective_from, r.effective_to]),
+      [
+        ['L', 45_600, '2026-01-01', D],
+        ['new-1', 48_000, D, null],
+      ],
+    );
+  });
+
+  test('K7: the case comes before the bounds: the selling terms with any day cancel (T2), and a day alone with nothing waiting is ignored (T1)', () => {
+    const l = lUntil('2026-06-25');
+    const s = sFrom('2026-06-25');
+    const cancel = plan(l, { price_cents: 45_600, starts_on: '2026-05-20' }, s);
+    assert.equal(cancel.termsCase, 'T2');
+    assert.deepEqual(cancel.writes, [{ op: 'delete-scheduled' }, { op: 'end-selling', at: null }]);
+
+    const alone = plan(L, { starts_on: '2026-05-20' });
+    assert.equal(alone.termsCase, 'T1');
+    assert.deepEqual(alone.writes, []);
+  });
+
+  test('K8: a rename with a move: the at-once writes first, then the move; the successor ends where the moved terms start, and they carry the name', () => {
+    const l = lUntil('2026-06-25');
+    const s = sFrom('2026-06-25');
+    const p = plan(l, { label: 'Fayetteville Twice Weekly', starts_on: '2026-06-20' }, s);
+    assert.equal(p.termsCase, 'T5');
+    assert.deepEqual(p.writes, [
+      { op: 'end-selling', at: TODAY },
+      { op: 'open-selling', fields: { label: 'Fayetteville Twice Weekly' }, from: TODAY, to: '2026-06-25' },
+      { op: 'delete-scheduled' },
+      { op: 'schedule', price_cents: 48_000, credits: 8, from: '2026-06-20' },
+      { op: 'end-selling', at: '2026-06-20' },
+    ]);
+    assert.deepEqual(
+      replay(l, s, p.writes).map((r) => [r.id, r.label, r.price_cents, r.effective_from, r.effective_to]),
+      [
+        ['L', 'Fayetteville 2x Weekly', 45_600, '2026-01-01', TODAY],
+        ['new-1', 'Fayetteville Twice Weekly', 45_600, TODAY, '2026-06-20'],
+        ['new-2', 'Fayetteville Twice Weekly', 48_000, '2026-06-20', null],
+      ],
+    );
   });
 });

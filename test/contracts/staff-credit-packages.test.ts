@@ -89,6 +89,8 @@ test(
       is_popular: false,
       single_day: false,
       expiry_months: 3,
+      // Her #114 (9.3.0-pre.13): when new terms may start, today + 30 (nothing is scheduled).
+      start_window: { earliest: '2026-06-18' },
     });
 
     const [old, next, ...rest] = await rowsOf(KEY);
