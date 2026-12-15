@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.14';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.81';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -1179,15 +1179,14 @@ export interface AfterSchoolFullDetails {
 }
 
 /**
- * Rides code `conflict` (409) on `POST /requests/:id/confirm` only — `kind`
- * equals `code`. New 9.0.0 (design `request-services-v1.md` § 14, Amendment A1;
- * build DECISIONS 511). The family's yes booked nothing because a dog on the
- * request (`dog_id`, the first by name when more than one) is no longer on her
- * account (`'dog_removed'`), or already holds a live boarding or Board & Train
- * stay whose Chicago-date window overlaps the approved one (`'stay_overlap'`).
- * The response's `message` is the family's sentence for these two; every other
- * 409 on this route carries no `details`. The request stays waiting: she
- * withdraws it, or staff take it back.
+ * Rides code `conflict` (409) — `kind` equals `code` — on `POST /requests/:id/confirm` only. New 9.0.0 (design
+ * `request-services-v1.md` § 14, Amendment A1; build DECISIONS 511). The family's yes booked nothing because a dog on
+ * the request (`dog_id`, the first by name when more than one) is no longer on her account (`'dog_removed'`), or
+ * already holds a live boarding or Board & Train stay whose Chicago-date window overlaps the approved one
+ * (`'stay_overlap'`). The response's `message` is the family's sentence for these two. The request stays waiting: she
+ * withdraws it, or staff take it back. From 9.3.0-pre.81 a second member also rides `conflict` on this route and
+ * others (`RequestMoveGoneDetails`), so a client narrows on `reason`, never on `kind` alone. Every other 409 on this
+ * route carries no `details`.
  */
 export interface RequestStayConflictDetails {
   kind: 'conflict';
@@ -1312,6 +1311,22 @@ export interface PackageStartNotAllowedDetails {
 }
 
 /**
+ * Rides code `conflict` (409) — `kind` equals `code`, as `RequestStayConflictDetails` does; `reason` tells the two
+ * apart (9.3.0-pre.81; item 103 Slice 2; designs/approval-system-103.md Revision 5.1a). The lesson a move would move
+ * (`booking_id`, the family's own) is cancelled or has started, or, on every route but her send, removed, so nothing
+ * was written. Her send answers a removed lesson 404 `not_found`, as it does a missing one. Answered by
+ * `POST /requests` (her send), `POST /requests/:id/confirm` (her yes to a suggested move), and
+ * `POST /staff/requests/:id/approve` and `POST /staff/requests/:id/counter` on a move. `message` is the reader's
+ * sentence: hers on her two routes, staff's on theirs. Staff can then only decline it, which closes it with no
+ * notice; the server's next tick closes it the same way.
+ */
+export interface RequestMoveGoneDetails {
+  kind: 'conflict';
+  reason: 'moved_booking_gone';
+  booking_id: string;
+}
+
+/**
  * Every `details` payload the API can emit, closed. Provably complete at
  * 1.13.0 by full construction-site sweep, and kept complete by the fold-in:
  * `ApiError`'s constructor takes exactly this union, so a future route
@@ -1331,6 +1346,8 @@ export interface PackageStartNotAllowedDetails {
  * `TrainerUnavailableDetails` (the lesson suggestion). 9.3.0-pre.7 appends `PackageTermsChangedDetails`
  * (a credit purchase) and `PackageChangedDetails` (the offerings PATCH), item 81. 9.3.0-pre.13 appends
  * `PackageStartNotAllowedDetails` (the offerings PATCH's start day, her list item 114).
+ * 9.3.0-pre.81 appends `RequestMoveGoneDetails` (a move's lesson is gone, item 103 Slice 2), the
+ * second member with `kind: 'conflict'`; `reason` tells the two apart.
  */
 export type ApiErrorDetailWire =
   | PaymentRequiredDetails
@@ -1364,7 +1381,8 @@ export type ApiErrorDetailWire =
   | TrainerUnavailableDetails
   | PackageTermsChangedDetails
   | PackageChangedDetails
-  | PackageStartNotAllowedDetails;
+  | PackageStartNotAllowedDetails
+  | RequestMoveGoneDetails;
 
 // ============================================================================
 // §2 · shared enums + value tuples (orchestrator-owned)
@@ -2452,8 +2470,12 @@ export interface BookingWire {
   // cancelled booking, omit-on-null like `cancelled_at`. `cancelled_by` = 'owner'
   // (self-cancel → "You cancelled this on …") or 'staff' ("The school cancelled
   // this on …"); `cancel_reason` is the optional staff-supplied reason line.
-  cancelled_by?: 'owner' | 'staff';
+  // 9.3.0-pre.81: `'moved'`: she moved this lesson (item 103 Slice 2), and `moved_to` names the lesson it became. No
+  // cancel notice was sent for it.
+  cancelled_by?: 'owner' | 'staff' | 'moved';
   cancel_reason?: string;
+  /** 9.3.0-pre.81: on a row `cancelled_by: 'moved'` only: the lesson it became, and that lesson's start. */
+  moved_to?: { booking_id: string; at: string };
   // Staff reads only (9.3.0-pre.6, items 85 and 60): never on an owner's read, so her app never sees a
   // staffer's name. `booked_by_staff`: who booked it for her; absent on her own bookings, and once that
   // staff row is gone (ON DELETE SET NULL). A staff change carries it forward: it names who booked,
@@ -2510,6 +2532,20 @@ export interface BookingWire {
   // read still omits it on a group-class row. A pending row
   // is cancellable (it cancels its whole order, `BookingStatus`).
   can_cancel?: boolean;
+  /** 9.3.0-pre.81, private-lesson rows only: `true` while `can_cancel` is true, the row has a price and a trainer, that
+   *  trainer still teaches lessons at a price, and no move of it is open. Her app offers *Reschedule* only then. */
+  can_reschedule?: boolean;
+  /** 9.3.0-pre.81, private-lesson rows only: the open move of this lesson, while one is open. */
+  move_request_id?: string;
+  /** 9.3.0-pre.81, with `move_request_id`: `'school'` while the move waits on the school; `'family'` while a suggested
+   *  time waits for her answer. */
+  move_waiting_on?: 'school' | 'family';
+  /** 9.3.0-pre.81 (item 103 Slice 2), private-lesson rows only, on every read: `true` when the lesson is over by the rule
+   *  `GET /bookings?view=past` files a row under Past (`isInView`): not cancelled, and `date` plus `duration_minutes`
+   *  (60 when absent) is at or before the server's now at this read; `false` otherwise. A lesson in the Past list
+   *  always reads `true`, one in the Upcoming list `false`. `status` never says this: it stays `'upcoming'` after a
+   *  lesson ends. A client tells that a lesson is over from `ended`, never from `status` and never from its own clock. */
+  ended?: boolean;
   // One entry per dog the session was booked for, the shares cancelled alone
   // included (6.0.0-lg5.1; design §1.1:1068-1075, §2.3:2429-2447; CXL-U09, s11).
   // Present on every day-school and day-care row, a one-dog session included,
@@ -2808,8 +2844,10 @@ export interface PendingRequestWire {
   //   `approved_lesson_address`: the place staff suggest, always a public spot; absent ⇒ hers
   //   stands. Her own reads always carry it; a staff read only while the suggestion waits for her.
   //   `staff_note`: the school's note on its latest answer, a decline's reason included.
-  //   `closed_by`: only with `status: 'cancelled'`. `'school'`: declined, or an answer taken back.
-  //   `'family'`: she withdrew it. `'clock'`: nobody answered in time (no producer until Slice 2).
+  //   `closed_by`: only with `status: 'cancelled'`. `'school'`: declined, or an answer taken back; from 9.3.0-pre.81
+  //   also a move closed because its lesson was cancelled or removed by anyone but her. `'family'`: she withdrew it;
+  //   from 9.3.0-pre.81 also a move closed because she cancelled its lesson. `'clock'`: nobody answered by `reply_by`
+  //   (9.3.0-pre.81, item 103 Slice 2).
   countered_at?: string;
   approved_scheduled_at?: string;
   approved_duration_minutes?: number;
@@ -2817,7 +2855,54 @@ export interface PendingRequestWire {
   approved_lesson_address?: LessonAddressWire;
   staff_note?: string;
   closed_by?: 'school' | 'family' | 'clock';
+  //   9.3.0-pre.81 (item 103 Slice 2):
+  //   `reply_by`: when the request closes if nobody answers it. Stamped when she sends a private-lesson request, and
+  //   again when her edit names anything (an edit with an empty body stamps nothing): 48 h
+  //   (`msg.request_expiry_hours`), or sooner on a move. Stamped also when staff suggest a time on a move: the earlier
+  //   of the moved lesson's start and the suggested start. Absent means no clock: a Board & Train, a suggestion on an
+  //   ordinary lesson, a request sent before this version. Once it passes, every read and every verb's answer gives
+  //   `status: 'cancelled'`, `closed_by: 'clock'` and `lapsed_at` equal to it, whether or not the server's worker has
+  //   run yet, and every verb on it is 409 `conflict`. The one exception is a move whose lesson was already cancelled
+  //   or removed: it reads that way only until the worker runs, which then closes it as `closed_by: 'family'` (she
+  //   cancelled the lesson) or `'school'` (anyone else), with no `lapsed_at`, and every read gives that from then on.
+  //   `lapsed_at`: only with `closed_by: 'clock'`.
+  //   `move`: `PendingRequestMoveWire`, on a request that moves a booked lesson.
+  reply_by?: string;
+  lapsed_at?: string;
+  move?: PendingRequestMoveWire;
 }
+
+/**
+ * A move (9.3.0-pre.81; item 103 Slice 2; designs/approval-system-103.md Revision 5, 5.1a): the lesson this request would
+ * move and the pair it keeps. Present on a request sent with `reschedules_booking_id`, on her reads and the staff
+ * reads, in every status.
+ *   - `booking_id`: the lesson it moves.
+ *   - `from_at`: that lesson's start, read at the read.
+ *   - `price_cents`: the price it keeps. Copied from that lesson's `quoted_price_cents` at the send and never written
+ *     again. Both clients print a move's price only from here, or from `approved_price_cents`, which equals it.
+ *   - `trainer`: that lesson's trainer, read at the read. A move keeps its trainer: staff may accept or suggest only
+ *     with this one, and her edit cannot change it.
+ *   - `duration_minutes`: that lesson's length; absent on a lesson stored with none. An accept or a suggestion that
+ *     names no length keeps it.
+ *   - `location`: that lesson's campus, read at the read; absent on a lesson stored with none. Staff's Confirm and
+ *     Suggest open their campus at it. The accept and the suggest still book the body's `location`.
+ */
+export interface PendingRequestMoveWire {
+  booking_id: string;
+  from_at: string;
+  price_cents: number;
+  trainer: { staff_id: string; name: string };
+  duration_minutes?: number;
+  location?: LocationKey;
+}
+
+/**
+ * Why a request waiting on the school is late (9.3.0-pre.81; item 103 Slice 2), `StaffRequestWire.overdue`:
+ *   - `'waited'`: `hours` hours have passed since she sent it or last edited it. `hours` is
+ *     `msg.request_staff_reminder_hours` as set at this read, so a change to the setting moves every open mark.
+ *   - `'closing'`: its `reply_by` comes no later than that, so it is late from her send or edit.
+ */
+export type StaffRequestOverdueWire = { kind: 'waited'; hours: number } | { kind: 'closing' };
 
 /**
  * One row of `GET /staff/requests?status=` `[staff]`, any role (9.0.0, ADDITIVE as a
@@ -2843,6 +2928,10 @@ export interface StaffRequestWire extends PendingRequestWire {
   owner: { id: string; name: string; location?: LocationKey };
   dogs: { id: string; name: string }[];
   preferred_trainer?: { staff_id: string; name: string };
+  /** 9.3.0-pre.81: present while the request waits on the school (`status: 'submitted'`, and its `reply_by`, if
+   *  any, still ahead) and is late; absent otherwise. The portal's gold mark, its words and its late count read
+   *  this. The portal computes none of them. */
+  overdue?: StaffRequestOverdueWire;
 }
 
 /** `GET /staff/requests` response (9.0.0): `[]` when none matches. */
@@ -3624,6 +3713,24 @@ export interface PostRequestsRequest {
    *  character is 422; a part over `LESSON_ADDRESS_MAX_CHARS`, or a missing key, is the strict
    *  parse's 400. */
   lesson_address?: LessonAddressWire;
+  /**
+   * 9.3.0-pre.81: ask to move this booked private lesson of hers. `category` must be `'private-lesson'`; the dogs must
+   * be that lesson's; the server takes the trainer and the price from it (`move`). The campus service switch is not
+   * read for a move: a booked lesson is already in flight (DECISIONS 463(3)). Refusals, nothing written:
+   *   - 404 `not_found`: no such booking, removed, or another family's.
+   *   - 409 `conflict` + `RequestMoveGoneDetails` "This lesson was cancelled or has started, so it can't be moved."
+   *   - 422 `invalid_payload` "A Board & Train is moved by a message to the school.": it is a Board & Train.
+   *   - 422 `invalid_payload` "Ask the school to move this one.": any other kind of booking, or a lesson with no
+   *     price or no trainer, or whose trainer no longer teaches lessons at a price.
+   *   - 422 `invalid_payload` "A move keeps the same dogs. To change dogs, cancel and ask again."
+   *   - 422 `invalid_payload` "A move keeps Rachel. To see another trainer, cancel and ask again.": `focus.staff_preference`
+   *     names anyone but that lesson's trainer.
+   *   - 409 `conflict` "You've already asked to move this lesson.": a move of it is still open.
+   *   - 409 `conflict` "That lesson just changed. Try again.": its trainer changed while the server read it.
+   * A move she sends is a request like any other: staff accept one of her times, suggest another, or decline. An accept
+   * (or her yes to a suggestion) books the new time and cancels this lesson as moved, in one transaction.
+   */
+  reschedules_booking_id?: string;
 }
 
 /**
@@ -9836,6 +9943,12 @@ export interface MessagingSettingsWire extends SettingsAuditWire {
   school_default_responder_first_name: string | null;
   /** NOT A COLUMN — as above, from `school_backup_responder_staff_id`. */
   school_backup_responder_first_name: string | null;
+  /** Hours a request may wait on the school before staff see it as late; seed 12; 1–48 (9.3.0-pre.81). Read at each
+   *  staff read, so a change moves every open request's mark. Registry key `msg.request_staff_reminder_hours`. */
+  request_staff_reminder_hours: number;
+  /** Hours from her send or edit until a lesson request with no answer closes; seed 48, weekends included; 24–48
+   *  (9.3.0-pre.81). Registry key `msg.request_expiry_hours`. */
+  request_expiry_hours: number;
 }
 
 /**
@@ -9874,6 +9987,14 @@ export interface NotificationSettingsWire extends SettingsAuditWire {
   expiry_notice_channel: NotificationChannelMode;
   /** Minutes; seed 5 (§3.12:5917). */
   email_inflight_alarm_minutes: number;
+  /** Hours before a private lesson for its second reminder; seed 2; 0 sends none; 0–12 (9.3.0-pre.81). A move that
+   *  nobody answers closes at the earlier of `request_expiry_hours` after she asks and this long before the lesson;
+   *  one she asks less than twice this long before the lesson stays open until it starts. Registry key
+   *  `notif.lesson_second_reminder_lead_hours`. */
+  lesson_second_reminder_lead_hours: number;
+  /** The line both lesson reminders end with; seed "Bring treats and a 6 ft leash."; 1–120 characters
+   *  (9.3.0-pre.81). Registry key `notif.lesson_prep_text`. */
+  lesson_prep_text: string;
 }
 
 /**
