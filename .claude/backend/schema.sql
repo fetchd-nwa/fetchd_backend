@@ -2790,7 +2790,7 @@ CREATE TABLE announcements (
   -- Class and Event only, and never on a deep-linked (seeded report-style) row.
   CONSTRAINT announcements_signup_kind_check
     CHECK (signup_state = 'none' OR (category IN ('class', 'event') AND deep_link_path IS NULL)),
-  -- M5.43 (items 115-121, wire 9.3.0-pre.11; designs/o-announce-fixes.md §5.2): one action per
+  -- M5.46 (items 115-121, wire 9.3.0-pre.12; designs/o-announce-fixes.md §5.2): one action per
   -- announcement and the per-kind composer. The Type of a Class or Urgent post; its links (Event and
   -- General: the trimmed addresses the route checked; the server sets each one's kind at read); the
   -- classes it names (no FK: the route checks each at write, reads join and drop a run gone); its event
@@ -2813,7 +2813,7 @@ CREATE TABLE announcements (
     OR (category = 'promo' AND target_location IS NOT NULL)),
   -- A button, an event, a package and classes are exclusive, and an open sign-up sits beside none of
   -- the last three. A button beside an open sign-up is the route's rule alone: rows posted before
-  -- M5.43 may hold both (designs/o-announce-signup.md D18), and they keep reading.
+  -- M5.46 may hold both (designs/o-announce-signup.md D18), and they keep reading.
   CONSTRAINT announcements_one_action_check CHECK (
     num_nonnulls(cta_kind, event_id, offer_package_key,
                  CASE WHEN cardinality(cohort_ids) > 0 THEN true END) <= 1

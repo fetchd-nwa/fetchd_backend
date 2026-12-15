@@ -31,7 +31,7 @@ import { pgTimestampToIso } from './pgTimestamp.js';
  * (omitted when NULL: rows posted before it, or a deleted staffer's). The family's live count
  * and her own sign-up are `toAnnouncementSignupStatusWire`, never cached.
  *
- * Items 115-121 (9.3.0-pre.11, M5.43; design `designs/o-announce-fixes.md` §5.3): both shapes carry
+ * Items 115-121 (9.3.0-pre.12, M5.46; design `designs/o-announce-fixes.md` §5.3): both shapes carry
  * the kind fields. `subtype` is OMITTED when the row has none; `links` when it has none (each
  * stored address goes out with the `kind` the server decides, `linkKindOf`); `runs` when none of
  * its classes is still live (the read joins them in start order and drops a run gone); `event`
@@ -100,13 +100,13 @@ export interface AnnouncementRowForWire {
   signupState: AnnouncementSignupColumn;
   /** Dogs; NULL = no limit. */
   signupCapacity: number | null;
-  /** The Type (M5.43); NULL = none. */
+  /** The Type (M5.46); NULL = none. */
   subtype: AnnouncementSubtype | null;
-  /** The stored addresses (M5.43), as the route trimmed and checked them; `[]` = none. */
+  /** The stored addresses (M5.46), as the route trimmed and checked them; `[]` = none. */
   links: string[];
-  /** Its classes still live, joined at read, in start order (M5.43); `[]` = none live. */
+  /** Its classes still live, joined at read, in start order (M5.46); `[]` = none live. */
   runs: AnnouncementRunRow[];
-  /** Its event, joined at read: live and not yet ended (M5.43); NULL = none to show. */
+  /** Its event, joined at read: live and not yet ended (M5.46); NULL = none to show. */
   event: AnnouncementEventRow | null;
 }
 
@@ -133,7 +133,7 @@ export interface AnnouncementEventRow {
 
 /**
  * The staff projection (`STAFF_ANNOUNCEMENT_PROJECTION`): the family's plus what only staff read,
- * and the stored kind targets raw (M5.43: `cohort_ids`, `event_id`).
+ * and the stored kind targets raw (M5.46: `cohort_ids`, `event_id`).
  */
 export interface StaffAnnouncementRowForWire extends AnnouncementRowForWire {
   isPinned: boolean;

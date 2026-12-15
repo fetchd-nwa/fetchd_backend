@@ -15,7 +15,7 @@ import { parseStep } from '../../src/db/migrate.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 
 /**
- * P-S2-2 and the step itself (items 115-121; design `designs/o-announce-fixes.md` §5.2, M-a): M5.43
+ * P-S2-2 and the step itself (items 115-121; design `designs/o-announce-fixes.md` §5.2, M-a): M5.46
  * gives `announcements` its Type, links, classes, event and package, with six CHECKs and the
  * event's FK. The step's bytes are replayed on a database holding announcements of every kind on
  * file, including the shapes only a pre-S2 write could leave (a button beside an open sign-up, a
@@ -34,7 +34,7 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 registerFixtureHooks();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const STEP = 'M5.43_announcement_actions.sql';
+const STEP = 'M5.46_announcement_actions.sql';
 const STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs11', STEP);
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 const FINGERPRINT_PATH = path.join(REPO_ROOT, 'scripts', 'db', 'fingerprint.sql');
@@ -144,16 +144,16 @@ function checkFailure(constraint: string): { constraint: string; code: string } 
   return { constraint, code: '23514' };
 }
 
-test("M5.43 runs inside the runner's transaction (no header directive) and names itself", () => {
+test("M5.46 runs inside the runner's transaction (no header directive) and names itself", () => {
   const parsed = parseStep(STEP, fs.readFileSync(STEP_PATH));
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
-  assert.equal(parsed.step.stepId, 'M5.43');
+  assert.equal(parsed.step.stepId, 'M5.46');
   assert.equal(parsed.step.directives.size, 0);
   assert.deepEqual(parsed.step.censusEmpty, []);
 });
 
 test(
-  "P-S2-2 M5.43 on a database holding announcements of every kind on file gives schema.sql's database exactly (fingerprint for fingerprint); every row passes and reads none; the CHECKs refuse two actions and an open sign-up beside an event or classes, and accept a closed one; the reverse gives back the base",
+  "P-S2-2 M5.46 on a database holding announcements of every kind on file gives schema.sql's database exactly (fingerprint for fingerprint); every row passes and reads none; the CHECKs refuse two actions and an open sign-up beside an event or classes, and accept a closed one; the reverse gives back the base",
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {

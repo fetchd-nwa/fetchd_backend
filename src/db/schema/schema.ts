@@ -1999,7 +1999,7 @@ export const announcements = pgTable("announcements", {
 	signupState: text("signup_state").$type<'none' | 'open' | 'closed'>().default('none').notNull(),
 	signupCapacity: integer("signup_capacity"),
 	createdByStaffId: uuid("created_by_staff_id"),
-	// M5.43 (items 115-121): the Type, the links (the trimmed addresses the route checked), the
+	// M5.46 (items 115-121): the Type, the links (the trimmed addresses the route checked), the
 	// classes named (no FK), the linked event, the package (S2B). `announcements_subtype_check`
 	// enforces the subtype's $type at the DB.
 	subtype: text().$type<AnnouncementSubtype>(),

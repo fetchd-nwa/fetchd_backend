@@ -106,16 +106,16 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * sign-up never does. Every `POST` stores who posted it (`created_by_staff_id`, D5). No money
  * moves (§2.8).
  *
- * **The notification (item 115, wire 9.3.0-pre.11; design `designs/o-announce-fixes.md` §4,
+ * **The notification (item 115, wire 9.3.0-pre.12; design `designs/o-announce-fixes.md` §4,
  * `lib/announcementPush.ts`).** In the write's own transaction: a `POST` queues one row per
  * family in its audience, held by the quiet hours unless its class is bypassed, and its 201
  * says what it queued (`push`); a `PATCH` rewrites or re-plans the rows still waiting, or
  * re-plans a post nothing of which has gone out before its own send time, and its 200 carries
  * `push` only then (or a closed post's zero answer); a `DELETE` cancels the rows still pending.
- * A replay answers its stored body, `push` included (a Post completed before 9.3.0-pre.11 has
+ * A replay answers its stored body, `push` included (a Post completed before 9.3.0-pre.12 has
  * none). The clock is read once per request (`now`), production's the host's.
  *
- * **One action and the kind fields (items 115-121, wire 9.3.0-pre.11, M5.43; design §5.1, §5.4).**
+ * **One action and the kind fields (items 115-121, wire 9.3.0-pre.12, M5.46; design §5.1, §5.4).**
  * Every new rule runs after the route's existing refusals (the parse, the sign-up-kind 400, the
  * replay peek, the button's catalog check, and the PATCH's 409s), so no answer a body got before
  * changes order, and a completed `Idempotency-Key` replays before any of them. Each runs in the
@@ -306,7 +306,7 @@ type PostBody = z.infer<typeof postBodySchema>;
 type PatchBody = z.infer<typeof patchBodySchema>;
 
 /**
- * A completed Post's stored answer: with `push` since 9.3.0-pre.11, without it when it completed
+ * A completed Post's stored answer: with `push` since 9.3.0-pre.12, without it when it completed
  * before (its replay is returned as stored, `PostStaffAnnouncementResponse`'s doc).
  */
 type StoredPostAnswer = StaffAnnouncementWire & { push?: AnnouncementPushSummary };

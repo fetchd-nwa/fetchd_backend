@@ -175,7 +175,7 @@ export type RecordAttemptFailureOutcome =
  * home campus is the post's, or it has none on file (treated as both campuses'); (c) it has a
  * live booking at the post's campus, `upcoming` or `payment-pending`, that overlaps today and
  * the next 7 days in Chicago (a stay that spans today counts; an enrolment counts by its meeting
- * rows, whose campus is the run's when the row has none); from S2 (M5.43): (d) it has a live
+ * rows, whose campus is the run's when the row has none); from S2 (M5.46): (d) it has a live
  * `upcoming` or `payment-pending` booking in a class the post names, at any date; (e) it has a
  * live RSVP to the event the post links.
  */

@@ -27,10 +27,10 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
  *   and every column, constraint, index, trigger, comment and grant of the two tables as born) →
  *   every row reads `none` → one sign-up → the CHECKs refuse → the reverse step → the base again.
  *
- * Since M5.43 (items 115-121) schema.sql is a step further on: its `announcements_one_action_check`
+ * Since M5.46 (items 115-121) schema.sql is a step further on: its `announcements_one_action_check`
  * reads `signup_state`, so this step's reverse would drop it too. The transaction first undoes
- * M5.43 (its header's reverse), and this step is checked against its own head: schema.sql less
- * M5.43's five columns (`headStructure`), its shapes read there.
+ * M5.46 (its header's reverse), and this step is checked against its own head: schema.sql less
+ * M5.46's five columns (`headStructure`), its shapes read there.
  *
  * Never `db:introspect` (it reads `.env`, which is production): the structure is
  * `scripts/schema-structure.ts`, the same check `db:dev:check` runs.
@@ -45,7 +45,7 @@ const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 
 const NEW_COLUMNS = ['signup_state', 'signup_capacity', 'created_by_staff_id'];
 
-/** M5.43's columns and its reverse (its header's): the later step, undone first. */
+/** M5.46's columns and its reverse (its header's): the later step, undone first. */
 const LATER_COLUMNS = ['subtype', 'links', 'cohort_ids', 'event_id', 'offer_package_key'];
 const LATER_REVERSE = `
   ALTER TABLE announcements
@@ -116,7 +116,7 @@ function schemaStructure(): SchemaStructure {
   return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 }
 
-/** schema.sql's structure less M5.43's columns: this step's head. */
+/** schema.sql's structure less M5.46's columns: this step's head. */
 function headStructure(): SchemaStructure {
   const born = schemaStructure();
   const tables = new Map(born.tables);
@@ -176,7 +176,7 @@ test(
   async () => {
     await inRolledBackTx(async (client) => {
       assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
-      // M5.43, the later step, undone: this step's head.
+      // M5.46, the later step, undone: this step's head.
       await client.query(LATER_REVERSE);
       const born = {
         announcements: await tableShape(client, 'announcements'),

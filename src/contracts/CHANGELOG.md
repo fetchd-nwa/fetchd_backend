@@ -12,7 +12,7 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.11] — 2026-12-13
+## [9.3.0-pre.12] — 2026-12-13
 
 ADDITIVE in shape, with narrowed staff announcement writes disclosed below. Her item 115 ("do announcements get a
 notification? if not, they should. also there should not be a button and a sign up button") and her items 116–121
@@ -47,9 +47,9 @@ landing. Migration M-a (`announcement_actions`) lands with S2's backend; main na
 - **Kept at a minor by build DECISIONS 619(4), as main DECISIONS 1488 rules.** `POST /staff/announcements` and
   `PATCH /staff/announcements/:id` answer 400 `announcement_action_refused`, and write nothing, when the write would
   leave an announcement holding two actions (a button, an open sign-up, an event, a package, classes), a button on
-  Urgent, or a new sign-up on Class. Before 9.3.0-pre.11 a button and a sign-up could sit together
+  Urgent, or a new sign-up on Class. Before 9.3.0-pre.12 a button and a sign-up could sit together
   (designs/o-announce-signup.md D18), a sign-up could be added on Class (D16), and a button was taken on Urgent.
-  **A staff portal tab loaded before 9.3.0-pre.11** can still send four of these, and each gets the 400 with nothing
+  **A staff portal tab loaded before 9.3.0-pre.12** can still send four of these, and each gets the 400 with nothing
   written: a Post with *Button in the app* and *Add sign-up* both set; a save that adds a sign-up to an announcement
   with a button, adds a button to one with an open sign-up, or reopens a closed sign-up beside a button; a Post or a
   save that adds a sign-up to a Class announcement; a save that changes the kind to Urgent while a button is set. That
@@ -58,7 +58,7 @@ landing. Migration M-a (`announcement_actions`) lands with S2's backend; main na
   save, answered 400 `bad_request` naming the field (for example `invalid body: run_ids: only Class and Urgent take
   classes`), nothing written: a kind change on an announcement holding a Type (`subtype`), links, classes or an
   event, or a change of its campus that leaves a class it holds at the other campus (`invalid body: run_ids: a class
-  is at the other campus`). Only the new composer writes those fields, so no save that worked before 9.3.0-pre.11 is
+  is at the other campus`). Only the new composer writes those fields, so no save that worked before 9.3.0-pre.12 is
   refused. Announcements already holding a button and a sign-up are not rewritten and still read (the app shows
   the sign-up); an edit that adds no action to such a row is accepted. A completed `Idempotency-Key` replays its stored answer before this check. The only caller is the
   staff portal, whose new composer lands with this version, back to back; 10.0.0 stays reserved (DECISIONS 558, 561).

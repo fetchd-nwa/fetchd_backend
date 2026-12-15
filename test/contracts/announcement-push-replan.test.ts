@@ -498,7 +498,7 @@ test(
       body: null,
       targetLocation: 'fayetteville',
       publishedAt: post.published_at,
-      // S2 (§4.6's targeting fields from S2, M5.43): no Type, no classes, no event.
+      // S2 (§4.6's targeting fields from S2, M5.46): no Type, no classes, no event.
       subtype: null,
       cohortIds: [],
       eventId: null,

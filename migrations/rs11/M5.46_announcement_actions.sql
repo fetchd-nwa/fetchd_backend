@@ -1,4 +1,4 @@
--- M5.43 (items 115-121, one action per announcement and the per-kind composer; wire 9.3.0-pre.11;
+-- M5.46 (items 115-121, one action per announcement and the per-kind composer; wire 9.3.0-pre.12;
 -- designs/o-announce-fixes.md §5.2, migration M-a). The id is a proposal: main names the M5 number at landing and
 -- renames this file and rs11-announcement-actions.test.ts together.
 -- An announcement gains its Type (`subtype`, Class and Urgent), its links (Event and General), the classes it

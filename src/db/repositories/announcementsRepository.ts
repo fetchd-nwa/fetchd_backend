@@ -38,7 +38,7 @@ import type { AnnouncementSubtype } from '../../contracts/wire.js';
  * `created_by_staff_id` to the staff one. The sign-up rows themselves are
  * `announcementSignupsRepository`'s, never cached.
  *
- * Items 115-121 (wire 9.3.0-pre.11, M5.43; design `designs/o-announce-fixes.md` §5.2, §5.3) add the
+ * Items 115-121 (wire 9.3.0-pre.12, M5.46; design `designs/o-announce-fixes.md` §5.2, §5.3) add the
  * kind fields to both projections: the Type and the links as stored, the classes and the event
  * JOINED at read (a live cohort with its class's name, in start order; a live event whose start
  * plus its length has not passed), so the family's cached read carries them (its validator requires
@@ -105,7 +105,7 @@ const ANNOUNCEMENTS_TTL_SEC = 300;
  * `signupState` and `signupCapacity` (item 66, §12 AM3): a list a process from
  * before them cached under the same generation's key during a deploy overlap is
  * refused and re-read, never served without its sign-up. Likewise the kind fields (items
- * 115-121, M5.43; design §5.3): a list cached without `subtype`, `links`, `runs` or `event` is a
+ * 115-121, M5.46; design §5.3): a list cached without `subtype`, `links`, `runs` or `event` is a
  * miss and re-read, never served without its classes or its event's Sign up.
  */
 const ANNOUNCEMENT_RUN_ROW_SCHEMA: z.ZodType<AnnouncementRunRow> = z.object({
@@ -204,7 +204,7 @@ export interface AnnouncementColumns {
   ctaTarget: string | null;
   signupState: AnnouncementRow['signupState'];
   signupCapacity: number | null;
-  /** M5.43: the Type, the links (trimmed, checked), the classes named and the linked event. */
+  /** M5.46: the Type, the links (trimmed, checked), the classes named and the linked event. */
   subtype: AnnouncementSubtype | null;
   links: string[];
   cohortIds: string[];

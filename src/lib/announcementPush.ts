@@ -44,7 +44,7 @@ import { URGENT_ANNOUNCEMENT_TRIGGER } from './pushPreferences.js';
  * keys (read-only, `settingsRegistry.ts`), and `rpt.events_enabled_flag` for an Event post
  * (read when rows are queued or re-planned, never at send).
  *
- * S2 (items 115-121, M5.43; §4.2 clauses d and e, §4.3's class by Type): the audience also takes
+ * S2 (items 115-121, M5.46; §4.2 clauses d and e, §4.3's class by Type): the audience also takes
  * every family in a class the post names and every family RSVP'd to the event it links; an
  * Urgent post's quiet class follows its Type; and a change of the Type, the classes or the event
  * re-plans as a change of the campus or the kind does.
@@ -59,7 +59,7 @@ export interface AnnouncementForPush {
   targetLocation: LocationKey | null;
   /** The row's `published_at` as Postgres or the wire spells it. */
   publishedAt: string;
-  /** S2 (M5.43): the Type, the classes it names (raw ids) and its linked event. */
+  /** S2 (M5.46): the Type, the classes it names (raw ids) and its linked event. */
   subtype: AnnouncementSubtype | null;
   cohortIds: readonly string[];
   eventId: string | null;
