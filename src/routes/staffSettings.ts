@@ -524,6 +524,8 @@ const WIRE_BODY_KEYS: Readonly<Record<TargetName, Record<string, true>>> = {
     max_text_length_chars: true,
     request_reply_window_hours: true,
     reply_signature_mode: true,
+    request_staff_reminder_hours: true,
+    request_expiry_hours: true,
   } satisfies Keys<SettingsPatchByDomain['msg']>,
   notif: {
     quiet_hours_start_time: true,
@@ -539,6 +541,8 @@ const WIRE_BODY_KEYS: Readonly<Record<TargetName, Record<string, true>>> = {
     reminder_channel_by_program: true,
     expiry_notice_channel: true,
     email_inflight_alarm_minutes: true,
+    lesson_second_reminder_lead_hours: true,
+    lesson_prep_text: true,
   } satisfies Keys<BodyOf<NotificationSettingsWire>>,
   pay: {
     card_attempts_max_count: true,

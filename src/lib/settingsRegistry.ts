@@ -1141,6 +1141,38 @@ const ENTRIES: readonly Entry[] = [
     value: TIME,
     inert: LIVE,
   },
+  // Item 103 Slice 2 (M5.83; wire 9.3.0-pre.81; designs/approval-system-103.md 5.4): the request clock
+  // (`lib/requestClock.ts` reads the two msg keys in the transaction) and the private lesson's reminders
+  // (`lib/enqueueBookingReminders.ts` reads the two notif keys). The prep line's 1-120 ceiling is the
+  // table's CHECK, whose 23514 the PATCH answers 422.
+  {
+    key: 'msg.request_staff_reminder_hours',
+    class: 'ops',
+    store: column('messaging_settings', 'request_staff_reminder_hours'),
+    value: between(1, 48),
+    inert: LIVE,
+  },
+  {
+    key: 'msg.request_expiry_hours',
+    class: 'ops',
+    store: column('messaging_settings', 'request_expiry_hours'),
+    value: between(24, 48),
+    inert: LIVE,
+  },
+  {
+    key: 'notif.lesson_second_reminder_lead_hours',
+    class: 'ops',
+    store: column('notification_settings', 'lesson_second_reminder_lead_hours'),
+    value: between(0, 12),
+    inert: LIVE,
+  },
+  {
+    key: 'notif.lesson_prep_text',
+    class: 'ops',
+    store: column('notification_settings', 'lesson_prep_text'),
+    value: { type: 'text' },
+    inert: LIVE,
+  },
 
   // pay — payment_settings (M1.13; §3.7)
   {

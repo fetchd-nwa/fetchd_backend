@@ -604,6 +604,9 @@ export const bookings = pgTable("bookings", {
 	overCapacity: boolean("over_capacity").default(false).notNull(),
 	overCapacityByStaffId: uuid("over_capacity_by_staff_id"),
 	classAttendance: classAttendanceMark("class_attendance"),
+	// M5.82 (item 103, Slice 2): the lesson an accepted move booked in this one's place; set exactly
+	// when `cancelled_by` is 'moved'.
+	movedToBookingId: uuid("moved_to_booking_id"),
 }, (table) => {
 	return {
 		cohortIdx: index("bookings_cohort_idx").using("btree", table.cohortId.asc().nullsLast().op("uuid_ops")),
@@ -671,6 +674,14 @@ export const bookings = pgTable("bookings", {
 		bookingsLessonAddressLessonCheck: check("bookings_lesson_address_lesson_check", sql`(lesson_address_line1 IS NULL) OR ((category = 'private-lesson'::service_category) AND (lesson_setting IS NOT NULL))`),
 		bookingsOverCapacityByCheck: check("bookings_over_capacity_by_check", sql`(over_capacity_by_staff_id IS NULL) OR over_capacity`),
 		bookingsClassAttendanceCheck: check("bookings_class_attendance_check", sql`(category = 'group-class'::service_category) OR (class_attendance IS NULL)`),
+		// M5.82 (item 103, Slice 2): 'moved' joins the cancel's who, and names where it moved to.
+		bookingsCancelledByCheck: check("bookings_cancelled_by_check", sql`cancelled_by = ANY (ARRAY['owner'::text, 'staff'::text, 'moved'::text])`),
+		bookingsMovedToCheck: check("bookings_moved_to_check", sql`(NOT (cancelled_by IS DISTINCT FROM 'moved'::text)) = (moved_to_booking_id IS NOT NULL)`),
+		bookingsMovedToBookingIdFkey: foreignKey({
+			columns: [table.movedToBookingId],
+			foreignColumns: [table.id],
+			name: "bookings_moved_to_booking_id_fkey"
+		}),
 	}
 });
 
@@ -719,6 +730,13 @@ export const pendingRequests = pgTable("pending_requests", {
 	staffNote: text("staff_note"),
 	closedBy: text("closed_by").$type<'school' | 'family' | 'clock'>(),
 	noticeSeq: integer("notice_seq").default(0).notNull(),
+	// M5.81 (item 103, Slice 2; wire 9.3.0-pre.81): the request clock and "move my lesson".
+	// `waiting_since` is server-only.
+	replyBy: timestamp("reply_by", { withTimezone: true, mode: 'string' }),
+	waitingSince: timestamp("waiting_since", { withTimezone: true, mode: 'string' }),
+	lapsedAt: timestamp("lapsed_at", { withTimezone: true, mode: 'string' }),
+	reschedulesBookingId: uuid("reschedules_booking_id"),
+	movePriceCents: integer("move_price_cents"),
 }, (table) => {
 	return {
 		ownerIdx: index("pending_requests_owner_idx").using("btree", table.ownerId.asc().nullsLast().op("uuid_ops")),
@@ -766,6 +784,18 @@ export const pendingRequests = pgTable("pending_requests", {
 		pendingRequestsCounterStateCheck: check("pending_requests_counter_state_check", sql`(countered_at IS NULL) OR (status <> 'submitted'::request_status)`),
 		pendingRequestsLessonTermsPairCheck: check("pending_requests_lesson_terms_pair_check", sql`(approved_scheduled_at IS NULL) = (approved_location IS NULL)`),
 		pendingRequestsApprovedAddressWholeCheck: check("pending_requests_approved_address_whole_check", sql`((approved_lesson_address_line1 IS NOT NULL) AND (approved_scheduled_at IS NOT NULL)) OR ((approved_lesson_address_line1 IS NULL) AND (approved_lesson_address_line2 IS NULL) AND (approved_lesson_address_city IS NULL) AND (approved_lesson_address_state IS NULL) AND (approved_lesson_address_zip IS NULL))`),
+		// M5.81 (item 103, Slice 2): one open move per lesson; the lapse tick's due read.
+		oneOpenMoveUidx: uniqueIndex("pending_requests_one_open_move_uidx").using("btree", table.reschedulesBookingId.asc().nullsLast().op("uuid_ops")).where(sql`((reschedules_booking_id IS NOT NULL) AND (status = ANY (ARRAY['submitted'::request_status, 'approved-awaiting-payment'::request_status])) AND (expired_at IS NULL))`),
+		replyByIdx: index("pending_requests_reply_by_idx").using("btree", table.replyBy.asc().nullsLast().op("timestamptz_ops")).where(sql`((reply_by IS NOT NULL) AND (status = ANY (ARRAY['submitted'::request_status, 'approved-awaiting-payment'::request_status])) AND (expired_at IS NULL))`),
+		pendingRequestsReschedulesBookingIdFkey: foreignKey({
+			columns: [table.reschedulesBookingId],
+			foreignColumns: [bookings.id],
+			name: "pending_requests_reschedules_booking_id_fkey"
+		}),
+		pendingRequestsMovePriceCentsCheck: check("pending_requests_move_price_cents_check", sql`move_price_cents > 0`),
+		pendingRequestsLapsedCheck: check("pending_requests_lapsed_check", sql`(lapsed_at IS NULL) OR ((status = 'cancelled'::request_status) AND (closed_by = 'clock'::text))`),
+		pendingRequestsMovePairCheck: check("pending_requests_move_pair_check", sql`(reschedules_booking_id IS NULL) = (move_price_cents IS NULL)`),
+		pendingRequestsMoveLessonCheck: check("pending_requests_move_lesson_check", sql`(reschedules_booking_id IS NULL) OR ((category = 'private-lesson'::service_category) AND (staff_preference IS NOT NULL) AND (staff_preference <> 'any'::text))`),
 	}
 });
 
@@ -1069,6 +1099,9 @@ export const messagingSettings = pgTable("messaging_settings", {
 	maxTextLengthChars: integer("max_text_length_chars").notNull(),
 	requestReplyWindowHours: integer("request_reply_window_hours").notNull(),
 	replySignatureMode: text("reply_signature_mode").default('staffer_first_name').notNull(),
+	// M5.83 (item 103, Slice 2): when a request turns late on the staff card, and when it runs out.
+	requestStaffReminderHours: integer("request_staff_reminder_hours").default(12).notNull(),
+	requestExpiryHours: integer("request_expiry_hours").default(48).notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	updatedByStaffId: uuid("updated_by_staff_id"),
 }, (table) => {
@@ -1106,6 +1139,9 @@ export const notificationSettings = pgTable("notification_settings", {
 	reminderChannelByProgram: jsonb("reminder_channel_by_program").notNull(),
 	expiryNoticeChannel: text("expiry_notice_channel").default('push_then_email').notNull(),
 	emailInflightAlarmMinutes: integer("email_inflight_alarm_minutes").default(5).notNull(),
+	// M5.83 (item 103, Slice 2): a private lesson's second reminder lead (0: none) and its prep line.
+	lessonSecondReminderLeadHours: integer("lesson_second_reminder_lead_hours").default(2).notNull(),
+	lessonPrepText: text("lesson_prep_text").default('Bring treats and a 6 ft leash.').notNull(),
 	updatedAt: timestamp("updated_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
 	updatedByStaffId: uuid("updated_by_staff_id"),
 }, (table) => {

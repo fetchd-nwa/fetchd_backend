@@ -11,6 +11,7 @@ import type {
 } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
 import { pool } from '../../src/db/pool.js';
+import { SETTINGS_REGISTRY } from '../../src/lib/settingsRegistry.js';
 import { registerSettingsRoute } from '../../src/routes/settings.js';
 import {
   SETTINGS_TARGETS,
@@ -1236,3 +1237,90 @@ test(
     }
   },
 );
+
+// ── Item 103 Slice 2: the request clock's and the lesson reminders' four settings (B19) ──────
+
+describe('B19: the four item 103 Slice 2 keys are LIVE, read back, and refuse out-of-range values 422', SKIP_WHEN_NO_DB, () => {
+  test('each key is registered LIVE (no setting_inert), ops class, on its own column', () => {
+    const keys = [
+      ['msg.request_staff_reminder_hours', 'messaging_settings', 'request_staff_reminder_hours'],
+      ['msg.request_expiry_hours', 'messaging_settings', 'request_expiry_hours'],
+      ['notif.lesson_second_reminder_lead_hours', 'notification_settings', 'lesson_second_reminder_lead_hours'],
+      ['notif.lesson_prep_text', 'notification_settings', 'lesson_prep_text'],
+    ] as const;
+    for (const [key, table, column] of keys) {
+      const entry = SETTINGS_REGISTRY.find((e) => e.key === key);
+      assert.ok(entry !== undefined, `${key} is registered`);
+      assert.equal(entry.inert, false, `${key} is LIVE`);
+      assert.equal(entry.class, 'ops', key);
+      assert.deepEqual(entry.store, { kind: 'column', table, column }, key);
+    }
+  });
+
+  test('the seeds read back: 12, 48, 2 and the prep line; a trainer (ops) edits each in range', async () => {
+    try {
+      const msg = (await appAs(TRAINER).inject({ method: 'GET', url: '/staff/settings/msg' })).json<
+        SettingsWireByDomain['msg']
+      >();
+      assert.equal(msg.request_staff_reminder_hours, 12);
+      assert.equal(msg.request_expiry_hours, 48);
+      const notif = (await appAs(TRAINER).inject({ method: 'GET', url: '/staff/settings/notif' })).json<
+        SettingsWireByDomain['notif']
+      >();
+      assert.equal(notif.lesson_second_reminder_lead_hours, 2);
+      assert.equal(notif.lesson_prep_text, 'Bring treats and a 6 ft leash.');
+
+      const m = await patch(appAs(TRAINER), '/staff/settings/msg', {
+        request_staff_reminder_hours: 48,
+        request_expiry_hours: 24,
+      });
+      assert.equal(m.statusCode, 200, m.body);
+      assert.equal(m.json<SettingsWireByDomain['msg']>().request_staff_reminder_hours, 48);
+      assert.equal(m.json<SettingsWireByDomain['msg']>().request_expiry_hours, 24);
+      const n = await patch(appAs(TRAINER), '/staff/settings/notif', {
+        lesson_second_reminder_lead_hours: 0,
+        lesson_prep_text: 'x'.repeat(120),
+      });
+      assert.equal(n.statusCode, 200, n.body);
+      assert.equal(n.json<SettingsWireByDomain['notif']>().lesson_second_reminder_lead_hours, 0);
+      assert.equal(n.json<SettingsWireByDomain['notif']>().lesson_prep_text, 'x'.repeat(120));
+    } finally {
+      await setRaw(
+        sql`UPDATE messaging_settings SET request_staff_reminder_hours = 12, request_expiry_hours = 48, updated_by_staff_id = NULL`,
+      );
+      await setRaw(
+        sql`UPDATE notification_settings SET lesson_second_reminder_lead_hours = 2, lesson_prep_text = 'Bring treats and a 6 ft leash.', updated_by_staff_id = NULL`,
+      );
+    }
+  });
+
+  test('49, 23, 13 and a 121-character prep line are each 422 invalid_payload, and nothing is written', async () => {
+    const cases: Array<[string, string, Record<string, unknown>]> = [
+      ['reminder 49', '/staff/settings/msg', { request_staff_reminder_hours: 49 }],
+      ['reminder 0', '/staff/settings/msg', { request_staff_reminder_hours: 0 }],
+      ['expiry 23', '/staff/settings/msg', { request_expiry_hours: 23 }],
+      ['expiry 49', '/staff/settings/msg', { request_expiry_hours: 49 }],
+      ['lead 13', '/staff/settings/notif', { lesson_second_reminder_lead_hours: 13 }],
+      ['a 121-character prep line', '/staff/settings/notif', { lesson_prep_text: 'x'.repeat(121) }],
+      ['an empty prep line', '/staff/settings/notif', { lesson_prep_text: '' }],
+    ];
+    const wrong: string[] = [];
+    for (const [name, url, body] of cases) {
+      const res = await patch(appAs(SHANTI), url, body);
+      const code = res.statusCode === 422 ? res.json<ErrorBody>().error.code : `${res.statusCode}`;
+      if (code !== 'invalid_payload') wrong.push(`${name}: ${res.statusCode} ${res.body}`);
+    }
+    assert.deepEqual(wrong, []);
+    const msg = (await appAs(TRAINER).inject({ method: 'GET', url: '/staff/settings/msg' })).json<
+      SettingsWireByDomain['msg']
+    >();
+    assert.deepEqual([msg.request_staff_reminder_hours, msg.request_expiry_hours], [12, 48]);
+    const notif = (await appAs(TRAINER).inject({ method: 'GET', url: '/staff/settings/notif' })).json<
+      SettingsWireByDomain['notif']
+    >();
+    assert.deepEqual(
+      [notif.lesson_second_reminder_lead_hours, notif.lesson_prep_text],
+      [2, 'Bring treats and a 6 ft leash.'],
+    );
+  });
+});

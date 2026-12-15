@@ -157,6 +157,8 @@ const postRequestBodySchema = z
     lesson_setting: z.enum(['home', 'public']).optional(),
     // 9.3.0-pre.2 (her #45): its place, private-lesson only and with lesson_setting.
     lesson_address: lessonAddressBodySchema.optional(),
+    // 9.3.0-pre.81 (item 103 Slice 2): a move of this booked private lesson of hers.
+    reschedules_booking_id: uuidId().optional(),
   })
   .strict();
 

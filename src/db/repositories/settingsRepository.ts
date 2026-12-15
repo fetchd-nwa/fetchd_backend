@@ -69,6 +69,23 @@ import type { SettingsTable } from '../../lib/settingsRegistry.js';
 
 type Runner = Tx | typeof db;
 
+/** Item 103 Slice 2: the request clock's three hours (`requestClockSettings`). */
+export interface RequestClockSettings {
+  /** `msg.request_staff_reminder_hours` (R): a request waits this long before the staff card turns late. */
+  reminderHours: number;
+  /** `msg.request_expiry_hours` (E): her request stays open this long. */
+  expiryHours: number;
+  /** `notif.lesson_second_reminder_lead_hours` (L): a move closes this long before its lesson. */
+  leadHours: number;
+}
+
+/** Item 103 Slice 2: a private lesson's reminders (`lessonReminderSettings`). */
+export interface LessonReminderSettings {
+  /** 0: no second reminder. */
+  leadHours: number;
+  prepText: string;
+}
+
 /** `time` → `HH:MM` (the column has no seconds in any seed or PATCH). */
 function hhmm(value: string): string {
   return value.slice(0, 5);
@@ -298,6 +315,8 @@ export const settingsRepository = {
       max_text_length_chars: r.maxTextLengthChars,
       request_reply_window_hours: r.requestReplyWindowHours,
       reply_signature_mode: r.replySignatureMode as MessagingSettingsWire['reply_signature_mode'],
+      request_staff_reminder_hours: r.requestStaffReminderHours,
+      request_expiry_hours: r.requestExpiryHours,
       school_default_responder_first_name: firstName(defaultName),
       school_backup_responder_first_name: firstName(backupName),
       ...audit(r),
@@ -340,8 +359,49 @@ export const settingsRepository = {
       expiry_notice_channel:
         r.expiryNoticeChannel as NotificationSettingsWire['expiry_notice_channel'],
       email_inflight_alarm_minutes: r.emailInflightAlarmMinutes,
+      lesson_second_reminder_lead_hours: r.lessonSecondReminderLeadHours,
+      lesson_prep_text: r.lessonPrepText,
       ...audit(r),
     };
+  },
+
+  /**
+   * Item 103 Slice 2 (designs/approval-system-103.md R5.1.5): what the request clock reads, in the
+   * caller's transaction: `msg.request_staff_reminder_hours` (R, when the staff card turns late),
+   * `msg.request_expiry_hours` (E, how long her request stays open) and
+   * `notif.lesson_second_reminder_lead_hours` (L, a move closes this long before its lesson).
+   */
+  async requestClockSettings(runner: Runner = db): Promise<RequestClockSettings> {
+    const [m] = await runner
+      .select({
+        reminderHours: messagingSettings.requestStaffReminderHours,
+        expiryHours: messagingSettings.requestExpiryHours,
+      })
+      .from(messagingSettings)
+      .limit(1);
+    const [n] = await runner
+      .select({ leadHours: notificationSettings.lessonSecondReminderLeadHours })
+      .from(notificationSettings)
+      .limit(1);
+    const msg = seeded(m, 'messaging_settings', 'M1.11');
+    const notif = seeded(n, 'notification_settings', 'M1.12');
+    return { reminderHours: msg.reminderHours, expiryHours: msg.expiryHours, leadHours: notif.leadHours };
+  },
+
+  /**
+   * Item 103 Slice 2: a private lesson's reminders, in the caller's transaction: the second
+   * reminder's lead (`notif.lesson_second_reminder_lead_hours`; 0: none) and the prep line both end with.
+   */
+  async lessonReminderSettings(runner: Runner = db): Promise<LessonReminderSettings> {
+    const [row] = await runner
+      .select({
+        leadHours: notificationSettings.lessonSecondReminderLeadHours,
+        prepText: notificationSettings.lessonPrepText,
+      })
+      .from(notificationSettings)
+      .limit(1);
+    const r = seeded(row, 'notification_settings', 'M1.12');
+    return { leadHours: r.leadHours, prepText: r.prepText };
   },
 
   /** Every `payment_settings` row, key then scope order. */
