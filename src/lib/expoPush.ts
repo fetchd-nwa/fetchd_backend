@@ -61,6 +61,16 @@ export interface ExpoPushClient {
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
 /**
+ * The most messages one request to Expo may carry: 100 (Expo's push documentation, read
+ * 2026-12-13 for item 115, AN-32). A larger request is refused whole, so a caller with more
+ * sends them in chunks of this size (`dispatchPushes` in `workers/scheduler.ts`). Expo's other
+ * documented limits, not enforced here: 600 notifications a second per project (beyond it,
+ * HTTP 429 `TOO_MANY_REQUESTS`, which asks for a retry with backoff; this client never
+ * retries) and a payload of at most 4 KiB per message.
+ */
+export const EXPO_PUSH_MAX_PER_REQUEST = 100;
+
+/**
  * Every call to Expo is aborted after this long, the body read included (A1 D8, which
  * carries P31's design §2.9 timeout into P45). A stalled Expo then costs a staff reply's
  * push at most 10 s, and the shutdown that drains in-flight pushes is bounded by it (A2

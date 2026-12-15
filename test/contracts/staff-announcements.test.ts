@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import type {
+  AnnouncementPushSummary,
   AnnouncementWire,
   DeleteStaffAnnouncementResponse,
   StaffAnnouncementWire,
 } from '../../src/contracts/wire.js';
+import type { Principal } from '../../src/auth/principal.js';
 import { db } from '../../src/db/client.js';
 import { announcementsCacheKey } from '../../src/db/repositories/announcementsRepository.js';
 import { invalidatePattern } from '../../src/lib/cache.js';
@@ -17,9 +19,17 @@ import {
   type AlarmTransport,
 } from '../../src/lib/observability.js';
 import { redis } from '../../src/redis.js';
+import { registerStaffAnnouncementsRoute } from '../../src/routes/staffAnnouncements.js';
 import { buildApp } from '../../src/server.js';
 import { FIXTURE_IDS } from './_fixture.js';
-import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+import {
+  FIXTURE_MANAGER_PRINCIPAL,
+  FIXTURE_OWNER_ROLE_PRINCIPAL,
+  FIXTURE_STAFF_PRINCIPAL,
+  SKIP_WHEN_NO_DB,
+  makeContractApp,
+  registerFixtureHooks,
+} from './_harness.js';
 
 /**
  * Staff create, read, edit and delete announcements (item 82; design
@@ -127,6 +137,10 @@ async function familyRead(): Promise<AnnouncementWire[]> {
   return res.json() as AnnouncementWire[];
 }
 
+/**
+ * A post by Amber, answered as the row the staff list holds: the 201's `push` (item 115, what
+ * the post queued; a create answer only, never on a read) is asserted present and set aside.
+ */
 async function create(payload: Record<string, unknown> = {}): Promise<StaffAnnouncementWire> {
   const res = await post(AMBER, {
     category: 'team',
@@ -135,7 +149,25 @@ async function create(payload: Record<string, unknown> = {}): Promise<StaffAnnou
     ...payload,
   });
   assert.equal(res.statusCode, 201, res.body);
-  return res.json() as StaffAnnouncementWire;
+  return withoutPush(res.json() as StaffAnnouncementWire & { push?: AnnouncementPushSummary });
+}
+
+/** A 201's row without its `push`, which it must carry. */
+function withoutPush(
+  answer: StaffAnnouncementWire & { push?: AnnouncementPushSummary },
+): StaffAnnouncementWire {
+  assert.equal(typeof answer.push, 'object', 'the 201 says what the post queued (`push`)');
+  return without(answer, 'push') as unknown as StaffAnnouncementWire;
+}
+
+/**
+ * A staff app for `principal` whose clock is `now`: the route's `now` option (the form of
+ * `src/routes/bookings.ts`'s), so the instant a post is stamped with is the test's own.
+ */
+function staffAppAt(principal: Principal, now: () => Date): ReturnType<typeof makeContractApp>['app'] {
+  const { app, authenticate } = makeContractApp(principal);
+  registerStaffAnnouncementsRoute(app, { authenticate, now });
+  return app;
 }
 
 function errorCode(res: Answer): string | undefined {
@@ -144,14 +176,6 @@ function errorCode(res: Answer): string | undefined {
 
 async function generation(): Promise<number> {
   return Number((await redis.get(GENERATION_KEY)) ?? '0');
-}
-
-/** The database's clock, which stamps `published_at` (the host's may drift from it). */
-async function dbClock(): Promise<number> {
-  const { rows } = await db.execute<{ ms: number }>(
-    sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS ms`,
-  );
-  return Number((rows[0] as { ms: number }).ms);
 }
 
 async function announcementCount(): Promise<number> {
@@ -188,38 +212,75 @@ function familyShape(row: StaffAnnouncementWire): Record<string, unknown> {
 // ---- SA1 ----------------------------------------------------------------------------------
 
 test(
-  'SA1 every staff role posts (201); staff read the row with target_location and is_pinned; a Fayetteville family reads every one, campus labelled',
+  'SA1 every staff role posts (201), stamped published_at and created_at with the route’s one instant; staff read the row with target_location and is_pinned; a Fayetteville family reads every one, campus labelled',
   SKIP_WHEN_NO_DB,
   async () => {
-    const from = await dbClock();
-    const holiday = await post(SHANTHI, {
+    // Each post's own instant, held by the route's clock (never the database's `now()`): Tue 12
+    // Jan 2027, 14:00, 14:01 and 14:02 CST, outside the quiet hours.
+    const instants = {
+      holiday: new Date('2027-01-12T20:00:00.125Z'),
+      social: new Date('2027-01-12T20:01:00.250Z'),
+      closure: new Date('2027-01-12T20:02:00.375Z'),
+    };
+    const postAt = async (
+      principal: Principal,
+      at: Date,
+      payload: Record<string, unknown>,
+    ): Promise<Answer> => {
+      const app = staffAppAt(principal, () => at);
+      try {
+        return await app.inject({
+          method: 'POST',
+          url: '/staff/announcements',
+          headers: { 'idempotency-key': randomUUID() },
+          payload,
+        });
+      } finally {
+        await app.close();
+      }
+    };
+    const holiday = await postAt(FIXTURE_OWNER_ROLE_PRINCIPAL, instants.holiday, {
       category: 'team',
       title: 'Holiday hours',
       body: 'Closed 24–25 Dec.',
       target_location: null,
       is_pinned: true,
     });
-    const social = await post(AMBER, {
+    const social = await postAt(FIXTURE_MANAGER_PRINCIPAL, instants.social, {
       category: 'event',
       title: 'Puppy social Saturday',
       target_location: 'fayetteville',
     });
-    const closure = await post(TRAINER, {
+    const closure = await postAt(FIXTURE_STAFF_PRINCIPAL, instants.closure, {
       category: 'urgent',
       title: 'Bentonville closed Fri 11 Dec (ice)',
       target_location: 'bentonville',
     });
-    const to = await dbClock();
 
     for (const res of [holiday, social, closure]) assert.equal(res.statusCode, 201, res.body);
-    const rows = [holiday, social, closure].map((r) => r.json() as StaffAnnouncementWire);
+    const answers = [holiday, social, closure].map(
+      (r) => r.json() as StaffAnnouncementWire & { push?: AnnouncementPushSummary },
+    );
+    // One instant per post, the route's: `published_at` and `created_at` both (§4.1, r3.2 · L2).
+    assert.deepStrictEqual(
+      answers.map((answer) => [answer.published_at, answer.created_at]),
+      [instants.holiday, instants.social, instants.closure].map((at) => [
+        at.toISOString(),
+        at.toISOString(),
+      ]),
+      'published and created at the route’s instant, never the database’s now()',
+    );
+    // By day nothing is held; an Event post queues nothing while events are off (the seed).
+    assert.deepStrictEqual(
+      answers.map((answer) => answer.push && { held: answer.push.held_until, off: answer.push.events_off }),
+      [
+        { held: null, off: false },
+        { held: null, off: true },
+        { held: null, off: false },
+      ],
+    );
+    const rows = answers.map(withoutPush);
     const [h, s, c] = rows as [StaffAnnouncementWire, StaffAnnouncementWire, StaffAnnouncementWire];
-
-    for (const row of rows) {
-      assert.equal(row.published_at, row.created_at, 'a post publishes when it is created');
-      const at = Date.parse(row.published_at);
-      assert.ok(at >= from - 1000 && at <= to + 1000, `published_at ${row.published_at} is now`);
-    }
     const times = { published_at: h.published_at, created_at: h.created_at };
     assert.deepStrictEqual(h, {
       id: h.id,

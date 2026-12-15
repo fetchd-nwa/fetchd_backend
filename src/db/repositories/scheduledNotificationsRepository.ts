@@ -1,8 +1,9 @@
-import { and, asc, eq, isNotNull, isNull, like, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, like, lte, sql, type SQL } from 'drizzle-orm';
 import { db } from '../client.js';
-import { scheduledNotifications } from '../schema/schema.js';
+import { scheduledNotifications, type LocationKey } from '../schema/schema.js';
 import type { Tx } from '../tx.js';
 import type { NotificationDeepLinkKind } from '../../lib/notificationWire.js';
+import { pgTimestampToIso } from '../../lib/pgTimestamp.js';
 
 /** Polymorphic runner — pool for pre/post-tx reads, Tx for in-mutation work. */
 type Runner = Tx | typeof db;
@@ -163,6 +164,81 @@ export const LAST_ERROR_MAX_CHARS = 2_000;
 export type RecordAttemptFailureOutcome =
   | { outcome: 'gone' }
   | { outcome: 'recorded'; attempts: number; parked: boolean };
+
+// ---- an announcement's notification (item 115; design o-announce-fixes §4.1, §4.2, §4.6) ----
+
+/**
+ * Who an announcement reaches (§4.2, S1's clauses a–c), at the clock it was computed for. A
+ * family is in it when its owner row is live, it holds a `device_tokens` row (live OR expired:
+ * it has turned notifications on in the app at least once, so it keeps its bell row; the push
+ * goes only to live tokens, `deliverOne`), and any of: (a) the post is for both campuses;
+ * (b) the family's home campus is the post's, or it has none on file (treated as both
+ * campuses'); (c) it has a live booking at the post's campus, `upcoming` or
+ * `payment-pending`, that overlaps today and the next 7 days in Chicago (a stay that spans
+ * today counts; an enrolment counts by its meeting rows, whose campus is the run's when the
+ * row has none).
+ */
+export interface AnnouncementAudience {
+  /** The post's campus; `null` = both campuses. */
+  target: LocationKey | null;
+  /** Midnight starting today in Chicago. */
+  today0: Date;
+  /** Midnight starting the 8th day after today in Chicago (the window's open end). */
+  window1: Date;
+}
+
+/** The audience predicate over `owners o` (one copy, for the Post's insert and the re-plan). */
+function announcementAudienceWhere(audience: AnnouncementAudience): SQL {
+  const target = audience.target;
+  const today0 = audience.today0.toISOString();
+  const window1 = audience.window1.toISOString();
+  return sql`o.expired_at IS NULL
+    AND EXISTS (SELECT 1 FROM device_tokens t WHERE t.owner_id = o.id)
+    AND (
+      ${target}::text IS NULL
+      OR (o.location = ${target}::text OR o.location IS NULL)
+      OR EXISTS (
+        SELECT 1 FROM bookings b LEFT JOIN cohorts c ON c.id = b.cohort_id
+         WHERE b.owner_id = o.id
+           AND b.expired_at IS NULL
+           AND b.status IN ('upcoming', 'payment-pending')
+           AND COALESCE(b.location, c.location) = ${target}::text
+           AND COALESCE(b.dropoff_at, b.scheduled_at) < ${window1}::timestamptz
+           AND COALESCE(b.pickup_at, b.scheduled_at) >= ${today0}::timestamptz
+      )
+    )`;
+}
+
+/** Every key of one announcement's rows: `announcement:<id>:<ownerId>`. */
+export function announcementDedupePrefix(announcementId: string): string {
+  return `announcement:${announcementId}:`;
+}
+
+/** What one announcement's queue rows are writing. */
+export interface AnnouncementQueueWrite {
+  announcementId: string;
+  /** `announcement`, or `announcement-urgent` for an Urgent post. */
+  trigger: string;
+  scheduledFor: Date;
+  title: string;
+  body: string;
+  /** `deepLinkToPath({kind: 'announcement', id})`. */
+  deepLinkPath: string;
+}
+
+/**
+ * The facts about one announcement's rows a re-plan decides by (§4.6). `waiting` counts the
+ * rows still waiting (`pending` and not parked); `waitingAt` is their `scheduled_for` (every
+ * write of a post's rows sets one instant; null when none waits); `anySent` and `anyFailed`
+ * are about every row of the post (`anyFailed`: a parked row, or one cancelled after it
+ * parked).
+ */
+export interface AnnouncementQueueFacts {
+  waiting: number;
+  waitingAt: string | null;
+  anySent: boolean;
+  anyFailed: boolean;
+}
 
 export const scheduledNotificationsRepository = {
   /**
@@ -417,6 +493,135 @@ export const scheduledNotificationsRepository = {
     return rows.flatMap((r) =>
       r.dedupeKey === null ? [] : [{ ownerId: r.ownerId, dedupeKey: r.dedupeKey }],
     );
+  },
+
+  /**
+   * A new announcement's notification (item 115, §4.1): one `pending` row per family in the
+   * audience, in ONE set-based statement inside the Post's transaction — the sibling of
+   * `enqueueIdempotent` with the same columns, the same key discipline and the same conflict
+   * rule (`ON CONFLICT (dedupe_key) DO NOTHING`, R19), one round trip instead of one per family.
+   * Answers the number of rows it inserted (a replay of the Post never reaches here; the key
+   * makes a second enqueue a no-op anyway).
+   */
+  async enqueueAnnouncementAudience(
+    tx: Tx,
+    write: AnnouncementQueueWrite & { audience: AnnouncementAudience },
+  ): Promise<number> {
+    const result = await tx.execute(sql`
+      INSERT INTO scheduled_notifications
+        (owner_id, type, trigger, dedupe_key, scheduled_for, status, title, body,
+         deep_link_path, deep_link_kind, deep_link_id)
+      SELECT o.id, 'announcement', ${write.trigger},
+             ${announcementDedupePrefix(write.announcementId)} || o.id::text,
+             ${write.scheduledFor.toISOString()}::timestamptz, 'pending', ${write.title},
+             ${write.body}, ${write.deepLinkPath}, 'announcement', ${write.announcementId}::uuid
+        FROM owners o
+       WHERE ${announcementAudienceWhere(write.audience)}
+      ON CONFLICT (dedupe_key) DO NOTHING
+      RETURNING owner_id`);
+    return result.rows.length;
+  },
+
+  /**
+   * The facts a re-plan decides by, over every row of one announcement (§4.6): read under the
+   * route's `lockAnnouncement`, before the re-plan (its gates) and after it (its answer). On
+   * READ COMMITTED each read sees what the tick committed before it began.
+   */
+  async announcementQueueFacts(tx: Tx, announcementId: string): Promise<AnnouncementQueueFacts> {
+    const result = await tx.execute(sql`
+      SELECT count(*) FILTER (WHERE status = 'pending' AND failed_at IS NULL)::int AS waiting,
+             (min(scheduled_for) FILTER (WHERE status = 'pending' AND failed_at IS NULL))::text
+               AS waiting_at,
+             COALESCE(bool_or(status = 'sent'), false) AS any_sent,
+             COALESCE(bool_or(failed_at IS NOT NULL), false) AS any_failed
+        FROM scheduled_notifications
+       WHERE dedupe_key LIKE ${`${announcementDedupePrefix(announcementId)}%`}`);
+    const row = result.rows[0] as
+      | { waiting: number; waiting_at: string | null; any_sent: boolean; any_failed: boolean }
+      | undefined;
+    if (row === undefined) throw new Error('announcementQueueFacts: an aggregate returned no row');
+    return {
+      waiting: row.waiting,
+      waitingAt: row.waiting_at === null ? null : pgTimestampToIso(row.waiting_at),
+      anySent: row.any_sent,
+      anyFailed: row.any_failed,
+    };
+  },
+
+  /**
+   * The words-only re-plan (§4.6, r3 · L3): new words on this announcement's `pending` rows,
+   * the parked ones included (their `failed_at` and `attempts` untouched, so they stay parked,
+   * and a human who clears one later sends the current words). Nothing else moves: not the
+   * audience, the trigger or the time. A row the tick holds is waited on and, once sent, skipped
+   * (READ COMMITTED re-checks `status`). Answers the number of rows rewritten.
+   */
+  async rewriteAnnouncementWords(
+    tx: Tx,
+    args: { announcementId: string; title: string; body: string },
+  ): Promise<number> {
+    const updated = await tx
+      .update(scheduledNotifications)
+      .set({ title: args.title, body: args.body })
+      .where(
+        and(
+          like(scheduledNotifications.dedupeKey, `${announcementDedupePrefix(args.announcementId)}%`),
+          eq(scheduledNotifications.status, 'pending'),
+        ),
+      )
+      .returning({ id: scheduledNotifications.id });
+    return updated.length;
+  },
+
+  /**
+   * The audience re-plan (§4.6 steps 2–3): `audience` is the new audience A′ at the PATCH's
+   * clock (`null` = nobody: an Event post while events are off). Computed once, then:
+   *   2. the families now out have their `pending` rows cancelled (a parked one included);
+   *   3. the families in are upserted: a family newly in gets a row; a family moved out and
+   *      back has its cancelled row revived (the key is not partial, so an insert alone would
+   *      do nothing; a revive is a fresh intent and un-parks, as `revivePendingByDedupeKey`
+   *      does); a family still in has its words, trigger and time rewritten, and a parked row
+   *      of it keeps `failed_at` and `attempts` (still parked). A `sent` row is never touched.
+   * Each statement waits on a row the tick holds and re-checks `status` on the committed
+   * version (READ COMMITTED), so a row sent meanwhile is skipped.
+   */
+  async replanAnnouncementAudience(
+    tx: Tx,
+    write: AnnouncementQueueWrite & { audience: AnnouncementAudience | null },
+  ): Promise<void> {
+    let ids: string[] = [];
+    if (write.audience !== null) {
+      const found = await tx.execute(
+        sql`SELECT o.id FROM owners o WHERE ${announcementAudienceWhere(write.audience)}`,
+      );
+      ids = (found.rows as Array<{ id: string }>).map((row) => row.id);
+    }
+    const prefix = announcementDedupePrefix(write.announcementId);
+    await tx.execute(sql`
+      UPDATE scheduled_notifications SET status = 'cancelled'
+       WHERE dedupe_key LIKE ${`${prefix}%`}
+         AND status = 'pending'
+         AND owner_id <> ALL(${sql.param(ids)}::uuid[])`);
+    if (ids.length === 0) return;
+    await tx.execute(sql`
+      INSERT INTO scheduled_notifications
+        (owner_id, type, trigger, dedupe_key, scheduled_for, status, title, body,
+         deep_link_path, deep_link_kind, deep_link_id)
+      SELECT o.id, 'announcement', ${write.trigger}, ${prefix} || o.id::text,
+             ${write.scheduledFor.toISOString()}::timestamptz, 'pending', ${write.title},
+             ${write.body}, ${write.deepLinkPath}, 'announcement', ${write.announcementId}::uuid
+        FROM owners o
+       WHERE o.id = ANY(${sql.param(ids)}::uuid[])
+      ON CONFLICT (dedupe_key) DO UPDATE SET
+        status = 'pending',
+        title = EXCLUDED.title,
+        body = EXCLUDED.body,
+        trigger = EXCLUDED.trigger,
+        scheduled_for = EXCLUDED.scheduled_for,
+        failed_at = CASE WHEN scheduled_notifications.status = 'cancelled' THEN NULL
+                         ELSE scheduled_notifications.failed_at END,
+        attempts = CASE WHEN scheduled_notifications.status = 'cancelled' THEN 0
+                        ELSE scheduled_notifications.attempts END
+      WHERE scheduled_notifications.status IN ('pending', 'cancelled')`);
   },
 
   /**

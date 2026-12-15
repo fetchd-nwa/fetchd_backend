@@ -7,11 +7,14 @@ import {
   type AuthRouteOptions,
 } from '../auth/plugin.js';
 import type {
+  AnnouncementPushSummary,
   DeleteStaffAnnouncementResponse,
   GetStaffAnnouncementsQuery,
   PatchStaffAnnouncementRequest,
+  PatchStaffAnnouncementResponse,
   PatchStaffAnnouncementSignupInput,
   PostStaffAnnouncementRequest,
+  PostStaffAnnouncementResponse,
   StaffAnnouncementCtaInput,
   StaffAnnouncementSignupInput,
   StaffAnnouncementSignupListWire,
@@ -34,6 +37,11 @@ import { groupClassesRepository } from '../db/repositories/groupClassesRepositor
 import { groupClassKey, LOCATION_SLUGS } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import {
+  cancelAnnouncementPush,
+  queueAnnouncementPush,
+  replanAnnouncementPush,
+} from '../lib/announcementPush.js';
+import {
   toStaffAnnouncementSignupListWire,
   toStaffAnnouncementWire,
 } from '../lib/announcementWire.js';
@@ -54,7 +62,9 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * Any staff role (§2.1, D1): an announcement moves no money. The guard is a preHandler,
  * so a family is 403 before anything she sent is read.
  *
- * - **Create** inserts with `published_at = created_at = now()` and no `deep_link_path`
+ * - **Create** inserts with `published_at = created_at =` the route's one clock reading (item
+ *   115: the injected `now`, never the database's `now()`, so the push's hold and the post's own
+ *   send time are one instant) and no `deep_link_path`
  *   (staff never write one: the app opens it as a raw path). Title and button text are
  *   trimmed, and blank when only spaces and zero-width characters are left (400); a message
  *   like that is stored as no message. No text holds a control character (400). A button is
@@ -91,6 +101,15 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * changes the family read's `signup`, so it bumps the cache like any other write; a family's
  * sign-up never does. Every `POST` stores who posted it (`created_by_staff_id`, D5). No money
  * moves (§2.8).
+ *
+ * **The notification (item 115, wire 9.3.0-pre.11; design `designs/o-announce-fixes.md` §4,
+ * `lib/announcementPush.ts`).** In the write's own transaction: a `POST` queues one row per
+ * family in its audience, held by the quiet hours unless its class is bypassed, and its 201
+ * says what it queued (`push`); a `PATCH` rewrites or re-plans the rows still waiting, or
+ * re-plans a post nothing of which has gone out before its own send time, and its 200 carries
+ * `push` only then (or a closed post's zero answer); a `DELETE` cancels the rows still pending.
+ * A replay answers its stored body, `push` included (a Post completed before 9.3.0-pre.11 has
+ * none). The clock is read once per request (`now`), production's the host's.
  */
 
 const STAFF_ANNOUNCEMENT_CATEGORIES = ['urgent', 'team', 'class', 'event', 'promo'] as const;
@@ -229,11 +248,27 @@ export type PatchStaffAnnouncementSignupConformance = Expect<
 type PostBody = z.infer<typeof postBodySchema>;
 type PatchBody = z.infer<typeof patchBodySchema>;
 
+/**
+ * A completed Post's stored answer: with `push` since 9.3.0-pre.11, without it when it completed
+ * before (its replay is returned as stored, `PostStaffAnnouncementResponse`'s doc).
+ */
+type StoredPostAnswer = StaffAnnouncementWire & { push?: AnnouncementPushSummary };
+
+export interface StaffAnnouncementsRouteOptions extends AuthRouteOptions {
+  /**
+   * The clock (item 115, design §4.1 "one instant"): read ONCE per write, for the Post's
+   * `published_at` and `created_at`, its audience's window and its hold, and the PATCH's
+   * gates. A test pins it; production reads the host's (`() => new Date()`).
+   */
+  now?: () => Date;
+}
+
 export function registerStaffAnnouncementsRoute(
   app: FastifyInstance,
-  opts: AuthRouteOptions = {},
+  opts: StaffAnnouncementsRouteOptions = {},
 ): void {
   const authHook = resolveAuthHook(opts);
+  const nowFactory = opts.now ?? (() => new Date());
 
   // --- GET /staff/announcements?state= -------------------------------------------------
   app.get(
@@ -275,17 +310,18 @@ export function registerStaffAnnouncementsRoute(
   app.post(
     '/staff/announcements',
     { preHandler: [authHook, requireStaff] },
-    async (request, reply): Promise<StaffAnnouncementWire> => {
+    async (request, reply): Promise<PostStaffAnnouncementResponse | StaffAnnouncementWire> => {
       const principal = requirePrincipal(request);
       const body = parseOrThrow(postBodySchema, request.body, 'body');
       if (body.signup !== undefined) assertSignupKind(body.category, null);
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       const endpoint = 'POST /staff/announcements';
       const requestHash = hashRequestBody(body);
+      const now = nowFactory();
 
       // A retry of a post that went through answers what it answered, before the button is
       // checked against a catalog that may have changed since (a staff claim names no owner).
-      const replay = await peekCompletedIdempotency<StaffAnnouncementWire>(
+      const replay = await peekCompletedIdempotency<StoredPostAnswer>(
         idempotencyKey,
         endpoint,
         requestHash,
@@ -299,7 +335,7 @@ export function registerStaffAnnouncementsRoute(
 
       // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
       // (INCR ann:gen, then unlink ann:v*; design §2.5), which keysToInvalidate cannot express.
-      const outcome = await withMutation<StaffAnnouncementWire>(
+      const outcome = await withMutation<StoredPostAnswer>(
         {
           principal,
           idempotencyKey,
@@ -310,9 +346,14 @@ export function registerStaffAnnouncementsRoute(
         async (tx) => {
           const row = await announcementsRepository.insertTx(
             tx,
-            columnsOfPost(body, staffIdOf(principal)),
+            columnsOfPost(body, staffIdOf(principal), now),
           );
-          return { status: 201, body: toStaffAnnouncementWire(row, undefined) };
+          const push = await queueAnnouncementPush(tx, row, now);
+          const answer: PostStaffAnnouncementResponse = {
+            ...toStaffAnnouncementWire(row, undefined),
+            push,
+          };
+          return { status: 201, body: answer };
         },
       );
       reply.code(outcome.status);
@@ -324,17 +365,18 @@ export function registerStaffAnnouncementsRoute(
   app.patch(
     '/staff/announcements/:id',
     { preHandler: [authHook, requireStaff] },
-    async (request): Promise<StaffAnnouncementWire> => {
+    async (request): Promise<PatchStaffAnnouncementResponse> => {
       const principal = requirePrincipal(request);
       const { id } = parseOrThrow(idParamSchema, request.params, 'path');
       const body = parseOrThrow(patchBodySchema, request.body, 'body');
       const idempotencyKey = requireIdempotencyKey(request.headers['idempotency-key']);
       const endpoint = 'PATCH /staff/announcements/:id';
       const requestHash = hashRequestBody({ id, ...body });
+      const now = nowFactory();
 
       // As POST: a retry of an edit that went through answers what it answered, before the
       // button is checked against the catalog.
-      const replay = await peekCompletedIdempotency<StaffAnnouncementWire>(
+      const replay = await peekCompletedIdempotency<PatchStaffAnnouncementResponse>(
         idempotencyKey,
         endpoint,
         requestHash,
@@ -345,7 +387,7 @@ export function registerStaffAnnouncementsRoute(
 
       // cache-noop (for the lint): this write's cache is invalidated by postCommit's bumpAnnouncements
       // (INCR ann:gen, then unlink ann:v*; design §2.5), which keysToInvalidate cannot express.
-      const outcome = await withMutation<StaffAnnouncementWire>(
+      const outcome = await withMutation<PatchStaffAnnouncementResponse>(
         {
           principal,
           idempotencyKey,
@@ -374,8 +416,11 @@ export function registerStaffAnnouncementsRoute(
             ...signup,
           });
           if (row === undefined) throw notEditable();
+          // Item 115 (§4.6): the rows still waiting follow the edit, under the lock above.
+          const push = await replanAnnouncementPush(tx, { stored: locked, merged: row, now });
           const counts = await announcementSignupsRepository.countsByAnnouncementIds([id], tx);
-          return { status: 200, body: toStaffAnnouncementWire(row, counts.get(id)) };
+          const wire = toStaffAnnouncementWire(row, counts.get(id));
+          return { status: 200, body: push === undefined ? wire : { ...wire, push } };
         },
       );
       return outcome.body;
@@ -408,6 +453,9 @@ export function registerStaffAnnouncementsRoute(
           if (removed === undefined) {
             throw new ApiError('not_found', `announcement ${id} not found`);
           }
+          // Item 115 (§4.6): its notifications still pending are cancelled; those sent keep
+          // their bell rows. A second DELETE finds nothing pending.
+          await cancelAnnouncementPush(tx, id);
           return {
             status: 200,
             body: { id: removed.id, removed_at: pgTimestampToIso(removed.removedAt) },
@@ -579,7 +627,7 @@ function ctaColumns(
   return { ctaLabel: cta.label, ctaKind: cta.kind, ctaTarget: cta.target };
 }
 
-function columnsOfPost(body: PostBody, staffId: string): AnnouncementInsert {
+function columnsOfPost(body: PostBody, staffId: string, now: Date): AnnouncementInsert {
   const columns: AnnouncementColumns = {
     category: body.category,
     title: body.title,
@@ -590,7 +638,9 @@ function columnsOfPost(body: PostBody, staffId: string): AnnouncementInsert {
     signupState: body.signup?.state ?? 'none',
     signupCapacity: body.signup?.capacity ?? null,
   };
-  return { ...columns, createdByStaffId: staffId };
+  // One instant (item 115, §4.1): a post publishes when it is created, at the route's clock.
+  const at = now.toISOString();
+  return { ...columns, createdByStaffId: staffId, publishedAt: at, createdAt: at };
 }
 
 /** Only the keys sent: a key absent is a column left as it is (SA4). */

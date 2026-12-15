@@ -224,6 +224,16 @@ const LIVE = false as const;
 const STORED: Inertness = { kind: 'stored' };
 const storedUntil = (note: string): Inertness => ({ kind: 'stored', note });
 
+/**
+ * The three quiet-hours keys (item 115, design o-announce-fixes §4.3): the announcement push
+ * reads them when it queues a post's notification, and they stay read-only. A setting that
+ * gains a reader needs a ceiling in the same unit (TRAPS, "a setting that gains a reader");
+ * a value nobody can edit needs none, so editing them waits for one.
+ */
+const QUIET_HOURS_READ_ONLY: Inertness = storedUntil(
+  'read by announcement pushes (item 115); editing waits for a ceiling',
+);
+
 // The 11-02 re-cut (plan.json P01 deferred_arms): keys the design reads in v1
 // whose reader lands in a later unit. Each is un-inerted by the unit named.
 const UNTIL_P06: Inertness = {
@@ -1097,21 +1107,21 @@ const ENTRIES: readonly Entry[] = [
     store: column('notification_settings', 'quiet_hours_bypass_types'),
     // The wire's QuietHoursClass: a notification type, or 'closure' / 'staff-reply'.
     value: { type: 'enum-list', values: QUIET_HOURS_CLASSES },
-    inert: STORED,
+    inert: QUIET_HOURS_READ_ONLY,
   },
   {
     key: 'notif.quiet_hours_end_time',
     class: 'ops',
     store: column('notification_settings', 'quiet_hours_end_time'),
     value: TIME,
-    inert: STORED,
+    inert: QUIET_HOURS_READ_ONLY,
   },
   {
     key: 'notif.quiet_hours_start_time',
     class: 'ops',
     store: column('notification_settings', 'quiet_hours_start_time'),
     value: TIME,
-    inert: STORED,
+    inert: QUIET_HOURS_READ_ONLY,
   },
   {
     key: 'notif.reminder_channel_by_program',

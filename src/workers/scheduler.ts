@@ -19,6 +19,7 @@ import {
 import { withActor, type Tx } from '../db/tx.js';
 import {
   defaultExpoPushClient,
+  EXPO_PUSH_MAX_PER_REQUEST,
   type ExpoPushClient,
   type ExpoPushMessage,
   type ExpoPushTicket,
@@ -752,7 +753,9 @@ async function deliverOne(
   // preference" means "notify") — only an owner who turned pushes off or muted
   // this category gets zero messages.
   const prefs = await ownersRepository.findPushPrefs(tx, row.ownerId);
-  if (prefs !== undefined && shouldSkipPush(row.type, prefs)) {
+  // The trigger rides along for the one type whose category it decides (item 115): an
+  // announcement reads `announcements`, an Urgent one (`announcement-urgent`) `urgent-updates`.
+  if (prefs !== undefined && shouldSkipPush(row.type, prefs, row.trigger)) {
     return { notificationId: inserted.id, pushMessages: [] };
   }
 
@@ -799,19 +802,36 @@ async function feedRowDogIds(tx: Tx, row: ScheduledNotificationRow): Promise<str
 }
 
 /**
- * Best-effort batch dispatch. A throw from `sendBatch` (transport
- * failure) downgrades to a warn log + counts the batch as all-errored.
- * Per-ticket errors are counted but don't bubble; DB is the source of
- * truth and the owner already has the in-app feed entry.
+ * Best-effort batch dispatch, in chunks of `EXPO_PUSH_MAX_PER_REQUEST` (item 115, design
+ * `o-announce-fixes.md` §4.7): Expo refuses a request above its limit whole, and one tick can
+ * carry 50 rows × every phone of each family (50 families × 3 phones is 150). One `sendBatch`
+ * per chunk, each in its own try/catch: a throw from one (transport failure, HTTP 429 or 5xx)
+ * downgrades to a warn log and counts THAT chunk's messages as errors, and the next chunk still
+ * goes. Per-ticket errors are counted but don't bubble; DB is the source of truth and the owner
+ * already has the in-app feed entry.
  */
 async function dispatchPushes(
   expoPush: ExpoPushClient,
   messages: ExpoPushMessage[],
   log: WorkerLogger,
 ): Promise<{ pushTicketsOk: number; pushTicketsError: number }> {
-  if (messages.length === 0) {
-    return { pushTicketsOk: 0, pushTicketsError: 0 };
+  let pushTicketsOk = 0;
+  let pushTicketsError = 0;
+  for (let start = 0; start < messages.length; start += EXPO_PUSH_MAX_PER_REQUEST) {
+    const chunk = messages.slice(start, start + EXPO_PUSH_MAX_PER_REQUEST);
+    const counted = await dispatchChunk(expoPush, chunk, log);
+    pushTicketsOk += counted.pushTicketsOk;
+    pushTicketsError += counted.pushTicketsError;
   }
+  return { pushTicketsOk, pushTicketsError };
+}
+
+/** One request to Expo (at most `EXPO_PUSH_MAX_PER_REQUEST` messages); never throws. */
+async function dispatchChunk(
+  expoPush: ExpoPushClient,
+  messages: ExpoPushMessage[],
+  log: WorkerLogger,
+): Promise<{ pushTicketsOk: number; pushTicketsError: number }> {
   let tickets: ExpoPushTicket[];
   try {
     tickets = await expoPush.sendBatch(messages);

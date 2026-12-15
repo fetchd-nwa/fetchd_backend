@@ -149,9 +149,18 @@ export interface AnnouncementColumns {
   signupCapacity: number | null;
 }
 
-/** A post: the columns, and who posted it (item 66). */
+/**
+ * A post: the columns, who posted it (item 66), and the instant it was posted (item 115,
+ * design o-announce-fixes §4.1 "one instant"): the route reads its clock once and writes that
+ * instant as both `published_at` and `created_at`, so the hold its push computed from it is the
+ * one a later edit reads back from `published_at`. Never the database's `now()`.
+ */
 export interface AnnouncementInsert extends AnnouncementColumns {
   createdByStaffId: string;
+  /** ISO-8601 instant. */
+  publishedAt: string;
+  /** ISO-8601 instant; the same as `publishedAt` (a post publishes when it is created). */
+  createdAt: string;
 }
 
 /** An edit: only the columns named change. Who posted it never does. */
@@ -237,7 +246,7 @@ export const announcementsRepository = {
     return row;
   },
 
-  /** A new announcement, published now (`published_at`, `created_at` default `now()`). */
+  /** A new announcement, published at the instant the route stamped (`publishedAt`, `createdAt`). */
   async insertTx(tx: Tx, columns: AnnouncementInsert): Promise<StaffAnnouncementRow> {
     const [row] = await tx
       .insert(announcements)

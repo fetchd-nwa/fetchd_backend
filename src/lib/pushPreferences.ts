@@ -17,13 +17,18 @@ import type { NotificationType } from '../contracts/wire.js';
  * The account screen exposes six per-category push toggles — the mobile
  * `NotificationCategoryKey` union (mobile/src/types/user.ts), rendered by
  * `NotificationCategoryPanel`: booking-confirmations, booking-reminders,
- * report-cards, session-photos, urgent-updates, announcements. Three of them
- * gate a scheduled type the worker actually pushes today, so `PUSH_TYPE_CATEGORY`
- * below is total over exactly the push-capable scheduled types and no others —
- * `Record<PushCapableType, …>` is what enforces that, so adding an arm to the
- * union without a category is a compile error rather than a silent ungated push.
+ * report-cards, session-photos, urgent-updates, announcements. Four of them
+ * gate a scheduled type the worker actually pushes today (`announcements` since
+ * item 115), so `PUSH_TYPE_CATEGORY` below is total over exactly the push-capable
+ * scheduled types and no others — `Record<PushCapableType, …>` is what enforces
+ * that, so adding an arm to the union without a category is a compile error
+ * rather than a silent ungated push.
  */
-type PushCategoryKey = 'booking-confirmations' | 'booking-reminders' | 'urgent-updates';
+type PushCategoryKey =
+  | 'booking-confirmations'
+  | 'booking-reminders'
+  | 'urgent-updates'
+  | 'announcements';
 
 /**
  * The notification types a per-category toggle governs. Every other arm of
@@ -65,7 +70,17 @@ type PushCapableType =
   // or took an answer back, and nobody answered one in time. An unmapped type would push past
   // her own switch.
   | 'request-declined'
-  | 'request-expired';
+  | 'request-expired'
+  // Item 115 (design o-announce-fixes §4.4): a staff announcement, one row per family. Its
+  // category is `announcements`, except an Urgent post's (trigger `announcement-urgent`),
+  // which reads `urgent-updates`: see `categoryOf`.
+  | 'announcement';
+
+/**
+ * The trigger an Urgent announcement's row carries (`lib/announcementPush.ts` writes it): the
+ * one trigger that moves its type to another category.
+ */
+export const URGENT_ANNOUNCEMENT_TRIGGER = 'announcement-urgent';
 
 const PUSH_TYPE_CATEGORY: Record<PushCapableType, PushCategoryKey> = {
   'booking-confirmed': 'booking-confirmations',
@@ -86,6 +101,7 @@ const PUSH_TYPE_CATEGORY: Record<PushCapableType, PushCategoryKey> = {
   'request-approved': 'urgent-updates',
   'request-declined': 'urgent-updates',
   'request-expired': 'booking-confirmations',
+  announcement: 'announcements',
 };
 
 const PUSH_CAPABLE_TYPES: ReadonlySet<string> = new Set(Object.keys(PUSH_TYPE_CATEGORY));
@@ -117,11 +133,26 @@ function categoryMuted(categories: unknown, category: PushCategoryKey): boolean 
 }
 
 /**
- * Should the scheduler SKIP the push for this delivery? Pure — no DB, no clock.
- * The feed INSERT has already happened by the time this is consulted.
+ * The category one delivery belongs to: its type's, except an Urgent announcement
+ * (`announcement-urgent`), which an owner mutes with *Urgent updates*, not *Announcements*
+ * (item 115, §4.4): a closure reaches the family that muted the school's news.
  */
-export function shouldSkipPush(type: NotificationType, prefs: OwnerPushPrefs): boolean {
+function categoryOf(type: PushCapableType, trigger: string | undefined): PushCategoryKey {
+  if (type === 'announcement' && trigger === URGENT_ANNOUNCEMENT_TRIGGER) return 'urgent-updates';
+  return PUSH_TYPE_CATEGORY[type];
+}
+
+/**
+ * Should the scheduler SKIP the push for this delivery? Pure — no DB, no clock.
+ * The feed INSERT has already happened by the time this is consulted. `trigger`
+ * is the queued row's (`deliverOne` passes it); only an announcement reads it.
+ */
+export function shouldSkipPush(
+  type: NotificationType,
+  prefs: OwnerPushPrefs,
+  trigger?: string,
+): boolean {
   if (prefs.pushNotificationsEnabled === false) return true;
   if (!isPushCapable(type)) return false;
-  return categoryMuted(prefs.pushNotificationCategories, PUSH_TYPE_CATEGORY[type]);
+  return categoryMuted(prefs.pushNotificationCategories, categoryOf(type, trigger));
 }
