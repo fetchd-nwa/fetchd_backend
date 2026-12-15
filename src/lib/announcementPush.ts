@@ -2,6 +2,7 @@ import {
   deepLinkToPath,
   type AnnouncementCategory,
   type AnnouncementPushSummary,
+  type AnnouncementSubtype,
   type NotificationSettingsWire,
   type QuietHoursClass,
 } from '../contracts/wire.js';
@@ -42,6 +43,11 @@ import { URGENT_ANNOUNCEMENT_TRIGGER } from './pushPreferences.js';
  * The settings are read in the write's transaction: `notification_settings`' three quiet-hours
  * keys (read-only, `settingsRegistry.ts`), and `rpt.events_enabled_flag` for an Event post
  * (read when rows are queued or re-planned, never at send).
+ *
+ * S2 (items 115-121, M5.43; §4.2 clauses d and e, §4.3's class by Type): the audience also takes
+ * every family in a class the post names and every family RSVP'd to the event it links; an
+ * Urgent post's quiet class follows its Type; and a change of the Type, the classes or the event
+ * re-plans as a change of the campus or the kind does.
  */
 
 /** The parts of an announcement row the push reads. */
@@ -53,6 +59,10 @@ export interface AnnouncementForPush {
   targetLocation: LocationKey | null;
   /** The row's `published_at` as Postgres or the wire spells it. */
   publishedAt: string;
+  /** S2 (M5.43): the Type, the classes it names (raw ids) and its linked event. */
+  subtype: AnnouncementSubtype | null;
+  cohortIds: readonly string[];
+  eventId: string | null;
 }
 
 /** The three quiet-hours keys (`notification_settings`). */
@@ -69,15 +79,21 @@ export function announcementTrigger(category: AnnouncementCategory): string {
 }
 
 /**
- * The quiet class (`QuietHoursClass`) of a post, by kind (§4.3; S1 has no Types, so every Urgent
- * is the no-Type row): an Urgent post is a closure message, `'closure'`, which the seed's bypass
- * list sends at once (SM NOTIF-07); every other kind is a staff broadcast, `'announcement'`,
- * which the seed holds until the quiet hours end (NOTIF-49). An Event post too (Q3 (i)'s
- * default): its class does not depend on `rpt.events_enabled_flag`, which only empties its
- * audience.
+ * The quiet class (`QuietHoursClass`) of a post, by kind and Type (§4.3, r2 · M8): an Urgent post
+ * typed *Closure*, or with no Type (posted before S2), is a closure message, `'closure'`, which
+ * the seed's bypass list sends at once (SM NOTIF-07); an Urgent *Cancellation* too (Q3 (ii)'s
+ * default: her item 119 calls Urgent "cancellation mainly", NOTIF-64 says enrolled families are
+ * told at once). An Urgent *Schedule change* or *Other*, and every other kind, is a staff
+ * broadcast, `'announcement'`, which the seed holds until the quiet hours end (NOTIF-49). An
+ * Event post too (Q3 (i)'s default): its class does not depend on `rpt.events_enabled_flag`,
+ * which only empties its audience.
  */
-export function announcementQuietClass(category: AnnouncementCategory): QuietHoursClass {
-  return category === 'urgent' ? 'closure' : 'announcement';
+export function announcementQuietClass(
+  category: AnnouncementCategory,
+  subtype: AnnouncementSubtype | null = null,
+): QuietHoursClass {
+  if (category !== 'urgent') return 'announcement';
+  return subtype === 'schedule-change' || subtype === 'other' ? 'announcement' : 'closure';
 }
 
 function classWaits(quiet: QuietHours, cls: QuietHoursClass): boolean {
@@ -138,16 +154,21 @@ export function announcementSendTime(
 
 // ---- §4.2: the audience's window ----------------------------------------------------------
 
-/** The audience at `now` (§4.2): `today0` is today's Chicago midnight, `window1` eight days on. */
+/**
+ * The audience of a post at `now` (§4.2): `today0` is today's Chicago midnight, `window1` eight
+ * days on; S2's clauses read the classes the post names (d) and the event it links (e).
+ */
 export function announcementAudienceAt(
-  target: LocationKey | null,
+  post: Pick<AnnouncementForPush, 'targetLocation' | 'cohortIds' | 'eventId'>,
   now: Date,
 ): AnnouncementAudience {
   const today = bucketToChicagoDate(now);
   return {
-    target,
+    target: post.targetLocation,
     today0: chicagoWallTimeToUtc(today, 0, 0),
     window1: chicagoWallTimeToUtc(addCalendarDays(today, 8), 0, 0),
+    cohortIds: [...post.cohortIds],
+    eventId: post.eventId,
   };
 }
 
@@ -249,17 +270,39 @@ export async function queueAnnouncementPush(
     return { families: 0, held_until: null, events_off: true };
   }
   const quiet = await settingsRepository.notification(tx);
-  const scheduledFor = sendTimeFor(now, quiet, announcementQuietClass(post.category));
+  const scheduledFor = sendTimeFor(now, quiet, quietClassOf(post));
   const families = await scheduledNotificationsRepository.enqueueAnnouncementAudience(tx, {
     ...queueWrite(post, scheduledFor),
-    audience: announcementAudienceAt(post.targetLocation, now),
+    audience: announcementAudienceAt(post, now),
   });
   return { families, held_until: heldUntil(scheduledFor, now), events_off: false };
 }
 
-/** The fields whose change re-plans the audience (S1's two; S2 adds its kind fields). */
+/** A post's quiet class (§4.3), by its kind and its Type. */
+function quietClassOf(post: Pick<AnnouncementForPush, 'category' | 'subtype'>): QuietHoursClass {
+  return announcementQuietClass(post.category, post.subtype);
+}
+
+/** The same classes, whatever their order (the audience reads them as a set). */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((id) => right.has(id));
+}
+
+/**
+ * The fields whose change re-plans the audience (§4.6): the campus and the kind (S1), and from S2
+ * the Type, the classes and the event. A field changes only when the merged value differs from
+ * the stored one; the classes are compared as a set (a reorder reaches no other family).
+ */
 function targetingChanged(stored: AnnouncementForPush, merged: AnnouncementForPush): boolean {
-  return stored.category !== merged.category || stored.targetLocation !== merged.targetLocation;
+  return (
+    stored.category !== merged.category ||
+    stored.targetLocation !== merged.targetLocation ||
+    stored.subtype !== merged.subtype ||
+    !sameIds(stored.cohortIds, merged.cohortIds) ||
+    stored.eventId !== merged.eventId
+  );
 }
 
 /**
@@ -301,8 +344,8 @@ export async function runAnnouncementReplan(
   if (before.waiting > 0) {
     if (!targeting) return rewriteWords(tx, merged, now);
     const quiet = await settingsRepository.notification(tx);
-    const storedClass = announcementQuietClass(stored.category);
-    const mergedClass = announcementQuietClass(merged.category);
+    const storedClass = quietClassOf(stored);
+    const mergedClass = quietClassOf(merged);
     // The class unchanged: the waiting rows keep their own time (every write of a post's rows
     // sets one instant). Changed (a kind change across 'closure' / 'announcement'): §4.3 at
     // the PATCH's clock.
@@ -320,8 +363,8 @@ export async function runAnnouncementReplan(
   // send time `H` has not come: the audience branch, rows due at `H` (now, when the merged
   // kind sends at once).
   const quiet = await settingsRepository.notification(tx);
-  const storedClass = announcementQuietClass(stored.category);
-  const mergedClass = announcementQuietClass(merged.category);
+  const storedClass = quietClassOf(stored);
+  const mergedClass = quietClassOf(merged);
   if (!before.anySent && !before.anyFailed) {
     const sendTime = announcementSendTime(
       pgTimestampToDate(stored.publishedAt),
@@ -379,7 +422,7 @@ async function replanAudience(
   const off = await eventsOff(tx, merged.category);
   await scheduledNotificationsRepository.replanAnnouncementAudience(tx, {
     ...queueWrite(merged, sendAt),
-    audience: off ? null : announcementAudienceAt(merged.targetLocation, now),
+    audience: off ? null : announcementAudienceAt(merged, now),
   });
   const after = await scheduledNotificationsRepository.announcementQueueFacts(tx, merged.id);
   if (after.waiting === 0 && after.anySent) return undefined;

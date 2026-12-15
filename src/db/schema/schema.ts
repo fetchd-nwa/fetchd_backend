@@ -1,7 +1,7 @@
 import { pgTable, text, doublePrecision, boolean, timestamp, uniqueIndex, foreignKey, unique, uuid, jsonb, index, check, date, integer, smallint, bigint, primaryKey, pgView, pgEnum, numeric, time } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import type { NotificationDeepLinkKind } from "../../lib/notificationWire.js"
-import type { ClassTutorialWire, CreditTier } from "../../contracts/wire.js"
+import type { AnnouncementSubtype, ClassTutorialWire, CreditTier } from "../../contracts/wire.js"
 
 export const announcementCategory = pgEnum("announcement_category", ['urgent', 'team', 'class', 'event', 'promo', 'report'])
 export const bookingMode = pgEnum("booking_mode", ['school', 'daycare'])
@@ -1999,6 +1999,14 @@ export const announcements = pgTable("announcements", {
 	signupState: text("signup_state").$type<'none' | 'open' | 'closed'>().default('none').notNull(),
 	signupCapacity: integer("signup_capacity"),
 	createdByStaffId: uuid("created_by_staff_id"),
+	// M5.43 (items 115-121): the Type, the links (the trimmed addresses the route checked), the
+	// classes named (no FK), the linked event, the package (S2B). `announcements_subtype_check`
+	// enforces the subtype's $type at the DB.
+	subtype: text().$type<AnnouncementSubtype>(),
+	links: jsonb().$type<string[]>().default([]).notNull(),
+	cohortIds: uuid("cohort_ids").array().default([]).notNull(),
+	eventId: uuid("event_id"),
+	offerPackageKey: text("offer_package_key"),
 }, (table) => {
 	return {
 		announcementsTargetLocationFkey: foreignKey({
@@ -2016,6 +2024,17 @@ export const announcements = pgTable("announcements", {
 		announcementsSignupStateCheck: check("announcements_signup_state_check", sql`signup_state = ANY (ARRAY['none'::text, 'open'::text, 'closed'::text])`),
 		announcementsSignupCapacityCheck: check("announcements_signup_capacity_check", sql`(signup_capacity IS NULL) OR ((signup_capacity >= 1) AND (signup_capacity <= 500) AND (signup_state <> 'none'::text))`),
 		announcementsSignupKindCheck: check("announcements_signup_kind_check", sql`(signup_state = 'none'::text) OR ((category = ANY (ARRAY['class'::announcement_category, 'event'::announcement_category])) AND (deep_link_path IS NULL))`),
+		announcementsEventIdFkey: foreignKey({
+			columns: [table.eventId],
+			foreignColumns: [events.id],
+			name: "announcements_event_id_fkey"
+		}).onDelete("set null"),
+		announcementsSubtypeCheck: check("announcements_subtype_check", sql`(subtype IS NULL) OR ((category = 'class'::announcement_category) AND (subtype = ANY (ARRAY['new-class'::text, 'schedule-change'::text, 'cancelled'::text, 'general-update'::text]))) OR ((category = 'urgent'::announcement_category) AND (subtype = ANY (ARRAY['cancelled'::text, 'closure'::text, 'schedule-change'::text, 'other'::text])))`),
+		announcementsLinksCheck: check("announcements_links_check", sql`(jsonb_typeof(links) = 'array'::text) AND (jsonb_array_length(links) <= 3) AND ((jsonb_array_length(links) = 0) OR (category = ANY (ARRAY['event'::announcement_category, 'team'::announcement_category])))`),
+		announcementsRunsCheck: check("announcements_runs_check", sql`(cardinality(cohort_ids) <= 10) AND ((cardinality(cohort_ids) = 0) OR (category = ANY (ARRAY['class'::announcement_category, 'urgent'::announcement_category])))`),
+		announcementsEventCheck: check("announcements_event_check", sql`(event_id IS NULL) OR (category = 'event'::announcement_category)`),
+		announcementsOfferCheck: check("announcements_offer_check", sql`(offer_package_key IS NULL) OR ((category = 'promo'::announcement_category) AND (target_location IS NOT NULL))`),
+		announcementsOneActionCheck: check("announcements_one_action_check", sql`(num_nonnulls(cta_kind, event_id, offer_package_key, CASE WHEN (cardinality(cohort_ids) > 0) THEN true ELSE NULL::boolean END) <= 1) AND ((signup_state <> 'open'::text) OR ((event_id IS NULL) AND (offer_package_key IS NULL) AND (cardinality(cohort_ids) = 0)))`),
 	}
 });
 

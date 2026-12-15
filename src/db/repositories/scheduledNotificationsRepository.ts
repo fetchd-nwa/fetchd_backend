@@ -168,15 +168,16 @@ export type RecordAttemptFailureOutcome =
 // ---- an announcement's notification (item 115; design o-announce-fixes §4.1, §4.2, §4.6) ----
 
 /**
- * Who an announcement reaches (§4.2, S1's clauses a–c), at the clock it was computed for. A
- * family is in it when its owner row is live, it holds a `device_tokens` row (live OR expired:
- * it has turned notifications on in the app at least once, so it keeps its bell row; the push
- * goes only to live tokens, `deliverOne`), and any of: (a) the post is for both campuses;
- * (b) the family's home campus is the post's, or it has none on file (treated as both
- * campuses'); (c) it has a live booking at the post's campus, `upcoming` or
- * `payment-pending`, that overlaps today and the next 7 days in Chicago (a stay that spans
- * today counts; an enrolment counts by its meeting rows, whose campus is the run's when the
- * row has none).
+ * Who an announcement reaches (§4.2), at the clock it was computed for. A family is in it when
+ * its owner row is live, it holds a `device_tokens` row (live OR expired: it has turned
+ * notifications on in the app at least once, so it keeps its bell row; the push goes only to
+ * live tokens, `deliverOne`), and any of: (a) the post is for both campuses; (b) the family's
+ * home campus is the post's, or it has none on file (treated as both campuses'); (c) it has a
+ * live booking at the post's campus, `upcoming` or `payment-pending`, that overlaps today and
+ * the next 7 days in Chicago (a stay that spans today counts; an enrolment counts by its meeting
+ * rows, whose campus is the run's when the row has none); from S2 (M5.43): (d) it has a live
+ * `upcoming` or `payment-pending` booking in a class the post names, at any date; (e) it has a
+ * live RSVP to the event the post links.
  */
 export interface AnnouncementAudience {
   /** The post's campus; `null` = both campuses. */
@@ -185,6 +186,10 @@ export interface AnnouncementAudience {
   today0: Date;
   /** Midnight starting the 8th day after today in Chicago (the window's open end). */
   window1: Date;
+  /** The classes (cohort ids) the post names, as stored; `[]` = none (clause d). */
+  cohortIds: readonly string[];
+  /** The event the post links; `null` = none (clause e). */
+  eventId: string | null;
 }
 
 /** The audience predicate over `owners o` (one copy, for the Post's insert and the re-plan). */
@@ -205,6 +210,19 @@ function announcementAudienceWhere(audience: AnnouncementAudience): SQL {
            AND COALESCE(b.location, c.location) = ${target}::text
            AND COALESCE(b.dropoff_at, b.scheduled_at) < ${window1}::timestamptz
            AND COALESCE(b.pickup_at, b.scheduled_at) >= ${today0}::timestamptz
+      )
+      OR EXISTS (
+        SELECT 1 FROM bookings b
+         WHERE b.owner_id = o.id
+           AND b.expired_at IS NULL
+           AND b.status IN ('upcoming', 'payment-pending')
+           AND b.cohort_id = ANY(${sql.param([...audience.cohortIds])}::uuid[])
+      )
+      OR EXISTS (
+        SELECT 1 FROM event_rsvps r
+         WHERE r.owner_id = o.id
+           AND r.event_id = ${audience.eventId}::uuid
+           AND r.expired_at IS NULL
       )
     )`;
 }

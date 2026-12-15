@@ -10,8 +10,11 @@ import {
   agreementSignatures,
   announcementSignups,
   bookings,
+  cohorts,
   deviceTokens,
   dogs,
+  eventRsvps,
+  events,
   notifications,
   owners,
   paymentMethods,
@@ -36,6 +39,11 @@ import { FIXTURE_MANAGER_PRINCIPAL, makeContractApp } from './_harness.js';
  * The audience counts every family in the database with a token row, so a pin's `families`
  * is exact only when no other owner holds one: `assertNoOtherPhones` checks that first and
  * fails loudly, rather than letting a leak elsewhere read as a product bug here.
+ *
+ * S2 (items 115-121, §13 P-S2-*) extends it: a class (`makeRun`, a cohort of a fixture class) a
+ * family is enrolled in (`book` with `category: 'group-class'`), an event (`makeEvent`) and an
+ * RSVP to it (`rsvp`), and the raw request (`request`) for a refusal's answer. Each is cleaned
+ * with the rest by `cleanAnnouncementPush`.
  */
 
 // ---- the clock ----------------------------------------------------------------------------
@@ -106,6 +114,17 @@ async function send(
     headers: { 'idempotency-key': key },
     ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
   });
+}
+
+/** Any staff request, answered as it came (a refusal's status and body included). */
+export async function request(
+  app: App,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  url: string,
+  payload?: unknown,
+  key: string = randomUUID(),
+): Promise<Answer> {
+  return send(app, method, url, payload, key);
 }
 
 /** POST /staff/announcements; asserts 201 and answers the body. */
@@ -245,13 +264,17 @@ async function makeBookable(family: Family): Promise<void> {
      WHERE rv.expired_at IS NULL`);
 }
 
-/** A booking of `family`'s dog. A stay (`boarding`) takes `dropoffAt`/`pickupAt`. */
+/**
+ * A booking of `family`'s dog. A stay (`boarding`) takes `dropoffAt`/`pickupAt`; a class meeting
+ * (`group-class`) takes its run (`cohortId`) and, like an enrolment's rows, no campus of its own.
+ */
 export async function book(
   family: Family,
   args: {
     location: LocationKey | null;
     scheduledAt: Date;
-    category?: 'day-school' | 'boarding';
+    category?: 'day-school' | 'boarding' | 'group-class';
+    cohortId?: string;
     dropoffAt?: Date;
     pickupAt?: Date;
     status?: 'upcoming' | 'payment-pending' | 'cancelled' | 'past';
@@ -269,10 +292,90 @@ export async function book(
       dropoffAt: args.dropoffAt?.toISOString() ?? null,
       pickupAt: args.pickupAt?.toISOString() ?? null,
       location: args.location,
+      cohortId: args.cohortId ?? null,
     })
     .returning({ id: bookings.id });
   assert.ok(row);
   return row.id;
+}
+
+// ---- classes and events (S2) --------------------------------------------------------------
+
+/** Every class and event this file made (cleaned by `cleanAnnouncementPush`). */
+const madeRuns: string[] = [];
+const madeEvents: string[] = [];
+
+/**
+ * A class (a cohort) of a fixture class (`manners-1`, "Group Manners 1 (fixture)", unless
+ * named), at `location`, first meeting `startDate`. `expired` = the run has ended (soft-expired).
+ */
+export async function makeRun(args: {
+  location: LocationKey;
+  startDate: Date;
+  classKey?: 'puppy' | 'manners-1' | 'manners-2';
+  weeklyTime?: string;
+  weeks?: number;
+  expired?: boolean;
+}): Promise<string> {
+  const [row] = await db
+    .insert(cohorts)
+    .values({
+      classKey: args.classKey ?? 'manners-1',
+      location: args.location,
+      startDate: args.startDate.toISOString(),
+      weeklyTime: args.weeklyTime ?? '6:00 PM',
+      weeks: args.weeks ?? 6,
+      capacity: 8,
+      filled: 0,
+      ...(args.expired === true ? { expiredAt: new Date().toISOString() } : {}),
+    })
+    .returning({ id: cohorts.id });
+  assert.ok(row);
+  madeRuns.push(row.id);
+  return row.id;
+}
+
+/** An event starting `startsAt` (one hour unless said). `expired` = removed (soft-expired). */
+export async function makeEvent(args: {
+  name: string;
+  startsAt: Date;
+  durationMinutes?: number;
+  locLabel?: string;
+  expired?: boolean;
+}): Promise<string> {
+  const [row] = await db
+    .insert(events)
+    .values({
+      name: args.name,
+      startsAt: args.startsAt.toISOString(),
+      durationMinutes: args.durationMinutes ?? 60,
+      locLabel: args.locLabel ?? 'NWA School for Dogs · Fayetteville',
+      locAddress: '1 Test Rd, Fayetteville, AR',
+      locLatitude: 36.0822,
+      locLongitude: -94.1719,
+      ...(args.expired === true ? { expiredAt: new Date().toISOString() } : {}),
+    })
+    .returning({ id: events.id });
+  assert.ok(row);
+  madeEvents.push(row.id);
+  return row.id;
+}
+
+/** `family`'s RSVP to an event; `withdrawn` = un-RSVP'd (soft-expired). */
+export async function rsvp(family: Family, eventId: string, withdrawn = false): Promise<void> {
+  await db.insert(eventRsvps).values({
+    eventId,
+    ownerId: family.id,
+    ...(withdrawn ? { expiredAt: new Date().toISOString() } : {}),
+  });
+}
+
+/** Soft-expire a class (it has ended) or an event (removed), as the product does. */
+export async function expireRun(id: string): Promise<void> {
+  await db.update(cohorts).set({ expiredAt: sql`now()` }).where(eq(cohorts.id, id));
+}
+export async function expireEvent(id: string): Promise<void> {
+  await db.update(events).set({ expiredAt: sql`now()` }).where(eq(events.id, id));
 }
 
 // ---- the queue ----------------------------------------------------------------------------
@@ -422,6 +525,15 @@ export async function cleanAnnouncementPush(): Promise<void> {
       FIXTURE_IDS.announcementExpiredId,
     ])}::uuid[])`,
   );
+  // S2: the classes and events this file made, once nothing points at them (their bookings
+  // went with the families; an announcement's `event_id` would be set null anyway).
+  const runs = madeRuns.splice(0);
+  const eventIds = madeEvents.splice(0);
+  if (eventIds.length > 0) {
+    await db.delete(eventRsvps).where(inArray(eventRsvps.eventId, eventIds));
+    await db.delete(events).where(inArray(events.id, eventIds));
+  }
+  if (runs.length > 0) await db.delete(cohorts).where(inArray(cohorts.id, runs));
   await setEventsEnabled(false);
   await invalidatePattern('ann:*');
 }

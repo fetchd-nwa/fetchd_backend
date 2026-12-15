@@ -1,3 +1,4 @@
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -8,6 +9,7 @@ import {
 } from '../auth/plugin.js';
 import type {
   AnnouncementPushSummary,
+  AnnouncementSubtype,
   DeleteStaffAnnouncementResponse,
   GetStaffAnnouncementsQuery,
   PatchStaffAnnouncementRequest,
@@ -34,8 +36,10 @@ import {
   type AnnouncementRow,
 } from '../db/repositories/announcementsRepository.js';
 import { groupClassesRepository } from '../db/repositories/groupClassesRepository.js';
-import { groupClassKey, LOCATION_SLUGS } from '../db/schema/schema.js';
+import { settingsRepository } from '../db/repositories/settingsRepository.js';
+import { cohorts, events, groupClassKey, LOCATION_SLUGS, type LocationKey } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
+import { addressAppOpens } from '../lib/announcementAddress.js';
 import {
   cancelAnnouncementPush,
   queueAnnouncementPush,
@@ -110,6 +114,24 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * `push` only then (or a closed post's zero answer); a `DELETE` cancels the rows still pending.
  * A replay answers its stored body, `push` included (a Post completed before 9.3.0-pre.11 has
  * none). The clock is read once per request (`now`), production's the host's.
+ *
+ * **One action and the kind fields (items 115-121, wire 9.3.0-pre.11, M5.43; design §5.1, §5.4).**
+ * Every new rule runs after the route's existing refusals (the parse, the sign-up-kind 400, the
+ * replay peek, the button's catalog check, and the PATCH's 409s), so no answer a body got before
+ * changes order, and a completed `Idempotency-Key` replays before any of them. Each runs in the
+ * write's transaction (the PATCH's under `lockAnnouncement`), on the row as it would be after the
+ * write, in this order:
+ *   1. the kind fields (`assertKindFields`), 400 `bad_request` `invalid body: <field>: <text>`:
+ *      `subtype` a Type of the kind; `links` (Event and General) each trimmed and checked
+ *      (`addressAppOpens`), duplicates dropped, then at most 3, the trimmed addresses stored;
+ *      `run_ids` (Class and Urgent) at most 10 distinct live classes at the campus, and a campus
+ *      change that sends none checked against the live classes stored; `event_id` (Event) a live
+ *      event starting after now, set only while `rpt.events_enabled_flag` is on, an id re-sent as
+ *      stored no set;
+ *   2. one action (`assertOneAction`), 400 `announcement_action_refused`: two actions (a button, an
+ *      open sign-up, an event, a package, classes) where the write added or swapped one, a button
+ *      on Urgent, a new sign-up on Class. A row already holding two is accepted by an edit that
+ *      adds none (R4). The DB's `announcements_one_action_check` is the floor.
  */
 
 const STAFF_ANNOUNCEMENT_CATEGORIES = ['urgent', 'team', 'class', 'event', 'promo'] as const;
@@ -189,6 +211,33 @@ const patchSignupSchema = z
 /** The categories that may take sign-ups (D16). */
 const SIGNUP_CATEGORIES: ReadonlySet<AnnouncementRow['category']> = new Set(['class', 'event']);
 
+// ---- the kind fields (items 115-121, §5.3, §5.4) -------------------------------------------
+
+/** The Types, and which kind takes which (§5.4; `announcements_subtype_check` is the floor). */
+const SUBTYPES = [
+  'new-class',
+  'schedule-change',
+  'cancelled',
+  'general-update',
+  'closure',
+  'other',
+] as const satisfies readonly AnnouncementSubtype[];
+const SUBTYPES_OF: Partial<Record<AnnouncementRow['category'], ReadonlySet<AnnouncementSubtype>>> = {
+  class: new Set(['new-class', 'schedule-change', 'cancelled', 'general-update']),
+  urgent: new Set(['cancelled', 'closure', 'schedule-change', 'other']),
+};
+/** Links: Event and General (`team`). Classes: Class and Urgent. An event: Event. */
+const LINK_CATEGORIES: ReadonlySet<AnnouncementRow['category']> = new Set(['event', 'team']);
+const RUN_CATEGORIES: ReadonlySet<AnnouncementRow['category']> = new Set(['class', 'urgent']);
+const LINKS_MAX = 3;
+const RUNS_MAX = 10;
+
+const subtypeSchema = z.enum(SUBTYPES);
+/** Plain addresses: each is trimmed and checked by the route (`parseLinks`), never by the parse. */
+const linksSchema = z.array(z.string());
+const runIdsSchema = z.array(uuidId());
+const eventIdSchema = uuidId();
+
 const postBodySchema = z
   .object({
     category: categorySchema,
@@ -198,6 +247,10 @@ const postBodySchema = z
     is_pinned: z.boolean().optional(),
     cta: ctaSchema.optional(),
     signup: postSignupSchema.optional(),
+    subtype: subtypeSchema.optional(),
+    links: linksSchema.optional(),
+    run_ids: runIdsSchema.optional(),
+    event_id: eventIdSchema.optional(),
   })
   .strict();
 
@@ -210,6 +263,10 @@ const patchBodySchema = z
     is_pinned: z.boolean().optional(),
     cta: ctaSchema.nullable().optional(),
     signup: patchSignupSchema.nullable().optional(),
+    subtype: subtypeSchema.nullable().optional(),
+    links: linksSchema.optional(),
+    run_ids: runIdsSchema.optional(),
+    event_id: eventIdSchema.nullable().optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, {
@@ -344,10 +401,12 @@ export function registerStaffAnnouncementsRoute(
           postCommit: bumpAnnouncements,
         },
         async (tx) => {
-          const row = await announcementsRepository.insertTx(
-            tx,
-            columnsOfPost(body, staffIdOf(principal), now),
-          );
+          const columns = columnsOfPost(body, staffIdOf(principal), now);
+          // Items 115-121 (§5.1, §5.4): the kind fields, then one action, on the post as written.
+          const merged = postKindState(columns);
+          await assertKindFields(tx, { stored: null, merged, sent: body, now });
+          assertOneAction(null, merged, body);
+          const row = await announcementsRepository.insertTx(tx, columns);
           const push = await queueAnnouncementPush(tx, row, now);
           const answer: PostStaffAnnouncementResponse = {
             ...toStaffAnnouncementWire(row, undefined),
@@ -411,10 +470,14 @@ export function registerStaffAnnouncementsRoute(
             assertSignupKind(body.category ?? locked.category, locked.deepLinkPath);
           }
           await assertNoOneStranded(tx, locked, body);
-          const row = await announcementsRepository.patchLiveTx(tx, id, {
-            ...patchOf(body),
-            ...signup,
-          });
+          const patch: AnnouncementPatch = { ...patchOf(body), ...signup };
+          // Items 115-121 (§5.1, §5.4): the kind fields, then one action, on the row as the save
+          // would leave it, read under the lock above.
+          const stored = storedKindState(locked);
+          const merged = mergedKindState(stored, patch);
+          await assertKindFields(tx, { stored, merged, sent: body, now });
+          assertOneAction(stored, merged, body);
+          const row = await announcementsRepository.patchLiveTx(tx, id, patch);
           if (row === undefined) throw notEditable();
           // Item 115 (§4.6): the rows still waiting follow the edit, under the lock above.
           const push = await replanAnnouncementPush(tx, { stored: locked, merged: row, now });
@@ -637,6 +700,10 @@ function columnsOfPost(body: PostBody, staffId: string, now: Date): Announcement
     ...ctaColumns(body.cta),
     signupState: body.signup?.state ?? 'none',
     signupCapacity: body.signup?.capacity ?? null,
+    subtype: body.subtype ?? null,
+    links: trimmedLinks(body.links ?? []),
+    cohortIds: distinctIds(body.run_ids ?? []),
+    eventId: body.event_id ?? null,
   };
   // One instant (item 115, §4.1): a post publishes when it is created, at the route's clock.
   const at = now.toISOString();
@@ -652,5 +719,261 @@ function patchOf(body: PatchBody): AnnouncementPatch {
   if (body.target_location !== undefined) patch.targetLocation = body.target_location;
   if (body.is_pinned !== undefined) patch.isPinned = body.is_pinned;
   if (body.cta !== undefined) Object.assign(patch, ctaColumns(body.cta));
+  if (body.subtype !== undefined) patch.subtype = body.subtype;
+  if (body.links !== undefined) patch.links = trimmedLinks(body.links);
+  if (body.run_ids !== undefined) patch.cohortIds = distinctIds(body.run_ids);
+  if (body.event_id !== undefined) patch.eventId = body.event_id;
   return patch;
 }
+
+/**
+ * The links as stored (§5.4, r3.6 · AN-57 (b), r3.7 · L5): each trimmed, duplicates then dropped
+ * by the trimmed string, in the order sent. `assertKindFields` has checked each and the count.
+ */
+function trimmedLinks(links: readonly string[]): string[] {
+  return [...new Set(links.map((link) => link.trim()))];
+}
+
+/** The classes as stored: distinct ids, in the order sent (the parse lower-cased each). */
+function distinctIds(ids: readonly string[]): string[] {
+  return [...new Set(ids)];
+}
+
+// ---- one action and the kind fields (items 115-121) -----------------------------------------
+
+/** The parts of a row the kind and one-action rules read: as stored, or as the write leaves it. */
+interface KindState {
+  category: AnnouncementRow['category'];
+  targetLocation: LocationKey | null;
+  ctaKind: string | null;
+  signupState: AnnouncementRow['signupState'];
+  subtype: AnnouncementSubtype | null;
+  links: readonly string[];
+  cohortIds: readonly string[];
+  eventId: string | null;
+  /** S2B's package: S2 never writes it, but counts it as an action (§1.3). */
+  offerPackageKey: string | null;
+}
+
+/** The kind fields a body sent (absent = unchanged on a PATCH). */
+interface KindFieldsSent {
+  links?: readonly string[] | undefined;
+  run_ids?: readonly string[] | undefined;
+  event_id?: string | null | undefined;
+}
+
+function postKindState(columns: AnnouncementColumns): KindState {
+  return {
+    category: columns.category,
+    targetLocation: columns.targetLocation,
+    ctaKind: columns.ctaKind,
+    signupState: columns.signupState,
+    subtype: columns.subtype,
+    links: columns.links,
+    cohortIds: columns.cohortIds,
+    eventId: columns.eventId,
+    offerPackageKey: null,
+  };
+}
+
+function storedKindState(locked: NonNullable<Awaited<ReturnType<typeof lockAnnouncement>>>): KindState {
+  return {
+    category: locked.category,
+    targetLocation: locked.targetLocation,
+    ctaKind: locked.ctaKind,
+    signupState: locked.signupState,
+    subtype: locked.subtype,
+    links: locked.links,
+    cohortIds: locked.cohortIds,
+    eventId: locked.eventId,
+    offerPackageKey: locked.offerPackageKey,
+  };
+}
+
+/** The row as the PATCH would leave it: each column the patch names, else the stored one. */
+function mergedKindState(stored: KindState, patch: AnnouncementPatch): KindState {
+  return {
+    category: patch.category ?? stored.category,
+    targetLocation: patch.targetLocation !== undefined ? patch.targetLocation : stored.targetLocation,
+    ctaKind: patch.ctaKind !== undefined ? patch.ctaKind : stored.ctaKind,
+    signupState: patch.signupState ?? stored.signupState,
+    subtype: patch.subtype !== undefined ? patch.subtype : stored.subtype,
+    links: patch.links ?? stored.links,
+    cohortIds: patch.cohortIds ?? stored.cohortIds,
+    eventId: patch.eventId !== undefined ? patch.eventId : stored.eventId,
+    offerPackageKey: stored.offerPackageKey,
+  };
+}
+
+/** A kind field's 400 (§5.4): `invalid body: <field>: <text>`. */
+function refuseField(field: string, text: string): never {
+  throw new ApiError('bad_request', `invalid body: ${field}: ${text}`);
+}
+
+/**
+ * The kind fields (§5.4), on the row as the write would leave it (`merged`), in the table's order
+ * (subtype, links, run_ids, event_id); every lookup in the write's transaction. `stored` is null
+ * on a POST. A PATCH that changes the kind meets every rule here on the merged row, so an old tab's
+ * kind change on a row holding a Type, links, classes or an event is a 400 naming the field, never
+ * the CHECK's 23514 (the CHANGELOG's fifth case).
+ */
+async function assertKindFields(
+  tx: Tx,
+  args: { stored: KindState | null; merged: KindState; sent: KindFieldsSent; now: Date },
+): Promise<void> {
+  const { stored, merged, sent, now } = args;
+
+  // subtype: a Type of this kind, or none.
+  if (merged.subtype !== null && !(SUBTYPES_OF[merged.category]?.has(merged.subtype) ?? false)) {
+    refuseField('subtype', 'not a type for this kind');
+  }
+
+  // links (r3.7 · L5): each trimmed and checked (a refusal names its place as sent), duplicates
+  // then dropped, then counted; Event and General only.
+  if (sent.links !== undefined) {
+    sent.links.forEach((link, index) => {
+      if (!addressAppOpens(link.trim())) {
+        refuseField(`links[${index}]`, 'must be an https address the app opens as written');
+      }
+    });
+    if (trimmedLinks(sent.links).length > LINKS_MAX) refuseField('links', `at most ${LINKS_MAX}`);
+  }
+  if (merged.links.length > 0 && !LINK_CATEGORIES.has(merged.category)) {
+    refuseField('links', 'only Event and General take links');
+  }
+
+  // run_ids: sent, each a live class at the row's campus (either, when both); not sent, a campus
+  // change is checked against the stored classes still live (r3.1 · L3; an ended one is not).
+  if (sent.run_ids !== undefined) {
+    const ids = distinctIds(sent.run_ids);
+    if (ids.length > RUNS_MAX) refuseField('run_ids', `at most ${RUNS_MAX}`);
+    await assertRunsAt(tx, ids, merged.targetLocation, { endedRefused: true });
+  } else if (stored !== null && merged.targetLocation !== stored.targetLocation) {
+    await assertRunsAt(tx, merged.cohortIds, merged.targetLocation, { endedRefused: false });
+  }
+  if (merged.cohortIds.length > 0 && !RUN_CATEGORIES.has(merged.category)) {
+    refuseField('run_ids', 'only Class and Urgent take classes');
+  }
+
+  // event_id: a set (a non-null id other than the stored one; r3.1 · L7) names a live event
+  // starting after now, on an Event, while events are on (r3 · M2, read in this transaction);
+  // `null` unlinks, always.
+  const setsEvent =
+    sent.event_id !== undefined && sent.event_id !== null && sent.event_id !== stored?.eventId;
+  if (setsEvent) {
+    const [upcoming] = await tx
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.id, sent.event_id as string),
+          isNull(events.expiredAt),
+          gt(events.startsAt, now.toISOString()),
+        ),
+      )
+      .limit(1);
+    if (upcoming === undefined) refuseField('event_id', 'not an upcoming event');
+  }
+  if (merged.eventId !== null && merged.category !== 'event') {
+    refuseField('event_id', 'only Event takes an event');
+  }
+  if (setsEvent && !(await settingsRepository.reports(tx)).events_enabled) {
+    refuseField('event_id', 'events are off in the family app');
+  }
+}
+
+/**
+ * Each class at `target` (any campus when null). `endedRefused`: an id naming no live class is
+ * refused (`run_ids` sent); otherwise it is passed over (a stored class that has ended: reads drop
+ * it).
+ */
+async function assertRunsAt(
+  tx: Tx,
+  ids: readonly string[],
+  target: LocationKey | null,
+  opts: { endedRefused: boolean },
+): Promise<void> {
+  if (ids.length === 0) return;
+  const rows = await tx
+    .select({ id: cohorts.id, location: cohorts.location, expiredAt: cohorts.expiredAt })
+    .from(cohorts)
+    .where(inArray(cohorts.id, [...ids]));
+  const live = new Map(rows.filter((row) => row.expiredAt === null).map((row) => [row.id, row]));
+  if (opts.endedRefused && ids.some((id) => !live.has(id))) {
+    refuseField('run_ids', 'a class is no longer scheduled');
+  }
+  if (target !== null && [...live.values()].some((row) => row.location !== target)) {
+    refuseField('run_ids', 'a class is at the other campus');
+  }
+}
+
+type Action = 'button' | 'open-signup' | 'event' | 'package' | 'classes';
+
+/** What a family can press that does something (§5.1, r2 · M4); a closed sign-up is a record. */
+function actionsOf(row: KindState): ReadonlySet<Action> {
+  const actions = new Set<Action>();
+  if (row.ctaKind !== null) actions.add('button');
+  if (row.signupState === 'open') actions.add('open-signup');
+  if (row.eventId !== null) actions.add('event');
+  if (row.offerPackageKey !== null) actions.add('package');
+  if (row.cohortIds.length > 0) actions.add('classes');
+  return actions;
+}
+
+function sameActions(a: ReadonlySet<Action>, b: ReadonlySet<Action>): boolean {
+  return a.size === b.size && [...a].every((action) => b.has(action));
+}
+
+/** The keys whose presence makes a PATCH an action write (R1, §5.1). */
+const ACTION_KEYS = ['cta', 'signup', 'event_id', 'offer_package_key', 'run_ids', 'category'] as const;
+
+const ONE_ACTION =
+  'one action per announcement: a button, an open sign-up, an event, a package and classes are exclusive';
+const NO_BUTTON_ON_URGENT = 'cta: Urgent takes no button';
+const NO_SIGNUP_ON_CLASS = 'signup: a Class announcement takes classes, not a sign-up';
+
+function refuseAction(message: string): never {
+  throw new ApiError('announcement_action_refused', `invalid body: ${message}`);
+}
+
+/**
+ * One action per announcement (§5.1; main DECISIONS 1488, AN-15), 400
+ * `announcement_action_refused`, nothing written:
+ *   - R1: a POST holding two actions; a PATCH carrying any of `cta`, `signup`, `event_id`,
+ *     `offer_package_key`, `run_ids`, `category` that leaves two AND a set of actions other than
+ *     the stored one (it added or swapped one). R4: a row already holding two (a button beside an
+ *     open sign-up, possible since pre.8) is accepted by an edit that adds none.
+ *   - R2: a button on Urgent: a POST with one; a PATCH setting one on an Urgent row, or changing
+ *     the kind to Urgent while the row keeps one.
+ *   - R3: a new sign-up on Class: a POST with one; a PATCH carrying one (not null) when the row
+ *     will be a Class and had none (a kind change to Class keeping a sign-up is not new).
+ */
+function assertOneAction(
+  stored: KindState | null,
+  merged: KindState,
+  body: PostBody | PatchBody,
+): void {
+  const after = actionsOf(merged);
+  if (stored === null) {
+    if (after.size > 1) refuseAction(ONE_ACTION);
+    if (merged.category === 'urgent' && merged.ctaKind !== null) refuseAction(NO_BUTTON_ON_URGENT);
+    if (merged.category === 'class' && body.signup !== undefined) refuseAction(NO_SIGNUP_ON_CLASS);
+    return;
+  }
+  const carries = ACTION_KEYS.some((key) => (body as Record<string, unknown>)[key] !== undefined);
+  if (carries && after.size > 1 && !sameActions(actionsOf(stored), after)) refuseAction(ONE_ACTION);
+  const setsButton = body.cta !== undefined && body.cta !== null;
+  const becomesUrgent = stored.category !== 'urgent';
+  if (merged.category === 'urgent' && merged.ctaKind !== null && (setsButton || becomesUrgent)) {
+    refuseAction(NO_BUTTON_ON_URGENT);
+  }
+  if (
+    body.signup !== undefined &&
+    body.signup !== null &&
+    merged.category === 'class' &&
+    stored.signupState === 'none'
+  ) {
+    refuseAction(NO_SIGNUP_ON_CLASS);
+  }
+}
+

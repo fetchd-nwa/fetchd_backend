@@ -27,6 +27,11 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
  *   and every column, constraint, index, trigger, comment and grant of the two tables as born) →
  *   every row reads `none` → one sign-up → the CHECKs refuse → the reverse step → the base again.
  *
+ * Since M5.43 (items 115-121) schema.sql is a step further on: its `announcements_one_action_check`
+ * reads `signup_state`, so this step's reverse would drop it too. The transaction first undoes
+ * M5.43 (its header's reverse), and this step is checked against its own head: schema.sql less
+ * M5.43's five columns (`headStructure`), its shapes read there.
+ *
  * Never `db:introspect` (it reads `.env`, which is production): the structure is
  * `scripts/schema-structure.ts`, the same check `db:dev:check` runs.
  */
@@ -39,6 +44,23 @@ const STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs11', STEP);
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 
 const NEW_COLUMNS = ['signup_state', 'signup_capacity', 'created_by_staff_id'];
+
+/** M5.43's columns and its reverse (its header's): the later step, undone first. */
+const LATER_COLUMNS = ['subtype', 'links', 'cohort_ids', 'event_id', 'offer_package_key'];
+const LATER_REVERSE = `
+  ALTER TABLE announcements
+    DROP CONSTRAINT announcements_one_action_check,
+    DROP CONSTRAINT announcements_offer_check,
+    DROP CONSTRAINT announcements_event_check,
+    DROP CONSTRAINT announcements_runs_check,
+    DROP CONSTRAINT announcements_links_check,
+    DROP CONSTRAINT announcements_subtype_check,
+    DROP COLUMN offer_package_key,
+    DROP COLUMN event_id,
+    DROP COLUMN cohort_ids,
+    DROP COLUMN links,
+    DROP COLUMN subtype;
+`;
 
 /** The step's reverse, as its header gives it. */
 const REVERSE = `
@@ -94,9 +116,21 @@ function schemaStructure(): SchemaStructure {
   return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 }
 
-/** schema.sql's structure less this step's delta: the base the step runs on. */
-function baseStructure(): SchemaStructure {
+/** schema.sql's structure less M5.43's columns: this step's head. */
+function headStructure(): SchemaStructure {
   const born = schemaStructure();
+  const tables = new Map(born.tables);
+  const announcements = new Set(tables.get('announcements'));
+  for (const column of LATER_COLUMNS) {
+    assert.ok(announcements.delete(column), `schema.sql gives announcements.${column}`);
+  }
+  tables.set('announcements', announcements);
+  return { tables, enums: born.enums };
+}
+
+/** This step's head less its delta: the base the step runs on. */
+function baseStructure(): SchemaStructure {
+  const born = headStructure();
   const tables = new Map(born.tables);
   assert.ok(tables.delete('announcement_signups'), 'schema.sql creates announcement_signups');
   const announcements = new Set(tables.get('announcements'));
@@ -141,11 +175,14 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {
+      assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
+      // M5.43, the later step, undone: this step's head.
+      await client.query(LATER_REVERSE);
       const born = {
         announcements: await tableShape(client, 'announcements'),
         signups: await tableShape(client, 'announcement_signups'),
       };
-      assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
+      assert.deepEqual(await differencesFrom(client, headStructure()), [], "this step's head");
       assert.ok(born.signups.length > 0, 'schema.sql creates the table');
 
       // The base: this step's reverse.
@@ -192,7 +229,7 @@ test(
       // The step, as production receives it.
       await client.query(fs.readFileSync(STEP_PATH, 'utf8'));
 
-      assert.deepEqual(await differencesFrom(client, schemaStructure()), [], "schema.sql's structure");
+      assert.deepEqual(await differencesFrom(client, headStructure()), [], "this step's head structure");
       assert.deepEqual(await tableShape(client, 'announcements'), born.announcements, 'announcements as born');
       assert.deepEqual(await tableShape(client, 'announcement_signups'), born.signups, 'the sign-up table as born');
 

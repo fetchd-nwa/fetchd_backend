@@ -1,3 +1,4 @@
+import { linkKindOf } from './announcementAddress.js';
 import { pgTimestampToIso } from './pgTimestamp.js';
 
 /**
@@ -29,6 +30,15 @@ import { pgTimestampToIso } from './pgTimestamp.js';
  * row's adds the counted dogs and families, and the staff row carries `created_by_staff_id`
  * (omitted when NULL: rows posted before it, or a deleted staffer's). The family's live count
  * and her own sign-up are `toAnnouncementSignupStatusWire`, never cached.
+ *
+ * Items 115-121 (9.3.0-pre.11, M5.43; design `designs/o-announce-fixes.md` §5.3): both shapes carry
+ * the kind fields. `subtype` is OMITTED when the row has none; `links` when it has none (each
+ * stored address goes out with the `kind` the server decides, `linkKindOf`); `runs` when none of
+ * its classes is still live (the read joins them in start order and drops a run gone); `event`
+ * when it has none, its event is removed, or the event's start plus its length has passed (the
+ * read's join decides). `start_date` and the event's `date` are ISO-8601 instants
+ * (`pgTimestampToIso`), never Postgres text. The staff row adds the stored values raw and never
+ * omitted (`run_ids`, `event_id`; r2 · M5), so the composer can show a target that is gone.
  */
 
 export type {
@@ -56,10 +66,14 @@ export type {
 import type {
   AnnouncementCategory,
   AnnouncementCtaKind,
+  AnnouncementEventWire,
+  AnnouncementRunWire,
   AnnouncementSignupState,
   AnnouncementSignupStatusWire,
   AnnouncementSignupWire,
+  AnnouncementSubtype,
   AnnouncementWire,
+  GroupClassKey,
   LocationKey,
   StaffAnnouncementSignupListWire,
   StaffAnnouncementWire,
@@ -86,14 +100,48 @@ export interface AnnouncementRowForWire {
   signupState: AnnouncementSignupColumn;
   /** Dogs; NULL = no limit. */
   signupCapacity: number | null;
+  /** The Type (M5.43); NULL = none. */
+  subtype: AnnouncementSubtype | null;
+  /** The stored addresses (M5.43), as the route trimmed and checked them; `[]` = none. */
+  links: string[];
+  /** Its classes still live, joined at read, in start order (M5.43); `[]` = none live. */
+  runs: AnnouncementRunRow[];
+  /** Its event, joined at read: live and not yet ended (M5.43); NULL = none to show. */
+  event: AnnouncementEventRow | null;
 }
 
-/** The staff projection (`STAFF_ANNOUNCEMENT_PROJECTION`): the family's plus four columns. */
+/** A linked class as the read joins it: a live cohort and its class's name. */
+export interface AnnouncementRunRow {
+  id: string;
+  classKey: GroupClassKey;
+  className: string;
+  location: LocationKey;
+  /** `cohorts.start_date` as the join spells it (ISO-8601 from `json_build_object`). */
+  startDate: string;
+  weeklyTime: string;
+  weeks: number;
+}
+
+/** A linked event as the read joins it. */
+export interface AnnouncementEventRow {
+  id: string;
+  name: string;
+  /** `events.starts_at` as the join spells it. */
+  startsAt: string;
+  locLabel: string;
+}
+
+/**
+ * The staff projection (`STAFF_ANNOUNCEMENT_PROJECTION`): the family's plus what only staff read,
+ * and the stored kind targets raw (M5.43: `cohort_ids`, `event_id`).
+ */
 export interface StaffAnnouncementRowForWire extends AnnouncementRowForWire {
   isPinned: boolean;
   createdAt: string;
   expiredAt: string | null;
   createdByStaffId: string | null;
+  cohortIds: string[];
+  eventId: string | null;
 }
 
 /** An announcement's counted sign-ups (the one live rule: row, dog and owner live). */
@@ -141,12 +189,49 @@ function familyFields(row: AnnouncementRowForWire): Omit<AnnouncementWire, 'sign
   if (row.targetLocation !== null) {
     wire.location = row.targetLocation;
   }
+  if (row.subtype !== null) {
+    wire.subtype = row.subtype;
+  }
+  if (row.links.length > 0) {
+    wire.links = row.links.map((url) => ({ url, kind: linkKindOf(url) }));
+  }
+  if (row.runs.length > 0) {
+    wire.runs = row.runs.map(toRunWire);
+  }
+  if (row.event !== null) {
+    wire.event = toEventWire(row.event);
+  }
   return wire;
+}
+
+/** A linked class (items 115-121): `start_date` an ISO-8601 instant, as `EnrollmentWire.start_date`. */
+function toRunWire(run: AnnouncementRunRow): AnnouncementRunWire {
+  return {
+    id: run.id,
+    class_key: run.classKey,
+    class_name: run.className,
+    location: run.location,
+    start_date: pgTimestampToIso(run.startDate),
+    weekly_time: run.weeklyTime,
+    weeks: run.weeks,
+  };
+}
+
+/** The linked event (items 115-121): `date` its start, an ISO-8601 instant, not a calendar day. */
+function toEventWire(event: AnnouncementEventRow): AnnouncementEventWire {
+  return {
+    id: event.id,
+    name: event.name,
+    date: pgTimestampToIso(event.startsAt),
+    location_label: event.locLabel,
+  };
 }
 
 /**
  * Emit a staff row (item 82): the family's shape plus what her read hides. `counts` are the
- * announcement's counted sign-ups (item 66); none given reads as nobody signed up.
+ * announcement's counted sign-ups (item 66); none given reads as nobody signed up. `run_ids` and
+ * `event_id` (items 115-121) are the stored values, never omitted, even for a class that has ended
+ * or an event that is gone.
  */
 export function toStaffAnnouncementWire(
   row: StaffAnnouncementRowForWire,
@@ -157,6 +242,8 @@ export function toStaffAnnouncementWire(
     target_location: row.targetLocation,
     is_pinned: row.isPinned,
     created_at: pgTimestampToIso(row.createdAt),
+    run_ids: [...row.cohortIds],
+    event_id: row.eventId,
   };
   if (row.expiredAt !== null) {
     wire.removed_at = pgTimestampToIso(row.expiredAt);

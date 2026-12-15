@@ -204,6 +204,8 @@ function familyShape(row: StaffAnnouncementWire): Record<string, unknown> {
     'created_at',
     'removed_at',
     'created_by_staff_id',
+    'run_ids',
+    'event_id',
   );
   if (row.signup !== undefined) shape['signup'] = without(row.signup, 'dogs_signed_up', 'families');
   return shape;
@@ -291,6 +293,8 @@ test(
       target_location: null,
       is_pinned: true,
       created_by_staff_id: FIXTURE_IDS.staffShanthiId,
+      run_ids: [],
+      event_id: null,
     });
     assert.deepStrictEqual(s, {
       id: s.id,
@@ -302,6 +306,8 @@ test(
       target_location: 'fayetteville',
       is_pinned: false,
       created_by_staff_id: FIXTURE_IDS.staffAmberId,
+      run_ids: [],
+      event_id: null,
     });
     assert.equal(c.location, 'bentonville');
     assert.equal(c.created_by_staff_id, FIXTURE_IDS.staffDonavanId);
@@ -1176,8 +1182,10 @@ test(
       dogs_signed_up: 0,
       families: 0,
     });
+    // Since S2 (items 115-121, §5.1 R3) a Class post takes classes, never a new sign-up: the
+    // sign-up rules below run on Event rows.
     const unlimited = await create({
-      category: 'class',
+      category: 'event',
       title: 'Agility Foundations',
       signup: { state: 'closed', capacity: null },
     });
@@ -1198,7 +1206,7 @@ test(
       ['capacity 0', event.id, { signup: { capacity: 0 } }],
       ['an unknown signup key', event.id, { signup: { state: 'open', waitlist: true } }],
       ['Event to Team while it takes sign-ups', event.id, { category: 'team' }],
-      ['Class to Offer while closed', unlimited.id, { category: 'promo' }],
+      ['Event to Offer while closed', unlimited.id, { category: 'promo' }],
       ['Team with a sign-up', team.id, { category: 'team', signup: { state: 'open' } }],
     ];
     for (const [name, id, payload] of refusedPatches) {
@@ -1210,7 +1218,7 @@ test(
     }
 
     // On a row with none, a sign-up is added: state open unless sent, capacity none unless sent.
-    const added = await patch(AMBER, team.id, { category: 'class', signup: { capacity: 8 } });
+    const added = await patch(AMBER, team.id, { category: 'event', signup: { capacity: 8 } });
     assert.equal(added.statusCode, 200, added.body);
     assert.deepStrictEqual((added.json() as StaffAnnouncementWire).signup, {
       state: 'open',
@@ -1218,7 +1226,7 @@ test(
       dogs_signed_up: 0,
       families: 0,
     });
-    const classRow = await create({ category: 'class', title: 'Manners 2 in February' });
+    const classRow = await create({ category: 'event', title: 'Manners 2 in February' });
     const addedClosed = await patch(AMBER, classRow.id, { signup: { state: 'closed' } });
     assert.equal(addedClosed.statusCode, 200, addedClosed.body);
     assert.deepStrictEqual((addedClosed.json() as StaffAnnouncementWire).signup, {
@@ -1291,7 +1299,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const fay = await create({
-      category: 'class',
+      category: 'event',
       title: 'Agility Foundations — new class in January',
       target_location: 'fayetteville',
       signup: { state: 'open', capacity: 3 },
@@ -1353,7 +1361,7 @@ test(
       ['a re-target', { target_location: 'bentonville' }],
     ] as const) {
       const row = await create({
-        category: 'class',
+        category: 'event',
         title: `Agility Foundations (${name})`,
         target_location: 'fayetteville',
         signup: { state: 'open', capacity: 3 },

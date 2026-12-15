@@ -6,15 +6,19 @@ import { db } from '../client.js';
 import {
   announcementCategory,
   announcements,
+  groupClassKey,
   LOCATION_SLUGS,
   type LocationKey,
 } from '../schema/schema.js';
 import { live } from '../softExpire.js';
 import type { Tx } from '../tx.js';
 import type {
+  AnnouncementEventRow,
   AnnouncementRowForWire,
+  AnnouncementRunRow,
   StaffAnnouncementRowForWire,
 } from '../../lib/announcementWire.js';
+import type { AnnouncementSubtype } from '../../contracts/wire.js';
 
 /**
  * Data-access seam for `announcements`. Day-7b addition; mirrors the
@@ -33,6 +37,13 @@ import type {
  * to both projections, so the family's cached read carries a sign-up's state and capacity, and
  * `created_by_staff_id` to the staff one. The sign-up rows themselves are
  * `announcementSignupsRepository`'s, never cached.
+ *
+ * Items 115-121 (wire 9.3.0-pre.11, M5.43; design `designs/o-announce-fixes.md` §5.2, §5.3) add the
+ * kind fields to both projections: the Type and the links as stored, the classes and the event
+ * JOINED at read (a live cohort with its class's name, in start order; a live event whose start
+ * plus its length has not passed), so the family's cached read carries them (its validator requires
+ * them, AM3's rule). A class or event that ends or goes does not bump the generation: her read can
+ * lag it by the 300 s TTL. The staff projection adds the stored `cohort_ids` and `event_id` raw.
  */
 
 export type AnnouncementRow = AnnouncementRowForWire;
@@ -51,6 +62,20 @@ const ANNOUNCEMENT_PROJECTION = {
   targetLocation: announcements.targetLocation,
   signupState: announcements.signupState,
   signupCapacity: announcements.signupCapacity,
+  subtype: announcements.subtype,
+  links: announcements.links,
+  runs: sql<AnnouncementRunRow[]>`COALESCE((
+    SELECT json_agg(json_build_object(
+             'id', c.id, 'classKey', c.class_key, 'className', g.name, 'location', c.location,
+             'startDate', c.start_date, 'weeklyTime', c.weekly_time, 'weeks', c.weeks)
+           ORDER BY c.start_date, c.id)
+      FROM cohorts c JOIN group_classes g ON g.key = c.class_key
+     WHERE c.id = ANY(${announcements.cohortIds}) AND c.expired_at IS NULL), '[]'::json)`,
+  event: sql<AnnouncementEventRow | null>`(
+    SELECT json_build_object('id', e.id, 'name', e.name, 'startsAt', e.starts_at, 'locLabel', e.loc_label)
+      FROM events e
+     WHERE e.id = ${announcements.eventId} AND e.expired_at IS NULL
+       AND e.starts_at + make_interval(mins => e.duration_minutes) > now())`,
 } as const;
 
 /** The family's projection plus what only staff read (`StaffAnnouncementWire`). */
@@ -60,6 +85,8 @@ const STAFF_ANNOUNCEMENT_PROJECTION = {
   createdAt: announcements.createdAt,
   expiredAt: announcements.expiredAt,
   createdByStaffId: announcements.createdByStaffId,
+  cohortIds: announcements.cohortIds,
+  eventId: announcements.eventId,
 } as const;
 
 /**
@@ -77,8 +104,34 @@ const ANNOUNCEMENTS_TTL_SEC = 300;
  * (`lib/cache.ts` `lookup`), never served without its `location`. Likewise
  * `signupState` and `signupCapacity` (item 66, §12 AM3): a list a process from
  * before them cached under the same generation's key during a deploy overlap is
- * refused and re-read, never served without its sign-up.
+ * refused and re-read, never served without its sign-up. Likewise the kind fields (items
+ * 115-121, M5.43; design §5.3): a list cached without `subtype`, `links`, `runs` or `event` is a
+ * miss and re-read, never served without its classes or its event's Sign up.
  */
+const ANNOUNCEMENT_RUN_ROW_SCHEMA: z.ZodType<AnnouncementRunRow> = z.object({
+  id: z.string().uuid(),
+  classKey: z.enum(pgEnumTuple(groupClassKey)),
+  className: z.string(),
+  location: z.enum(LOCATION_SLUGS),
+  startDate: z.string(),
+  weeklyTime: z.string(),
+  weeks: z.number().int(),
+});
+const ANNOUNCEMENT_EVENT_ROW_SCHEMA: z.ZodType<AnnouncementEventRow> = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  startsAt: z.string(),
+  locLabel: z.string(),
+});
+const ANNOUNCEMENT_SUBTYPES = [
+  'new-class',
+  'schedule-change',
+  'cancelled',
+  'general-update',
+  'closure',
+  'other',
+] as const satisfies readonly AnnouncementSubtype[];
+
 const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   id: z.string().uuid(),
   category: z.enum(pgEnumTuple(announcementCategory)),
@@ -92,6 +145,10 @@ const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   targetLocation: z.enum(LOCATION_SLUGS).nullable(),
   signupState: z.enum(['none', 'open', 'closed']),
   signupCapacity: z.number().int().nullable(),
+  subtype: z.enum(ANNOUNCEMENT_SUBTYPES).nullable(),
+  links: z.array(z.string()),
+  runs: z.array(ANNOUNCEMENT_RUN_ROW_SCHEMA),
+  event: ANNOUNCEMENT_EVENT_ROW_SCHEMA.nullable(),
 });
 const ANNOUNCEMENT_ROWS_SCHEMA = ANNOUNCEMENT_ROW_SCHEMA.array();
 
@@ -147,6 +204,11 @@ export interface AnnouncementColumns {
   ctaTarget: string | null;
   signupState: AnnouncementRow['signupState'];
   signupCapacity: number | null;
+  /** M5.43: the Type, the links (trimmed, checked), the classes named and the linked event. */
+  subtype: AnnouncementSubtype | null;
+  links: string[];
+  cohortIds: string[];
+  eventId: string | null;
 }
 
 /**

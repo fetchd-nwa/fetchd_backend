@@ -2789,7 +2789,36 @@ CREATE TABLE announcements (
     CHECK (signup_capacity IS NULL OR (signup_capacity BETWEEN 1 AND 500 AND signup_state <> 'none')),
   -- Class and Event only, and never on a deep-linked (seeded report-style) row.
   CONSTRAINT announcements_signup_kind_check
-    CHECK (signup_state = 'none' OR (category IN ('class', 'event') AND deep_link_path IS NULL))
+    CHECK (signup_state = 'none' OR (category IN ('class', 'event') AND deep_link_path IS NULL)),
+  -- M5.43 (items 115-121, wire 9.3.0-pre.11; designs/o-announce-fixes.md §5.2): one action per
+  -- announcement and the per-kind composer. The Type of a Class or Urgent post; its links (Event and
+  -- General: the trimmed addresses the route checked; the server sets each one's kind at read); the
+  -- classes it names (no FK: the route checks each at write, reads join and drop a run gone); its event
+  -- (Event); its package (Offer at one campus; written from S2B). Each CHECK has a route 400 in front.
+  subtype           text,                                 -- NULL = no Type
+  links             jsonb NOT NULL DEFAULT '[]'::jsonb,   -- addresses, at most 3
+  cohort_ids        uuid[] NOT NULL DEFAULT '{}',         -- cohorts(id), at most 10
+  event_id          uuid REFERENCES events(id) ON DELETE SET NULL,
+  offer_package_key text,                                 -- credit_packages(key); no FK (unique per window)
+  CONSTRAINT announcements_subtype_check CHECK (subtype IS NULL
+    OR (category = 'class'  AND subtype IN ('new-class', 'schedule-change', 'cancelled', 'general-update'))
+    OR (category = 'urgent' AND subtype IN ('cancelled', 'closure', 'schedule-change', 'other'))),
+  CONSTRAINT announcements_links_check CHECK (jsonb_typeof(links) = 'array'
+    AND jsonb_array_length(links) <= 3
+    AND (jsonb_array_length(links) = 0 OR category IN ('event', 'team'))),
+  CONSTRAINT announcements_runs_check CHECK (cardinality(cohort_ids) <= 10
+    AND (cardinality(cohort_ids) = 0 OR category IN ('class', 'urgent'))),
+  CONSTRAINT announcements_event_check CHECK (event_id IS NULL OR category = 'event'),
+  CONSTRAINT announcements_offer_check CHECK (offer_package_key IS NULL
+    OR (category = 'promo' AND target_location IS NOT NULL)),
+  -- A button, an event, a package and classes are exclusive, and an open sign-up sits beside none of
+  -- the last three. A button beside an open sign-up is the route's rule alone: rows posted before
+  -- M5.43 may hold both (designs/o-announce-signup.md D18), and they keep reading.
+  CONSTRAINT announcements_one_action_check CHECK (
+    num_nonnulls(cta_kind, event_id, offer_package_key,
+                 CASE WHEN cardinality(cohort_ids) > 0 THEN true END) <= 1
+    AND (signup_state <> 'open'
+         OR (event_id IS NULL AND offer_package_key IS NULL AND cardinality(cohort_ids) = 0)))
 );
 
 -- M5.42 (her item 66): one row per signed-up dog, so the capacity counts dogs and the partial

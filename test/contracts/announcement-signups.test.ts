@@ -170,13 +170,18 @@ async function okStatus(res: Answer): Promise<AnnouncementSignupStatusWire> {
   return res.json() as AnnouncementSignupStatusWire;
 }
 
-/** Amber posts a Class announcement at Fayetteville taking sign-ups (her worked example, §2.7). */
+/**
+ * Amber posts an announcement at Fayetteville taking sign-ups (her worked example, §2.7). An
+ * Event since S2 (items 115-121, `designs/o-announce-fixes.md` §5.1 R3): a Class post takes
+ * classes, never a new sign-up (400 `announcement_action_refused`); the sign-up itself is the
+ * same on either kind.
+ */
 async function agility(
   signup: { state: 'open' | 'closed'; capacity: number | null } = { state: 'open', capacity: 3 },
   extra: Record<string, unknown> = {},
 ): Promise<StaffAnnouncementWire> {
   const res = await send(AMBER, 'POST', '/staff/announcements', {
-    category: 'class',
+    category: 'event',
     title: 'Agility Foundations — new class in January',
     target_location: 'fayetteville',
     signup,
