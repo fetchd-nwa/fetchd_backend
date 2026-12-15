@@ -56,6 +56,8 @@ const TICK_RESULT_JSON = JSON.stringify({
     pushTicketsOk: 0,
     pushTicketsError: 0,
   },
+  // Item 103 Slice 2: the request lapse tick's key (phase 0).
+  requestLapse: { scanned: 0, lapsed: 0, movesClosed: 0 },
   orderSweeper: { scanned: 0, abandoned: 0, settled: 0, failed: 0, lateRefunded: 0, left: 0 },
   captureReconciler: {
     scanned: 0,

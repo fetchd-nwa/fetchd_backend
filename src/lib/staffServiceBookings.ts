@@ -204,6 +204,10 @@ export async function enterStaffBoardTrain(
     staffPreference: null,
     descriptorKeys: [],
     lengthWeeks: BOARD_TRAIN_WEEKS,
+    // Item 103 Slice 2 (R5.1a.4, Fable N3): the school's own write stamps no clock; the row waits
+    // on her, never on the school, until her first non-empty edit stamps `waiting_since`.
+    replyBy: null,
+    waitingSince: null,
   });
   await requestsRepository.addDogs(tx, id, { lead: entry.dogId, additional: [] });
   await requestsRepository.markCountered(tx, id, {
@@ -212,6 +216,7 @@ export async function enterStaffBoardTrain(
     trainerStaffId: trainer.id,
     priceCents,
     staffNote: entry.notes,
+    replyBy: null,
     terms: { kind: 'stay', dropoffAt, pickupAt },
   });
 
@@ -233,5 +238,5 @@ export async function enterStaffBoardTrain(
 
   const row = await requestsRepository.findFullByIdInTx(tx, id);
   if (row === undefined) throw new Error(`staff entry ${id}: row vanished before re-fetch`);
-  return wireOneRequest(tx, row, 'staff');
+  return wireOneRequest(tx, row, 'staff', now);
 }

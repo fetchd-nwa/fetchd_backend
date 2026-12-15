@@ -988,6 +988,65 @@ export const bookingsRepository = {
     await tx.update(bookings).set({ classAttendance: mark }).where(eq(bookings.id, id));
   },
 
+  /**
+   * Item 103 Slice 2 (R5.1a.2, R5.1b.3): the row `FOR SHARE`: a move's old lesson read by the
+   * send, a suggestion, a decline and the tick, which may not change it. With `skipLocked`, a row
+   * another transaction holds answers `'held'`, never `undefined`: the tick reads held as held,
+   * never as gone. `undefined` only when no row has the id.
+   */
+  async lockByIdForShare(
+    tx: Tx,
+    id: string,
+    opts: { skipLocked?: boolean } = {},
+  ): Promise<BookingFullRow | 'held' | undefined> {
+    const read = tx.select(BOOKING_FULL_PROJECTION).from(bookings).where(eq(bookings.id, id));
+    if (opts.skipLocked !== true) {
+      const [row] = await read.for('share');
+      return row;
+    }
+    const [row] = await read.for('share', { skipLocked: true });
+    if (row !== undefined) return row;
+    const [exists] = await tx.select({ id: bookings.id }).from(bookings).where(eq(bookings.id, id));
+    return exists === undefined ? undefined : 'held';
+  },
+
+  /**
+   * Item 103 Slice 2: each move's lesson as `PendingRequestMoveWire` reads it, at the read: its
+   * start, length, campus and trainer. One batched read, whatever the row count; removed rows too.
+   */
+  async findMoveSources(
+    ids: readonly string[],
+    runner: Tx | typeof db = db,
+  ): Promise<
+    Map<
+      string,
+      {
+        scheduledAt: string;
+        durationMinutes: number | null;
+        location: LocationKey | null;
+        trainerStaffId: string | null;
+      }
+    >
+  > {
+    const result = new Map<
+      string,
+      { scheduledAt: string; durationMinutes: number | null; location: LocationKey | null; trainerStaffId: string | null }
+    >();
+    if (ids.length === 0) return result;
+    const rows = await runner
+      .select({
+        id: bookings.id,
+        scheduledAt: bookings.scheduledAt,
+        durationMinutes: bookings.durationMinutes,
+        location: bookings.location,
+        trainerStaffId: bookings.trainerStaffId,
+      })
+      .from(bookings)
+      .where(inArray(bookings.id, [...ids]));
+    for (const { id, ...rest } of rows) result.set(id, rest);
+    return result;
+  },
+
   async lockByIdNoKey(tx: Tx, id: string): Promise<BookingFullRow | undefined> {
     const [row] = await tx
       .select(BOOKING_FULL_PROJECTION)

@@ -1,6 +1,7 @@
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { db } from '../client.js';
 import {
+  bookings,
   pendingRequestDogs,
   pendingRequestPreferredDates,
   pendingRequests,
@@ -15,6 +16,8 @@ import type {
 } from '../../lib/requestWire.js';
 import type { ServiceCategory } from '../../lib/bookingBucket.js';
 import type { LessonAddressColumns } from '../../lib/lessonAddress.js';
+import { cancelApprovalNotice } from '../../lib/enqueueApprovalNotice.js';
+import { OPEN_CLOCK_STATUSES, standingSql } from '../../lib/requestClock.js';
 
 /**
  * Data-access seam for `pending_requests` + the two child tables
@@ -107,6 +110,13 @@ const PENDING_REQUEST_PROJECTION = {
   approvedLessonAddressZip: pendingRequests.approvedLessonAddressZip,
   staffNote: pendingRequests.staffNote,
   closedBy: pendingRequests.closedBy,
+  // M5.81 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only: the staff
+  // read's `overdue` is computed from it, and no wire field carries it.
+  replyBy: pendingRequests.replyBy,
+  waitingSince: pendingRequests.waitingSince,
+  lapsedAt: pendingRequests.lapsedAt,
+  reschedulesBookingId: pendingRequests.reschedulesBookingId,
+  movePriceCents: pendingRequests.movePriceCents,
 } as const;
 
 const PENDING_REQUEST_FULL_PROJECTION = {
@@ -130,13 +140,16 @@ export const requestsRepository = {
    */
   async findLiveByOwner(
     ownerId: string,
-    statusFilter?: RequestStatus,
+    statusFilter: RequestStatus | undefined,
+    now: Date,
   ): Promise<PendingRequestRow[]> {
+    // Item 103 Slice 2: `?status=` filters on the standing, so a request past its `reply_by`
+    // reads as cancelled before the tick closes it.
     const conditions =
       statusFilter !== undefined
         ? and(
             eq(pendingRequests.ownerId, ownerId),
-            eq(pendingRequests.status, statusFilter),
+            sql`${standingSql(now)} = ${statusFilter}`,
             live(pendingRequests),
           )
         : and(eq(pendingRequests.ownerId, ownerId), live(pendingRequests));
@@ -150,11 +163,15 @@ export const requestsRepository = {
    * `findLiveByOwner`. The route sorts by submitted_at.
    */
   async findLive(
-    statusFilter?: RequestStatus,
+    statusFilter: RequestStatus | undefined,
+    now: Date,
   ): Promise<(PendingRequestRow & { ownerId: string })[]> {
+    // Item 103 Slice 2 (R5.1a.2, R5.1b.3; Fable N3, N2): through the standing, so the bell and
+    // `?status=submitted` drop a request past its `reply_by` before the tick closes it. `now` is
+    // required, so a third caller cannot read past the standing.
     const conditions =
       statusFilter !== undefined
-        ? and(eq(pendingRequests.status, statusFilter), live(pendingRequests))
+        ? and(sql`${standingSql(now)} = ${statusFilter}`, live(pendingRequests))
         : live(pendingRequests);
     return db
       .select({ ...PENDING_REQUEST_PROJECTION, ownerId: pendingRequests.ownerId })
@@ -345,6 +362,11 @@ export const requestsRepository = {
       lessonSetting?: 'home' | 'public' | null;
       /** 9.3.0-pre.2 (her #45): its place, all five columns or none. */
       lessonAddress?: LessonAddressColumns;
+      /** Item 103 Slice 2: the clock as stamped (`lib/requestClock.ts`); every caller names both. */
+      replyBy: Date | null;
+      waitingSince: Date | null;
+      /** Item 103 Slice 2: a move of this booked lesson, at its price; both or neither. */
+      move?: { bookingId: string; priceCents: number };
     },
   ): Promise<{ id: string }> {
     const [row] = await tx
@@ -360,6 +382,10 @@ export const requestsRepository = {
         lengthWeeks: values.lengthWeeks,
         lessonSetting: values.lessonSetting ?? null,
         ...values.lessonAddress,
+        replyBy: values.replyBy?.toISOString() ?? null,
+        waitingSince: values.waitingSince?.toISOString() ?? null,
+        reschedulesBookingId: values.move?.bookingId ?? null,
+        movePriceCents: values.move?.priceCents ?? null,
         // status defaults to 'submitted' (schema); submittedAt /
         // createdAt / updatedAt default to now(); source defaults to
         // 'app'; expiredAt remains NULL (live).
@@ -426,17 +452,28 @@ export const requestsRepository = {
       lessonSetting?: 'home' | 'public' | null;
       /** 9.3.0-pre.2 (her #45): all five columns or none; `NO_LESSON_ADDRESS` clears it. */
       lessonAddress?: LessonAddressColumns;
+      /** Item 103 Slice 2: her edit that names anything restamps the clock (R5.1.5 row 3). */
+      clock?: { replyBy: Date | null; waitingSince: Date };
     },
   ): Promise<void> {
     // Drop undefined keys so they don't appear in the SET clause as
     // null overrides. Required because Drizzle's `.set({k: undefined})`
     // emits `k = NULL` in some adapter versions. The address is spread whole, so its five
     // columns are written together, NULLs included.
-    const { lessonAddress, ...scalars } = set;
+    const { lessonAddress, clock, ...scalars } = set;
     const cleaned = {
       ...Object.fromEntries(Object.entries(scalars).filter(([, v]) => v !== undefined)),
       ...lessonAddress,
-    } as Partial<Omit<typeof set, 'lessonAddress'> & LessonAddressColumns>;
+      ...(clock === undefined
+        ? {}
+        : {
+            replyBy: clock.replyBy?.toISOString() ?? null,
+            waitingSince: clock.waitingSince.toISOString(),
+          }),
+    } as Partial<
+      Omit<typeof set, 'lessonAddress' | 'clock'> &
+        LessonAddressColumns & { replyBy: string | null; waitingSince: string }
+    >;
     if (Object.keys(cleaned).length === 0) return;
     await tx
       .update(pendingRequests)
@@ -569,6 +606,12 @@ export const requestsRepository = {
       trainerStaffId: string;
       priceCents: number;
       staffNote: string | null;
+      /**
+       * Item 103 Slice 2 (R5.1.5 rows 6, 7): a suggestion on an ordinary lesson or a stay has no
+       * clock (NULL); one on a move closes at the earlier of the lesson's and the suggested start.
+       * No staff verb writes `waiting_since`.
+       */
+      replyBy: Date | null;
       terms:
         | {
             kind: 'lesson';
@@ -588,6 +631,7 @@ export const requestsRepository = {
       .set({
         status: 'approved-awaiting-payment',
         counteredAt: args.counteredAt.toISOString(),
+        replyBy: args.replyBy?.toISOString() ?? null,
         approvedAt: sql`now()`,
         approvedByStaffId: args.approvedByStaffId,
         approvedTrainerStaffId: args.trainerStaffId,
@@ -678,5 +722,191 @@ export const requestsRepository = {
           : {}),
       })
       .where(eq(pendingRequests.id, id));
+  },
+
+  // ---- item 103 Slice 2: the clock's closes and the move's reads ------------------------------
+
+  /**
+   * The tick's lapse (R5.1.5): cancelled, closed by the clock, `lapsed_at` = the `reply_by` it
+   * passed, never the tick's own now. Under the caller's `FOR UPDATE SKIP LOCKED` claim.
+   */
+  async markLapsed(tx: Tx, id: string): Promise<void> {
+    await tx
+      .update(pendingRequests)
+      .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+      .where(eq(pendingRequests.id, id));
+  },
+
+  /**
+   * A move whose old lesson is cancelled, removed or missing closes without a word (R5.1.5): who
+   * closed it is the lesson's canceller (`owner` -> `family`, anyone else -> `school`). Its
+   * still-pending notice is cancelled with it, so a row 12 queued for it never arrives.
+   */
+  async closeOrphanMove(tx: Tx, id: string, args: { closedBy: 'family' | 'school' }): Promise<void> {
+    await tx
+      .update(pendingRequests)
+      .set({ status: 'cancelled', closedBy: args.closedBy })
+      .where(eq(pendingRequests.id, id));
+    await cancelApprovalNotice(tx, id);
+  },
+
+  /**
+   * Her new send of a move (R5.1a.2, Fable N5): an open move of the same lesson whose `reply_by` has
+   * passed, but which the tick has not closed, is closed here as the tick would (`closed_by 'clock'`,
+   * `lapsed_at = reply_by`), with no notice and its pending notice cancelled, so the one-open-move
+   * index admits the new one. A move still live is left for the index's 23505.
+   */
+  async closeExpiredMoveOf(tx: Tx, bookingId: string, now: Date): Promise<void> {
+    const closed = await tx
+      .update(pendingRequests)
+      .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+      .where(
+        and(
+          eq(pendingRequests.reschedulesBookingId, bookingId),
+          inArray(pendingRequests.status, [...OPEN_CLOCK_STATUSES]),
+          isNotNull(pendingRequests.replyBy),
+          lte(pendingRequests.replyBy, now.toISOString()),
+          live(pendingRequests),
+        ),
+      )
+      .returning({ id: pendingRequests.id });
+    for (const { id } of closed) await cancelApprovalNotice(tx, id);
+  },
+
+  /**
+   * A cancel of a booked private lesson closes its open move (5.5, L2): `SKIP LOCKED`, so a cancel
+   * never waits on a move another transaction holds; the tick's orphan pass closes that one.
+   * `family` when she cancelled, `school` when staff did. No notice; its pending one is cancelled.
+   */
+  async closeOpenMoveOf(
+    tx: Tx,
+    bookingId: string,
+    args: { closedBy: 'family' | 'school' },
+  ): Promise<void> {
+    const rows = await tx
+      .select({ id: pendingRequests.id })
+      .from(pendingRequests)
+      .where(
+        and(
+          eq(pendingRequests.reschedulesBookingId, bookingId),
+          inArray(pendingRequests.status, [...OPEN_CLOCK_STATUSES]),
+          live(pendingRequests),
+        ),
+      )
+      .for('update', { skipLocked: true });
+    for (const { id } of rows) await requestsRepository.closeOrphanMove(tx, id, args);
+  },
+
+  /**
+   * The tick's second pass (R5.1a.2): open rows past their `reply_by`, oldest first, claimed
+   * `FOR UPDATE SKIP LOCKED` so two ticks never take one row.
+   */
+  async findDueLapses(tx: Tx, now: Date, limit: number): Promise<PendingRequestFullRow[]> {
+    return tx
+      .select(PENDING_REQUEST_FULL_PROJECTION)
+      .from(pendingRequests)
+      .where(
+        and(
+          inArray(pendingRequests.status, [...OPEN_CLOCK_STATUSES]),
+          isNotNull(pendingRequests.replyBy),
+          lte(pendingRequests.replyBy, now.toISOString()),
+          live(pendingRequests),
+        ),
+      )
+      .orderBy(asc(pendingRequests.replyBy), asc(pendingRequests.id))
+      .limit(limit)
+      .for('update', { skipLocked: true });
+  },
+
+  /**
+   * The tick's first pass (R5.1a.2): open moves whose old lesson is cancelled, removed or missing,
+   * the request row claimed `FOR UPDATE OF pending_requests SKIP LOCKED`. Each carries who
+   * cancelled the lesson (NULL when removed or missing).
+   */
+  async findOrphanMoves(
+    tx: Tx,
+    limit: number,
+  ): Promise<{ id: string; bookingCancelledBy: string | null }[]> {
+    return tx
+      .select({ id: pendingRequests.id, bookingCancelledBy: bookings.cancelledBy })
+      .from(pendingRequests)
+      .leftJoin(bookings, eq(bookings.id, pendingRequests.reschedulesBookingId))
+      .where(
+        and(
+          isNotNull(pendingRequests.reschedulesBookingId),
+          inArray(pendingRequests.status, [...OPEN_CLOCK_STATUSES]),
+          live(pendingRequests),
+          sql`(${bookings.id} IS NULL OR ${bookings.status} = 'cancelled' OR ${bookings.expiredAt} IS NOT NULL)`,
+        ),
+      )
+      .orderBy(asc(pendingRequests.submittedAt), asc(pendingRequests.id))
+      .limit(limit)
+      .for('update', { of: pendingRequests, skipLocked: true });
+  },
+
+  /**
+   * The open move of each booking, for `BookingWire.move_request_id` and `move_waiting_on`: one
+   * batched read. A move past its `reply_by` is not open (its standing is closed).
+   */
+  async findOpenMoveIds(
+    bookingIds: readonly string[],
+    now: Date,
+    runner: Tx | typeof db = db,
+  ): Promise<Map<string, { requestId: string; waitingOn: 'school' | 'family' }>> {
+    const result = new Map<string, { requestId: string; waitingOn: 'school' | 'family' }>();
+    if (bookingIds.length === 0) return result;
+    const rows = await runner
+      .select({
+        id: pendingRequests.id,
+        bookingId: pendingRequests.reschedulesBookingId,
+        status: pendingRequests.status,
+      })
+      .from(pendingRequests)
+      .where(
+        and(
+          inArray(pendingRequests.reschedulesBookingId, [...bookingIds]),
+          inArray(pendingRequests.status, [...OPEN_CLOCK_STATUSES]),
+          sql`(${pendingRequests.replyBy} IS NULL OR ${pendingRequests.replyBy} > ${now.toISOString()}::timestamptz)`,
+          live(pendingRequests),
+        ),
+      );
+    for (const row of rows) {
+      if (row.bookingId === null) continue;
+      result.set(row.bookingId, {
+        requestId: row.id,
+        waitingOn: row.status === 'submitted' ? 'school' : 'family',
+      });
+    }
+    return result;
+  },
+
+  /**
+   * L4 (b), Opus L3: has she sent a newer lesson request, **not a move**, sharing a dog with this
+   * one, after `since` (the lapsed one's `reply_by`)? Then row 10 is not sent: she already chose
+   * new times. A move never silences row 10, and nothing silences rows 14 and 15 (no `hasNewerMove`).
+   */
+  async hasNewerLessonRequest(
+    tx: Tx,
+    args: { ownerId: string; dogIds: readonly string[]; since: string; excludeId: string },
+  ): Promise<boolean> {
+    if (args.dogIds.length === 0) return false;
+    const rows = await tx
+      .select({ id: pendingRequests.id })
+      .from(pendingRequests)
+      .innerJoin(pendingRequestDogs, eq(pendingRequestDogs.requestId, pendingRequests.id))
+      .where(
+        and(
+          eq(pendingRequests.ownerId, args.ownerId),
+          eq(pendingRequests.category, 'private-lesson'),
+          isNull(pendingRequests.reschedulesBookingId),
+          sql`${pendingRequests.id} <> ${args.excludeId}`,
+          sql`${pendingRequests.submittedAt} > ${args.since}::timestamptz`,
+          inArray(pendingRequestDogs.dogId, [...args.dogIds]),
+          live(pendingRequestDogs),
+          live(pendingRequests),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
   },
 };

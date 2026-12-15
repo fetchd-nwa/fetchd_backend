@@ -32,6 +32,8 @@ import {
   type DuplicateRefundRetryTickResult,
 } from './duplicateRefundRetry.js';
 import { runOrderSweeperOnce, type OrderSweeperTickResult } from './orderSweeper.js';
+// Item 103 Slice 2: the request lapse tick, run first.
+import { runRequestLapseOnce, type RequestLapseTickResult } from './requestLapse.js';
 import { runMediaDerivativesOnce, type MediaDerivativesTickResult } from './mediaDerivatives.js';
 import {
   runUnfinishedStripeEventsOnce,
@@ -191,6 +193,8 @@ export interface ScheduledNotificationsTickResult {
 }
 
 export interface SchedulerTickResult {
+  /** Item 103 Slice 2: requests closed by the clock, and moves whose lesson went (`requestLapse.ts`). */
+  requestLapse: RequestLapseTickResult;
   scheduledNotifications: ScheduledNotificationsTickResult;
   cardExpiry: EnqueueCardExpiryWarningsResult;
   captureReconciler: CaptureReconcilerTickResult;
@@ -219,6 +223,23 @@ export async function runSchedulerTickOnce(
   const expoPush = opts.expoPush ?? defaultExpoPushClient;
   const log = opts.log ?? NOOP_LOG;
   const now = opts.now ?? new Date();
+
+  // Phase 0 — item 103 Slice 2 (designs/approval-system-103.md 5.5, R1.4 N3): the request lapse
+  // tick, FIRST, so a lapse's notice is queued before phase 1 claims due rows. Its own
+  // log-and-swallow boundary like every sibling; the default result is all zeros.
+  let requestLapseResult: RequestLapseTickResult = { scanned: 0, lapsed: 0, movesClosed: 0 };
+  try {
+    requestLapseResult = await runRequestLapseOnce({ now, log });
+  } catch (err) {
+    log.error(
+      {
+        workerTick: 'scheduler',
+        phase: 'request-lapse',
+        err: err instanceof Error ? err.message : String(err),
+      },
+      'request-lapse phase threw at the worker boundary; will retry next tick',
+    );
+  }
 
   // Phase 1 — scheduled-notifications claim + deliver. Own log-and-swallow
   // boundary, like every sibling phase below. It was the ONLY phase without one
@@ -467,6 +488,7 @@ export async function runSchedulerTickOnce(
   }
 
   return {
+    requestLapse: requestLapseResult,
     scheduledNotifications: notificationsResult,
     captureReconciler: captureReconcilerResult,
     orderSweeper: orderSweeperResult,

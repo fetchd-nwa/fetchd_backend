@@ -27,6 +27,7 @@ const SURVIVING_PHASES = [
   'idempotencyKeysSwept',
   'mediaDerivatives',
   'orderSweeper',
+  'requestLapse',
   'scheduledNotifications',
   'unfinishedStripeEvents',
 ];
@@ -71,6 +72,9 @@ const LOG_KEYS = [
   'orderSweeperSettled',
   'pushTicketsError',
   'pushTicketsOk',
+  'requestLapseLapsed',
+  'requestLapseMovesClosed',
+  'requestLapseScanned',
   'scheduledFailed',
   'scheduledParked',
   'scheduledParkedTotal',

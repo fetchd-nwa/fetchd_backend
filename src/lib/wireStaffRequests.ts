@@ -2,7 +2,9 @@ import type { StaffRequestWire } from '../contracts/wire.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
 import type { PendingRequestRow } from '../db/repositories/requestsRepository.js';
+import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { staffRepository } from '../db/repositories/staffRepository.js';
+import { overdueOf } from './requestClock.js';
 import { wireManyRequests } from './wireManyRequests.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,9 +21,15 @@ export type StaffQueueRow = PendingRequestRow & { ownerId: string };
  *   - `preferred_trainer`: the staffer `focus.staff_preference` names, live or since
  *     expired; omitted for `'any'`, none, or a value naming no staff row (a slug).
  */
-export async function wireStaffRequests(rows: StaffQueueRow[]): Promise<StaffRequestWire[]> {
+export async function wireStaffRequests(
+  rows: StaffQueueRow[],
+  /** Item 103 Slice 2: the read's clock, for the standing and `overdue`. */
+  now: Date,
+): Promise<StaffRequestWire[]> {
   // A staff read (her #45): a lesson's address only while the request is 'submitted'.
-  const wires = await wireManyRequests(rows, 'staff');
+  const wires = await wireManyRequests(rows, 'staff', now);
+  // Item 103 Slice 2 (R5.1.5): the late mark's hours, read once per list read.
+  const { reminderHours } = await settingsRepository.requestClockSettings();
   const dogIds = wires.flatMap((w) => [w.dog_id, ...(w.additional_dog_ids ?? [])]);
   // Only a uuid-shaped preference can name a staff row; a slug never reaches the cast.
   const preferenceIds = rows
@@ -41,8 +49,10 @@ export async function wireStaffRequests(rows: StaffQueueRow[]): Promise<StaffReq
     }
     const preferred = row.staffPreference?.toLowerCase();
     const trainerName = preferred === undefined ? undefined : trainerNames.get(preferred);
+    const overdue = overdueOf(row, now, reminderHours);
     return {
       ...wire,
+      ...(overdue !== undefined ? { overdue } : {}),
       owner: {
         id: row.ownerId,
         name: owner.name,

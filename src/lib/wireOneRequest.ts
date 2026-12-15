@@ -7,6 +7,7 @@ import type { Tx } from '../db/tx.js';
 import { pgTimestampToIso } from './pgTimestamp.js';
 import type { LessonAddressViewer } from './lessonAddress.js';
 import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requestWire.js';
+import { readMoves } from './wireManyRequests.js';
 
 /**
  * Resolve one full pending-request row to its `PendingRequestWire` shape,
@@ -24,14 +25,17 @@ export async function wireOneRequest(
   tx: Tx,
   row: PendingRequestFullRow,
   viewer: LessonAddressViewer,
+  /** Item 103 Slice 2: the answer's clock; the row is wired at its standing. */
+  now: Date,
 ): Promise<PendingRequestWire> {
-  const [dogRows, dateRows, trainerNames] = await Promise.all([
+  const [dogRows, dateRows, trainerNames, moves] = await Promise.all([
     requestsRepository.findDogsByRequestIds([row.id], tx),
     requestsRepository.findPreferredDatesByRequestIds([row.id], tx),
     staffRepository.findAnyNamesByIds(
       row.approvedTrainerStaffId === null ? [] : [row.approvedTrainerStaffId],
       tx,
     ),
+    readMoves([row], tx),
   ]);
   const dogIds = groupRequestDogs(dogRows).get(row.id);
   if (dogIds === undefined) {
@@ -40,5 +44,5 @@ export async function wireOneRequest(
   const dates = dateRows.map((r) => pgTimestampToIso(r.preferredAt));
   const trainer =
     row.approvedTrainerStaffId === null ? undefined : trainerNames.get(row.approvedTrainerStaffId);
-  return toRequestWire(row, dogIds, dates, viewer, trainer);
+  return toRequestWire(row, dogIds, dates, viewer, now, trainer, moves.get(row.id));
 }

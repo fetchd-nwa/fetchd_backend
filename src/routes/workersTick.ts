@@ -144,6 +144,10 @@ export function registerWorkersTickRoute(app: FastifyInstance, opts: WorkersTick
         scheduledQueueOk: result.scheduledNotifications.queueOk,
         pushTicketsOk: result.scheduledNotifications.pushTicketsOk,
         pushTicketsError: result.scheduledNotifications.pushTicketsError,
+        // Item 103 Slice 2: the request lapse tick (phase 0).
+        requestLapseScanned: result.requestLapse.scanned,
+        requestLapseLapsed: result.requestLapse.lapsed,
+        requestLapseMovesClosed: result.requestLapse.movesClosed,
         orderSweeperScanned: result.orderSweeper.scanned,
         orderSweeperAbandoned: result.orderSweeper.abandoned,
         orderSweeperSettled: result.orderSweeper.settled,

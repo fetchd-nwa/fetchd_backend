@@ -52,6 +52,8 @@ const FAKE_RESULT: SchedulerTickResult = {
     pushTicketsError: 0,
   },
   cardExpiry: { scanned: 0, enqueued: 0 },
+  // Item 103 Slice 2: the request lapse tick's key (phase 0).
+  requestLapse: { scanned: 0, lapsed: 0, movesClosed: 0 },
   orderSweeper: { scanned: 0, abandoned: 0, settled: 0, failed: 0, lateRefunded: 0, left: 0 },
   captureReconciler: {
     scanned: 0,

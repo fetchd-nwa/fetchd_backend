@@ -18,10 +18,12 @@ import { isAddressedTo, type StaffReader } from './wireManyThreads.js';
  * pass-2 seat's M2, default ruled in MB42, pending her answer). A sum over both campuses counts
  * her twice. Nothing about money (RULING §10 item 8).
  */
-export async function staffBell(reader: StaffReader): Promise<StaffBellWire> {
+export async function staffBell(reader: StaffReader, now: Date): Promise<StaffBellWire> {
   const [threads, submitted] = await Promise.all([
     threadsRepository.findLiveForStaff(),
-    requestsRepository.findLive('submitted'),
+    // Item 103 Slice 2 (R5.1a.2, Fable N3): through the standing, so the bell never counts a
+    // request past its `reply_by` that the tick has not closed yet.
+    requestsRepository.findLive('submitted', now),
   ]);
   const [unread, families] = await Promise.all([
     threadsRepository.findStaffUnreadCounts(

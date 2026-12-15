@@ -16,6 +16,7 @@ import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
 import { cancelApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { ApiError } from '../lib/errors.js';
+import { assertNotRanOut } from '../lib/requestClock.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { lessonAddressColumnsOf, suggestedAddressOf } from '../lib/lessonAddress.js';
 import { bookLessonInTx } from '../lib/lessonBooking.js';
@@ -119,6 +120,9 @@ export function registerRequestConfirmRoute(
           if (row === undefined || row.expiredAt !== null || row.ownerId !== principal.ownerId) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
+          // 1b. Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
+          const now = nowFactory();
+          assertNotRanOut(row, now);
           // 2. She says yes to exactly the answer she read, or to a first approval, which has none.
           if (instantOf(body.countered_at) !== instantOf(row.counteredAt)) {
             throw new ApiError(
@@ -133,7 +137,6 @@ export function registerRequestConfirmRoute(
               `pending request ${id} is ${row.status} and cannot be confirmed`,
             );
           }
-          const now = nowFactory();
           const dogRows = await requestsRepository.findDogsByRequestIds([id], tx);
           const dogs = groupRequestDogs(dogRows).get(id);
           if (dogs === undefined) {
@@ -164,7 +167,7 @@ export function registerRequestConfirmRoute(
           }
           return {
             status: 200,
-            body: { request: await wireOneRequest(tx, updated, 'owner'), booking },
+            body: { request: await wireOneRequest(tx, updated, 'owner', now), booking },
           };
         },
       );

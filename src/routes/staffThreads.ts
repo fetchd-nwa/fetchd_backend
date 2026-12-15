@@ -170,6 +170,8 @@ export interface StaffThreadsRouteOpts extends AuthRouteOptions {
   r2?: R2Client;
   /** Override the Expo client the direct push sends through (contract tests inject the stub). */
   expoPush?: ExpoPushClient;
+  /** Item 103 Slice 2: the bell's clock (a request past its `reply_by` is not counted). */
+  now?: () => Date;
 }
 
 export function registerStaffThreadsRoute(
@@ -590,7 +592,7 @@ export function registerStaffThreadsRoute(
     async (request): Promise<StaffBellWire> => {
       const principal = requirePrincipal(request);
       requireStaff(principal, 'read the staff bell');
-      return staffBell(readerOf(principal));
+      return staffBell(readerOf(principal), (opts.now ?? ((): Date => new Date()))());
     },
   );
 }

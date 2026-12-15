@@ -21,6 +21,7 @@ import { LOCATION_SLUGS, requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
+import { assertNotRanOut } from '../lib/requestClock.js';
 import {
   NO_LESSON_ADDRESS,
   lessonAddressBodySchema,
@@ -232,9 +233,11 @@ export function registerStaffRequestsRoute(
       const principal = requirePrincipal(request);
       requireStaff(principal, 'read the staff request queue');
       const { status } = parseStatusQuery(request.query);
-      const rows = await requestsRepository.findLive(status);
+      // Item 103 Slice 2: `?status=` and every row read at the standing, on one clock.
+      const now = nowFactory();
+      const rows = await requestsRepository.findLive(status, now);
       const sorted = sortRequestsBySubmittedAt(rows, 'desc');
-      return wireStaffRequests(sorted);
+      return wireStaffRequests(sorted, now);
     },
   );
 
@@ -267,13 +270,15 @@ export function registerStaffRequestsRoute(
           if (row === undefined || row.expiredAt !== null) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
+          // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
+          const now = nowFactory();
+          assertNotRanOut(row, now);
           if (row.status !== 'submitted') {
             throw new ApiError(
               'conflict',
               `pending request ${id} is ${row.status} and cannot be approved`,
             );
           }
-          const now = nowFactory();
 
           // 2. Branch on category.
           if (row.category === 'board-and-train') {
@@ -369,7 +374,7 @@ export function registerStaffRequestsRoute(
             throw new Error(`approve ${id}: row vanished before re-fetch`);
           }
           // A staff read (her #45): a closed request's place is not in it.
-          const wire = await wireOneRequest(tx, updated, 'staff');
+          const wire = await wireOneRequest(tx, updated, 'staff', now);
           return { status: 200, body: wire };
         },
       );
@@ -407,6 +412,9 @@ export function registerStaffRequestsRoute(
           if (row === undefined || row.expiredAt !== null) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
+          // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
+          const now = nowFactory();
+          assertNotRanOut(row, now);
           if (row.status !== 'submitted' && row.status !== 'approved-awaiting-payment') {
             throw new ApiError(
               'conflict',
@@ -416,7 +424,6 @@ export function registerStaffRequestsRoute(
           if (!isRequestService(row.category)) {
             refuse(`a ${row.category} request takes no suggestion`);
           }
-          const now = nowFactory();
           const dogIds = await readRequestDogIds(tx, id);
           const dogNames = await namesInOrder(tx, dogIds);
           const stored = {
@@ -440,6 +447,8 @@ export function registerStaffRequestsRoute(
               ...stored,
               trainerStaffId: lesson.trainer.id,
               priceCents: lesson.trainer.lessonPriceCents as number,
+              // Item 103 Slice 2 (R5.1.5 row 6): a suggestion on an ordinary lesson has no clock.
+              replyBy: null,
               terms: { kind: 'lesson', ...lesson },
             });
             notice = lessonSuggestedNotice({
@@ -464,6 +473,7 @@ export function registerStaffRequestsRoute(
               ...stored,
               trainerStaffId: stay.trainer.id,
               priceCents: stay.priceCents,
+              replyBy: null,
               terms: { kind: 'stay', dropoffAt: stay.dropoffAt, pickupAt: stay.pickupAt },
             });
             notice = boardTrainSuggestedNotice({
@@ -480,7 +490,7 @@ export function registerStaffRequestsRoute(
           if (updated === undefined) {
             throw new Error(`counter ${id}: row vanished before re-fetch`);
           }
-          return { status: 200, body: await wireOneRequest(tx, updated, 'staff') };
+          return { status: 200, body: await wireOneRequest(tx, updated, 'staff', now) };
         },
       );
       return outcome.body;
@@ -516,6 +526,9 @@ export function registerStaffRequestsRoute(
           if (row === undefined || row.expiredAt !== null) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
+          // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
+          const now = nowFactory();
+          assertNotRanOut(row, now);
           const takeBack = row.status === 'approved-awaiting-payment';
           if (row.status !== 'submitted' && !takeBack) {
             throw new ApiError(
@@ -531,14 +544,14 @@ export function registerStaffRequestsRoute(
             staffNote: reason,
           });
           const dogNames = await namesInOrder(tx, await readRequestDogIds(tx, id));
-          await tell(tx, row, nowFactory(), closedNotice(row, takeBack, dogNames, reason));
+          await tell(tx, row, now, closedNotice(row, takeBack, dogNames, reason));
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {
             throw new Error(`deny ${id}: row vanished before re-fetch`);
           }
           // A staff read (her #45): a closed request's place is not in it.
-          const wire = await wireOneRequest(tx, updated, 'staff');
+          const wire = await wireOneRequest(tx, updated, 'staff', now);
           return { status: 200, body: wire };
         },
       );

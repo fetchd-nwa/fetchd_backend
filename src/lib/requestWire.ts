@@ -8,10 +8,12 @@ import {
 } from './lessonAddress.js';
 import { requestStatus, type LocationKey } from '../db/schema/schema.js';
 import type {
+  PendingRequestMoveWire,
   PendingRequestNotesWire,
   PendingRequestFocusWire,
   PendingRequestWire,
 } from '../contracts/wire.js';
+import { requestStanding } from './requestClock.js';
 
 /**
  * Wire shape for `PendingRequest` per DATA-CONTRACT §B (R1, R8). The DB
@@ -89,6 +91,13 @@ export interface PendingRequestRowForWire extends LessonAddressColumns {
   approvedLessonAddressZip: string | null;
   staffNote: string | null;
   closedBy: 'school' | 'family' | 'clock' | null;
+  // M5.81 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only (the staff
+  // read's `overdue` is computed from it); `movePriceCents` reaches the wire as `move.price_cents`.
+  replyBy: string | null;
+  waitingSince: string | null;
+  lapsedAt: string | null;
+  reschedulesBookingId: string | null;
+  movePriceCents: number | null;
 }
 
 /** Lead + additional dog ids for one request, sorted for snapshot stability. */
@@ -123,8 +132,19 @@ export function toRequestWire(
   dogIds: PendingRequestDogIds,
   preferredDates: string[],
   viewer: LessonAddressViewer,
+  /**
+   * Item 103 Slice 2: the read's clock, required. Past `reply_by` every read gives the standing
+   * (`lib/requestClock.ts`): cancelled, closed by the clock, `lapsed_at` = `reply_by`, ticked or not.
+   */
+  now: Date,
   approvedTrainerName?: string,
+  /** Item 103 Slice 2: a move's lesson and pair, read at this read (`wireManyRequests`). */
+  move?: PendingRequestMoveWire,
 ): PendingRequestWire {
+  const standing = requestStanding(row, now);
+  // The address readers read the standing's status (Fable L1): a lapsed, unticked request carries
+  // no address to staff, as a closed one does.
+  const read = { ...row, status: standing.status };
   const wire: PendingRequestWire = {
     id: row.id,
     dog_id: dogIds.lead,
@@ -132,14 +152,14 @@ export function toRequestWire(
     submitted_at: pgTimestampToIso(row.submittedAt),
     preferred_dates: preferredDates,
     focus: buildFocus(row),
-    status: row.status,
+    status: standing.status,
   };
   if (dogIds.additional.length > 0) wire.additional_dog_ids = dogIds.additional;
   const notes = buildNotes(row);
   if (notes !== undefined) wire.notes = notes;
   if (row.lengthWeeks !== null) wire.length_weeks = row.lengthWeeks;
   if (row.lessonSetting !== null) wire.lesson_setting = row.lessonSetting;
-  const lessonAddress = requestAddressForReader(row, viewer);
+  const lessonAddress = requestAddressForReader(read, viewer);
   if (lessonAddress !== undefined) wire.lesson_address = lessonAddress;
   if (row.approvedAt !== null) wire.approved_at = pgTimestampToIso(row.approvedAt);
   // Wire 1.13.0 — the staff actor, omit-on-null. Present ⇒ a staffer approved
@@ -162,10 +182,13 @@ export function toRequestWire(
     wire.approved_duration_minutes = row.approvedDurationMinutes;
   }
   if (row.approvedLocation !== null) wire.approved_location = row.approvedLocation;
-  const suggestedAddress = suggestedAddressForReader(row, viewer);
+  const suggestedAddress = suggestedAddressForReader(read, viewer);
   if (suggestedAddress !== undefined) wire.approved_lesson_address = suggestedAddress;
   if (row.staffNote !== null) wire.staff_note = row.staffNote;
-  if (row.closedBy !== null) wire.closed_by = row.closedBy;
+  if (standing.closedBy !== null) wire.closed_by = standing.closedBy;
+  if (row.replyBy !== null) wire.reply_by = pgTimestampToIso(row.replyBy);
+  if (standing.lapsedAt !== null) wire.lapsed_at = pgTimestampToIso(standing.lapsedAt);
+  if (move !== undefined) wire.move = move;
   return wire;
 }
 

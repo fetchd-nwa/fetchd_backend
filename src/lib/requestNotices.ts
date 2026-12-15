@@ -259,3 +259,42 @@ export function boardTrainTakenBackNotice(a: {
     ...requestLink(a.requestId, 'board-and-train'),
   };
 }
+
+// ---- item 103 Slice 2: the clock's and the move's rows (designs/approval-system-103.md 5.7,
+// R5.1a.5). Dates are `noticeDayTime`, dogs lead first.
+
+/** Row 10: nobody at the school answered her lesson request by its `reply_by`. */
+export function lessonRequestExpiredNotice(a: {
+  requestId: string;
+  dogNames: readonly string[];
+}): RequestNotice {
+  return {
+    type: 'request-expired',
+    title: 'No reply in time',
+    body: `We didn't answer ${namesOf(a.dogNames)}'s lesson request in time. Tap to choose new times.`,
+    ...requestLink(a.requestId, 'private-lesson'),
+  };
+}
+
+/**
+ * Rows 14 and 15: a move ran out, its lesson still booked. Row 14 when nobody at the school
+ * answered it; row 15 when the school suggested a time she did not confirm in time.
+ */
+export function moveExpiredNotice(a: {
+  requestId: string;
+  dogNames: readonly string[];
+  /** The lesson's start, which stands. */
+  from: Date;
+  /** A suggestion was waiting for her (row 15). */
+  suggested: boolean;
+}): RequestNotice {
+  const notMoved = `${namesOf(a.dogNames)}'s lesson was not moved from ${noticeDayTime(a.from)}.`;
+  return {
+    type: 'request-expired',
+    title: "Your lesson wasn't moved",
+    body: a.suggested
+      ? `${notMoved} The new time wasn't confirmed in time.`
+      : `We didn't answer in time, so ${notMoved}`,
+    ...requestLink(a.requestId, 'private-lesson'),
+  };
+}

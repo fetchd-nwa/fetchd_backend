@@ -24,6 +24,7 @@ import {
   type LessonAddressColumns,
 } from '../lib/lessonAddress.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
+import { assertNotRanOut, stampOnHerWrite } from '../lib/requestClock.js';
 import { requireOwner } from '../lib/principalNarrows.js';
 import {
   BOARD_TRAIN_WEEKS,
@@ -223,9 +224,11 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
       const { status } = parseStatusQuery(request.query);
       if (principal.kind !== 'owner') return [];
 
-      const rows = await requestsRepository.findLiveByOwner(principal.ownerId, status);
+      // Item 103 Slice 2: `?status=` and every row read at the standing, on one clock.
+      const now = nowFactory();
+      const rows = await requestsRepository.findLiveByOwner(principal.ownerId, status, now);
       const sorted = sortRequestsBySubmittedAt(rows, 'desc');
-      return wireManyRequests(sorted, 'owner');
+      return wireManyRequests(sorted, 'owner', now);
     },
   );
 
@@ -243,7 +246,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
       if (row === undefined) {
         throw new ApiError('not_found', `pending request ${id} not found`);
       }
-      const [wire] = await wireManyRequests([row], 'owner');
+      const [wire] = await wireManyRequests([row], 'owner', nowFactory());
       if (wire === undefined) {
         // pending_request_dogs is empty for this request — structural bug.
         throw new Error(
@@ -374,6 +377,16 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             }
           }
 
+          // 2c. Item 103 Slice 2 (R5.1.5 rows 1, 4): her send stamps the clock, read in this
+          //     transaction: a lesson runs out `msg.request_expiry_hours` on; a stay has no clock.
+          //     `waiting_since` is now either way: the staff card's late mark counts from it.
+          const now = nowFactory();
+          const clock = stampOnHerWrite({
+            kind: parsed.category === 'private-lesson' ? 'lesson' : 'stay',
+            now,
+            settings: await settingsRepository.requestClockSettings(tx),
+          });
+
           // 3. INSERT pending_requests row.
           const { id } = await requestsRepository.create(tx, {
             ownerId: principal.ownerId,
@@ -386,6 +399,8 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             lengthWeeks: parsed.lengthWeeks,
             lessonSetting: parsed.lessonSetting,
             lessonAddress: parsed.lessonAddress,
+            replyBy: clock.replyBy,
+            waitingSince: clock.waitingSince,
           });
 
           // 4. INSERT join rows.
@@ -402,7 +417,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (row === undefined) {
             throw new Error(`POST /requests: row ${id} vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([row], 'owner', tx);
+          const [wire] = await wireManyRequests([row], 'owner', now, tx);
           if (wire === undefined) {
             throw new Error(`POST /requests: wire assembly for ${id} returned no row`);
           }
@@ -456,11 +471,14 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           // 2. State-machine guard — editable while 'submitted', or while the school's
           //    suggestion waits for her (9.3.0-pre.3, #55 B7). The other states, a first
           //    approval of her own dates among them, are observable but immutable from her side.
-          const suggested = row.status === 'approved-awaiting-payment' && row.counteredAt !== null;
-          if (row.status !== 'submitted' && !suggested) {
+          //    Item 103 Slice 2: read at the standing; one past its `reply_by` ran out (409).
+          const now = nowFactory();
+          const standing = assertNotRanOut(row, now);
+          const suggested = standing.status === 'approved-awaiting-payment' && row.counteredAt !== null;
+          if (standing.status !== 'submitted' && !suggested) {
             throw new ApiError(
               'conflict',
-              `pending request ${id} is ${row.status} and cannot be edited`,
+              `pending request ${id} is ${standing.status} and cannot be edited`,
             );
           }
 
@@ -529,6 +547,18 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             await cancelApprovalNotice(tx, id);
           }
 
+          // 2f. Item 103 Slice 2 (R5.1.5 rows 3, 5): an edit that names anything leaves the row
+          //     'submitted' (2e) and restamps the clock for its kind; `PATCH {}` stamps nothing,
+          //     in either status (Fable M1).
+          const clock =
+            Object.keys(body).length > 0
+              ? stampOnHerWrite({
+                  kind: row.category === 'private-lesson' ? 'lesson' : 'stay',
+                  now,
+                  settings: await settingsRepository.requestClockSettings(tx),
+                })
+              : undefined;
+
           await requestsRepository.update(tx, id, {
             notesPerDog: parsed.notesPerDog,
             notesJoint: parsed.notesJoint,
@@ -537,6 +567,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             lengthWeeks: parsed.lengthWeeks,
             lessonSetting: parsed.lessonSetting,
             lessonAddress,
+            ...(clock !== undefined ? { clock } : {}),
           });
           if (parsed.preferredDates !== undefined) {
             await requestsRepository.replacePreferredDates(tx, id, parsed.preferredDates);
@@ -548,7 +579,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (updated === undefined) {
             throw new Error(`PATCH /requests/${id}: row vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([updated], 'owner', tx);
+          const [wire] = await wireManyRequests([updated], 'owner', now, tx);
           if (wire === undefined) {
             throw new Error(`PATCH /requests/${id}: wire assembly returned no row`);
           }
@@ -590,6 +621,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (row === undefined || row.expiredAt !== null || row.ownerId !== principal.ownerId) {
             throw new ApiError('not_found', `pending request ${id} not found`);
           }
+          // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
+          const now = nowFactory();
+          assertNotRanOut(row, now);
           if (row.status === 'cancelled' || row.status === 'converted') {
             throw new ApiError(
               'conflict',
@@ -606,7 +640,7 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           if (updated === undefined) {
             throw new Error(`POST /requests/${id}/cancel: row vanished before re-fetch`);
           }
-          const [wire] = await wireManyRequests([updated], 'owner', tx);
+          const [wire] = await wireManyRequests([updated], 'owner', now, tx);
           if (wire === undefined) {
             throw new Error(`POST /requests/${id}/cancel: wire assembly returned no row`);
           }

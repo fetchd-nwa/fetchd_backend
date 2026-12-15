@@ -86,6 +86,8 @@ const TICK_RESULT: SchedulerTickResult = {
     pushTicketsError: 0,
   },
   cardExpiry: { scanned: 0, enqueued: 0 },
+  // Item 103 Slice 2: the request lapse tick's key (phase 0).
+  requestLapse: { scanned: 0, lapsed: 0, movesClosed: 0 },
   orderSweeper: { scanned: 0, abandoned: 0, settled: 0, failed: 0, lateRefunded: 0, left: 0 },
   captureReconciler: {
     scanned: 0,
@@ -698,6 +700,8 @@ test('POST /workers/tick: the completion log line carries every phase counter', 
         queueOk: false,
       },
       cardExpiry: { scanned: 31, enqueued: 32 },
+      // Item 103 Slice 2 (B19): the request lapse tick's three leaves.
+      requestLapse: { scanned: 41, lapsed: 42, movesClosed: 43 },
       captureReconciler: {
         ...TICK_RESULT.captureReconciler,
         scanned: 51,
@@ -784,6 +788,10 @@ test('POST /workers/tick: the completion log line carries every phase counter', 
   assert.equal(complete['duplicateRefundRetryAbandonedFailedExceedsOwed'], 87);
   // P22 B-8: the unfinished-claim count.
   assert.equal(complete['stripeEventsUnfinished'], 91);
+  // Item 103 Slice 2 (B19): the request lapse tick, each a leaf of its own.
+  assert.equal(complete['requestLapseScanned'], 41);
+  assert.equal(complete['requestLapseLapsed'], 42);
+  assert.equal(complete['requestLapseMovesClosed'], 43);
 
   // Phase 1's poison-row leaves (2026-09-03). `scanned - sent` stopped meaning
   // "still due" the moment a row could fail alone or park, so the two counters

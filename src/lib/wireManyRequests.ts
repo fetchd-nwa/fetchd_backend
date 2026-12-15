@@ -1,4 +1,6 @@
+import type { PendingRequestMoveWire } from '../contracts/wire.js';
 import { db } from '../db/client.js';
+import { bookingsRepository } from '../db/repositories/bookingsRepository.js';
 import {
   requestsRepository,
   type PendingRequestRow,
@@ -28,6 +30,8 @@ import { groupRequestDogs, toRequestWire, type PendingRequestWire } from './requ
 export async function wireManyRequests(
   rows: PendingRequestRow[],
   viewer: LessonAddressViewer,
+  /** Item 103 Slice 2: the read's clock; every row is wired at its standing (`toRequestWire`). */
+  now: Date,
   runner: Tx | typeof db = db,
 ): Promise<PendingRequestWire[]> {
   if (rows.length === 0) return [];
@@ -35,10 +39,11 @@ export async function wireManyRequests(
   const trainerIds = rows
     .map((r) => r.approvedTrainerStaffId)
     .filter((id): id is string => id !== null);
-  const [dogRows, dateRows, trainerNames] = await Promise.all([
+  const [dogRows, dateRows, trainerNames, moves] = await Promise.all([
     requestsRepository.findDogsByRequestIds(ids, runner),
     requestsRepository.findPreferredDatesByRequestIds(ids, runner),
     staffRepository.findAnyNamesByIds(trainerIds, runner),
+    readMoves(rows, runner),
   ]);
   const dogsByRequest = groupRequestDogs(dogRows);
   const datesByRequest = groupPreferredDates(dateRows);
@@ -50,8 +55,50 @@ export async function wireManyRequests(
     const dates = datesByRequest.get(row.id) ?? [];
     const trainer =
       row.approvedTrainerStaffId === null ? undefined : trainerNames.get(row.approvedTrainerStaffId);
-    return toRequestWire(row, dogIds, dates, viewer, trainer);
+    return toRequestWire(row, dogIds, dates, viewer, now, trainer, moves.get(row.id));
   });
+}
+
+/**
+ * Item 103 Slice 2 (`PendingRequestMoveWire`; R5.1a.2, Fable N7): each move's lesson, read at the
+ * read: its start, length and campus, and its trainer with her name. Two batched reads, whatever
+ * the row count. The price is the one copied at the send, never re-read. The trainer is the
+ * lesson's; a lesson with none (never, by C1) falls back to the pair's `staff_preference`.
+ */
+export async function readMoves(
+  rows: readonly PendingRequestRow[],
+  runner: Tx | typeof db = db,
+): Promise<Map<string, PendingRequestMoveWire>> {
+  const result = new Map<string, PendingRequestMoveWire>();
+  const moving = rows.filter(
+    (r): r is PendingRequestRow & { reschedulesBookingId: string; movePriceCents: number } =>
+      r.reschedulesBookingId !== null && r.movePriceCents !== null,
+  );
+  if (moving.length === 0) return result;
+  const lessons = await bookingsRepository.findMoveSources(
+    moving.map((r) => r.reschedulesBookingId),
+    runner,
+  );
+  const trainerOf = (r: (typeof moving)[number]): string | null =>
+    lessons.get(r.reschedulesBookingId)?.trainerStaffId ?? r.staffPreference;
+  const names = await staffRepository.findAnyNamesByIds(
+    moving.map(trainerOf).filter((id): id is string => id !== null),
+    runner,
+  );
+  for (const r of moving) {
+    const lesson = lessons.get(r.reschedulesBookingId);
+    const trainerId = trainerOf(r);
+    if (lesson === undefined || trainerId === null) continue;
+    result.set(r.id, {
+      booking_id: r.reschedulesBookingId,
+      from_at: pgTimestampToIso(lesson.scheduledAt),
+      price_cents: r.movePriceCents,
+      trainer: { staff_id: trainerId, name: names.get(trainerId) ?? '' },
+      ...(lesson.durationMinutes !== null ? { duration_minutes: lesson.durationMinutes } : {}),
+      ...(lesson.location !== null ? { location: lesson.location } : {}),
+    });
+  }
+  return result;
 }
 
 /**
