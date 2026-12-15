@@ -145,7 +145,11 @@ describe('L1, AM3, N1: a lesson booked at once, at the trainer’s price, and he
       .select({ key: scheduledNotifications.dedupeKey })
       .from(scheduledNotifications)
       .where(like(scheduledNotifications.dedupeKey, `booking-reminder:${wire.id}%`));
-    assert.equal(reminders.length, 1);
+    // Item 103 Slice 2 (5.7): a private lesson queues the 24 h row and the second one.
+    assert.deepEqual(reminders.map((r) => r.key).sort(), [
+      `booking-reminder:${wire.id}`,
+      `booking-reminder:${wire.id}:second`,
+    ]);
 
     const [notice, ...more] = await staffLessonNotices(wire.id);
     assert.deepEqual(more, []);
@@ -530,7 +534,8 @@ describe('L6, N2: one core for her yes and the staff book', () => {
     return db
       .select({ type: scheduledNotifications.type, scheduledFor: scheduledNotifications.scheduledFor })
       .from(scheduledNotifications)
-      .where(and(eq(scheduledNotifications.bookingId, id), eq(scheduledNotifications.type, 'booking-reminder')));
+      .where(and(eq(scheduledNotifications.bookingId, id), eq(scheduledNotifications.type, 'booking-reminder')))
+      .orderBy(scheduledNotifications.scheduledFor);
   }
 
   test('L6: twin seeds, her yes and the staff book, write equal booking columns but the booker, the notes and the place', SKIP_WHEN_NO_DB, async () => {
@@ -550,7 +555,8 @@ describe('L6, N2: one core for her yes and the staff book', () => {
     assert.equal(hers.bookedByStaffId, null);
     assert.equal(staffs.bookedByStaffId, FIXTURE_IDS.staffAmberId);
     assert.deepEqual(await remindersOf(wire.id), herReminders);
-    assert.equal(herReminders.length, 1, 'both roads queue the reminder');
+    // Item 103 Slice 2 (5.7): the 24 h row and the second one, on both roads.
+    assert.equal(herReminders.length, 2, 'both roads queue the two reminders');
   });
 
   test('N2: the core inserts through the gate mapping: a trigger’s check_violation is her 422, never a 500, on both roads', SKIP_WHEN_NO_DB, async () => {

@@ -1,6 +1,7 @@
 import { db } from '../db/client.js';
 import { lockCharge, lockPools } from '../db/locks.js';
 import { bookingsRepository, type BookingFullRow } from '../db/repositories/bookingsRepository.js';
+import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import { chargesRepository } from '../db/repositories/chargesRepository.js';
 import { checkinEventsRepository } from '../db/repositories/checkinEventsRepository.js';
 import { creditLedgerRepository } from '../db/repositories/creditLedgerRepository.js';
@@ -181,6 +182,14 @@ export async function cancelBookingInTx(
     now,
     log,
   });
+  // Item 103 Slice 2 (5.5 `:2451`, R3.7 L2): a lesson's cancel closes its open move in this
+  // transaction, `SKIP LOCKED` (a move another transaction holds is the tick's orphan pass's), with
+  // no notice and its pending one cancelled: she cancelled, or the school did.
+  if (row.category === 'private-lesson') {
+    await requestsRepository.closeOpenMoveOf(tx, id, {
+      closedBy: cancelledBy === 'owner' ? 'family' : 'school',
+    });
+  }
   const creditRefundedOwnerId = returned[0]?.ownerId;
 
   // 8. Wire the updated row for the response.

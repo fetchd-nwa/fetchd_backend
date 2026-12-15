@@ -20,6 +20,8 @@ import { assertNotRanOut } from '../lib/requestClock.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
 import { lessonAddressColumnsOf, suggestedAddressOf } from '../lib/lessonAddress.js';
 import { bookLessonInTx } from '../lib/lessonBooking.js';
+import { moveBookingInTx } from '../lib/moveBooking.js';
+import type { EngineLog } from '../lib/confirmCharge.js';
 import { pgTimestampToDate } from '../lib/pgTimestamp.js';
 import { requireOwner } from '../lib/principalNarrows.js';
 import {
@@ -142,8 +144,10 @@ export function registerRequestConfirmRoute(
           if (dogs === undefined) {
             throw new Error(`pending_request ${id}: no live pending_request_dogs rows`);
           }
-          const book = row.category === 'private-lesson' ? bookLesson : bookStay;
-          const yes = await book(tx, row, dogs, now);
+          const yes =
+            row.category === 'private-lesson'
+              ? await bookLesson(tx, row, dogs, now, request.log)
+              : await bookStay(tx, row, dogs, now);
 
           // 'converted', keeping the STORED approver's id (never '', NOTE-7) and the
           // approval instant.
@@ -287,6 +291,7 @@ async function bookLesson(
   row: PendingRequestFullRow,
   dogs: PendingRequestDogIds,
   now: Date,
+  log: EngineLog,
 ): Promise<Yes> {
   if (
     row.approvedScheduledAt === null ||
@@ -313,18 +318,34 @@ async function bookLesson(
       : { lessonSetting: 'public' as const, lessonAddress: suggestedPlace };
   // The core the staff lesson book shares (item 85 part 2, `lib/lessonBooking.ts`): the
   // trainer's lock and calendar, the gates, the insert, the reminders.
-  const inserted = await bookLessonInTx(tx, {
-    ownerId: row.ownerId,
-    dogs,
-    trainer,
-    scheduledAt,
-    durationMinutes: row.approvedDurationMinutes ?? DEFAULT_LESSON_MINUTES,
-    location: row.approvedLocation,
-    place,
-    notes: row.staffNote,
-    quotedPriceCents: row.approvedPriceCents,
-    reader: 'family',
-  });
+  const book = (excludeBookingId?: string, oldMinutes?: number | null) =>
+    bookLessonInTx(tx, {
+      ownerId: row.ownerId,
+      dogs,
+      trainer,
+      scheduledAt,
+      durationMinutes: row.approvedDurationMinutes ?? oldMinutes ?? DEFAULT_LESSON_MINUTES,
+      location: row.approvedLocation as NonNullable<typeof row.approvedLocation>,
+      place,
+      notes: row.staffNote,
+      quotedPriceCents: row.approvedPriceCents as number,
+      reader: 'family',
+      now,
+      ...(excludeBookingId !== undefined ? { excludeBookingId } : {}),
+    });
+  // Item 103 Slice 2: her yes to a suggested move books through the move's core (C5 under the
+  // old lesson's lock), never counting her own old lesson as a clash, and cancels it as moved.
+  // No notice: she tapped it herself (L1). Her route converts after, as built.
+  const inserted =
+    row.reschedulesBookingId === null
+      ? await book()
+      : await moveBookingInTx(tx, {
+          request: row,
+          now,
+          log,
+          reader: 'family',
+          book: (old) => book(old.id, old.durationMinutes),
+        });
   return { bookingId: inserted.bookingId, approvedByStaffId: row.approvedByStaffId };
 }
 

@@ -31,6 +31,8 @@ import {
  *   - `notify`: the `booking-cancelled` feed row, in its own savepoint. The rebook passes false:
  *     her one notice is the change's (`noticeStaffRebooked`).
  *   - The row's reminders torn down.
+ *   - Item 103 Slice 2: a move cancels its old lesson here too, `cancelledBy: 'moved'` with the
+ *     lesson it became (`movedToBookingId`) and `notify: false` (`lib/moveBooking.ts`).
  *
  * Answers every return written, empty when the row spent no credit.
  */
@@ -40,12 +42,13 @@ export async function cancelUpcomingInTx(
     row: BookingFullRow;
     /** `refuseDayCancel`'s answer on a day row; empty on any other. */
     liveDogIds: readonly string[];
-    cancelledBy: 'owner' | 'staff';
     cancelReason?: string;
-    notify: boolean;
     now: Date;
     log: EngineLog;
-  },
+  } & (
+    | { cancelledBy: 'owner' | 'staff'; notify: boolean }
+    | { cancelledBy: 'moved'; movedToBookingId: string; notify: false }
+  ),
 ): Promise<ReturnedCredit[]> {
   const { row, liveDogIds, cancelledBy, cancelReason, now, log } = args;
   const id = row.id;
@@ -53,7 +56,13 @@ export async function cancelUpcomingInTx(
   // 4. Soft-cancel, nothing forfeited (P21: no cancel window exists, so a deadline
   //    stamped before P21 is read by nothing). `cancelledBy` + `cancelReason` (R5)
   //    record WHO/WHY for the banner.
-  await bookingsRepository.markCancelled(tx, { id, cancelledBy, cancelReason, now });
+  await bookingsRepository.markCancelled(tx, {
+    id,
+    cancelledBy,
+    cancelReason,
+    now,
+    ...(args.cancelledBy === 'moved' ? { movedToBookingId: args.movedToBookingId } : {}),
+  });
 
   // 5. Every credit back, and no money (CXL-U04, D14; design.md:4151-4154). A day
   //    session returns one credit per dog still on it, each to the lot its live debit
@@ -68,6 +77,7 @@ export async function cancelUpcomingInTx(
   // 7. booking-cancelled notification to the booking's owner (dog chips
   //    resolved from booking_dogs), in its own savepoint: a notice never un-records
   //    the credits returned above.
+  // A move passes `notify: false` (the union above): her one notice is the move's (row 11).
   if (args.notify) {
     await noticeBookingCancelled(tx, {
       bookingId: id,

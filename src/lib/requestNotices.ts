@@ -298,3 +298,50 @@ export function moveExpiredNotice(a: {
     ...requestLink(a.requestId, 'private-lesson'),
   };
 }
+
+/** Row 11: staff accept a move. It opens the new lesson. */
+export function lessonMovedNotice(a: { bookingId: string; trainer: string; at: Date }): RequestNotice {
+  return {
+    type: 'booking-confirmed',
+    title: 'Moved',
+    body: `Your lesson with ${a.trainer} is now ${noticeDayTime(a.at)}.`,
+    ...bookingLink(a.bookingId),
+  };
+}
+
+/** Row 12: staff suggest a time on a move, or change that suggestion. */
+export function moveSuggestedNotice(a: {
+  requestId: string;
+  trainer: string;
+  dogNames: readonly string[];
+  from: Date;
+  at: Date;
+}): RequestNotice {
+  return {
+    type: 'request-approved',
+    title: 'New time suggested',
+    body:
+      `${a.trainer} can move ${namesOf(a.dogNames)}'s lesson from ${noticeDayTime(a.from)} ` +
+      `to ${noticeDayTime(a.at)}. Tap to answer.`,
+    ...requestLink(a.requestId, 'private-lesson'),
+  };
+}
+
+/**
+ * Row 13: staff decline a move, or take back its suggestion, its lesson still booked. With no
+ * reason it ends at the time, with a period.
+ */
+export function moveDeclinedNotice(a: {
+  requestId: string;
+  dogNames: readonly string[];
+  from: Date;
+  reason: string | null;
+}): RequestNotice {
+  const notMoved = `${namesOf(a.dogNames)}'s lesson was not moved from ${noticeDayTime(a.from)}`;
+  return {
+    type: 'request-declined',
+    title: "We can't move this lesson",
+    body: a.reason === null ? `${notMoved}.` : `${notMoved}: ${a.reason}`,
+    ...requestLink(a.requestId, 'private-lesson'),
+  };
+}

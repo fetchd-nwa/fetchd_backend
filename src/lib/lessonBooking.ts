@@ -23,6 +23,10 @@ import { assertTrainerFree } from './trainerSchedule.js';
  *      that changes between the check and the insert is her 422, never a 500;
  *   4. the reminders (`enqueueBookingReminders`).
  *
+ * Item 103 Slice 2: her yes to a suggested move runs it inside `moveBookingInTx` with
+ * `excludeBookingId`, so her own old lesson never holds the new hour; `now` reaches the reminders,
+ * which skip a row whose time has passed.
+ *
  * It moves no money: no Stripe client, no order, no charge. The quote is the caller's, read under
  * the trainer's staff row `FOR SHARE`; the length is the caller's, defaulted by the caller (§13 N1).
  * The staff approve keeps its own road (`staffRequests.ts` `bookOnApproval`), which books over a
@@ -43,6 +47,10 @@ export async function bookLessonInTx(
     reader: 'staff' | 'family';
     /** The staffer who booked it (`bookings.booked_by_staff_id`); absent on her yes. */
     bookedByStaffId?: string;
+    /** Item 103 Slice 2: a move's own old lesson, which never counts as a clash. */
+    excludeBookingId?: string;
+    /** The booking's clock, for the reminders. */
+    now: Date;
   },
 ): Promise<{ bookingId: string }> {
   const dogIds = [a.dogs.lead, ...a.dogs.additional];
@@ -52,6 +60,7 @@ export async function bookLessonInTx(
     start: a.scheduledAt,
     durationMinutes: a.durationMinutes,
     reader: a.reader,
+    ...(a.excludeBookingId !== undefined ? { excludeBookingId: a.excludeBookingId } : {}),
   });
   await checkBookingGates(tx, { ownerId: a.ownerId, dogIds, category: 'private-lesson' });
 
@@ -77,6 +86,7 @@ export async function bookLessonInTx(
     category: 'private-lesson',
     scheduledAt: a.scheduledAt,
     dropoffAt: null,
+    now: a.now,
   });
   return { bookingId: inserted.id };
 }

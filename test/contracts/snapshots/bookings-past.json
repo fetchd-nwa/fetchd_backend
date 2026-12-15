@@ -44,7 +44,9 @@
     "trainer": "Rachel",
     "duration_minutes": 60,
     "location": "fayetteville",
-    "can_cancel": false
+    "can_cancel": false,
+    "can_reschedule": false,
+    "ended": true
   },
   {
     "id": "77777777-7777-4777-8777-777777777778",

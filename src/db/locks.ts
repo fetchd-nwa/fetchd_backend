@@ -170,6 +170,20 @@ import type { Tx } from './tx.js';
  * trainer's staff row, `FOR SHARE` → its dogs ascending → the trainer, the list's first two in
  * order, and nothing else. Pinned on real connections by `trainer-lock-order.test.ts`.
  *
+ * Item 103 Slice 2, a move of a booked lesson (designs/approval-system-103.md R5.1.4, R5.1a.2):
+ *   - her send: claim → the trainer's staff row, `FOR SHARE` → the lesson, `FOR SHARE`, then a
+ *     `SKIP LOCKED` close of an expired move of it, then the insert;
+ *   - the staff accept and her yes: claim → the request row → the trainer's staff row,
+ *     `FOR SHARE` → `trainer:` → the old lesson, `FOR UPDATE` (`moveBookingInTx`);
+ *   - a suggestion on a move: claim → the request row → the trainer's staff row → `trainer:` →
+ *     the old lesson, `FOR SHARE`;
+ *   - a move's decline, and the tick's lapse pass: the request row → the old lesson, `FOR SHARE`
+ *     (the tick's with `SKIP LOCKED`).
+ * The cancel's read of a lesson's open move, the send's close of an expired one, and both tick
+ * passes' `SKIP LOCKED` reads never wait, so they add no edge: a cancel holds the lesson and
+ * skips a move an accept holds; that accept then meets the cancelled lesson (409), and the tick's
+ * orphan pass closes the move.
+ *
  * An announcement's row ({@link lockAnnouncement}, `FOR UPDATE`; item 66) is taken by every write
  * to its sign-ups and every staff edit or removal of it: claim → the announcement row, then reads
  * and writes of `announcement_signups` alone. A sign-up's insert also asks `KEY SHARE` of her dog

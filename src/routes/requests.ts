@@ -2,10 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { resolveAuthHook, requirePrincipal, type AuthRouteOptions } from '../auth/plugin.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
+import { bookingsRepository } from '../db/repositories/bookingsRepository.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import { ownersRepository } from '../db/repositories/ownersRepository.js';
 import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
+import { staffRepository, type TrainerRow } from '../db/repositories/staffRepository.js';
 import { requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import type { PatchRequestsRequest, PostRequestsRequest } from '../contracts/wire.js';
@@ -24,11 +26,15 @@ import {
   type LessonAddressColumns,
 } from '../lib/lessonAddress.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
+import { groupBookingDogs } from '../lib/bookingWire.js';
+import { isGone, moveGone } from '../lib/moveBooking.js';
+import { pgTimestampToDate } from '../lib/pgTimestamp.js';
 import { assertNotRanOut, stampOnHerWrite } from '../lib/requestClock.js';
 import { requireOwner } from '../lib/principalNarrows.js';
 import {
   BOARD_TRAIN_WEEKS,
   isRequestService,
+  trainerServes,
   validateStaffPreference,
 } from '../lib/requestServices.js';
 import { assertDatesWithinWindow } from '../lib/requestWindow.js';
@@ -317,9 +323,22 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             }
           }
 
+          // 1a. Item 103 Slice 2: a move reads its lesson first (`readMoveTarget`, 5.1's checks
+          //     under the lesson's `FOR SHARE`), and the service switch is not read for it: a
+          //     booked lesson is already in flight (Opus L6; DECISIONS 463(3)).
+          const move =
+            body.reschedules_booking_id === undefined
+              ? undefined
+              : await readMoveTarget(tx, {
+                  ownerId: principal.ownerId,
+                  bookingId: body.reschedules_booking_id,
+                  parsed,
+                  now: nowFactory(),
+                });
+
           // 1b. The service is on (P13 ruling (f)). After the claim, as every
           //     refusal that reads a setting is, so a stored 201 replays.
-          await assertServiceOffered(tx, principal.ownerId, parsed.category);
+          if (move === undefined) await assertServiceOffered(tx, principal.ownerId, parsed.category);
 
           // 1c. The preferred dates, on the clock and the horizon.
           await assertDatesWithinWindow(tx, 'preferred_dates entry', parsed.preferredDates, nowFactory());
@@ -327,9 +346,13 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           // 1d. A lesson's or B&T's trainer preference (9.0.0, A4): 'any', or a live
           //     staffer who serves the category; omitted means anyone. It reads
           //     `staff`, so it runs after the claim.
-          const staffPreference = isRequestService(parsed.category)
-            ? await validateStaffPreference(tx, parsed.category, parsed.staffPreference)
-            : parsed.staffPreference;
+          // A move's trainer is the lesson's, never the body's (C1).
+          const staffPreference =
+            move !== undefined
+              ? move.trainer.id
+              : isRequestService(parsed.category)
+                ? await validateStaffPreference(tx, parsed.category, parsed.staffPreference)
+                : parsed.staffPreference;
 
           // 2. Evaluation gate at the request boundary (Day 12b,
           //    §A Amendment 2026-05-23 step 5). Boarding requires the
@@ -381,14 +404,23 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           //     transaction: a lesson runs out `msg.request_expiry_hours` on; a stay has no clock.
           //     `waiting_since` is now either way: the staff card's late mark counts from it.
           const now = nowFactory();
+          //     A move closes at the earlier of now + E and its lesson's start - L, or at the
+          //     start when that leaves less than L (R5.1a.4 row 2).
           const clock = stampOnHerWrite({
-            kind: parsed.category === 'private-lesson' ? 'lesson' : 'stay',
+            kind: move !== undefined ? 'move' : parsed.category === 'private-lesson' ? 'lesson' : 'stay',
             now,
             settings: await settingsRepository.requestClockSettings(tx),
+            ...(move !== undefined ? { movedStart: move.start } : {}),
           });
 
-          // 3. INSERT pending_requests row.
-          const { id } = await requestsRepository.create(tx, {
+          // 2d. Item 103 Slice 2 (R4.6 r4 L2, R5.1a.2): an open move of this lesson whose clock has
+          //     passed, unticked, closes here as the tick would, with no notice and its pending
+          //     one cancelled, so the one-open-move index admits this one.
+          if (move !== undefined) await requestsRepository.closeExpiredMoveOf(tx, move.bookingId, now);
+
+          // 3. INSERT pending_requests row (a move's in a savepoint: the one-open-move index's
+          //    23505 is her 409, and the transaction stays usable for the answer).
+          const { id } = await insertRequest(tx, move !== undefined, {
             ownerId: principal.ownerId,
             leadDogId: parsed.leadDogId,
             category: parsed.category,
@@ -401,6 +433,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             lessonAddress: parsed.lessonAddress,
             replyBy: clock.replyBy,
             waitingSince: clock.waitingSince,
+            ...(move !== undefined
+              ? { move: { bookingId: move.bookingId, priceCents: move.priceCents } }
+              : {}),
           });
 
           // 4. INSERT join rows.
@@ -482,6 +517,11 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
             );
           }
 
+          // 2'. Item 103 Slice 2, C2: a move keeps its trainer. A preference sent must be the stored
+          //     one (compared in lower case); 'any', '', `focus: null` and another id are 422, before
+          //     any write, her times included. `staff_preference` is never written on a move.
+          if (row.reschedulesBookingId !== null) await assertMoveKeepsTrainer(tx, row, parsed);
+
           // 2a. A request the school set up holds no dates of hers (item 85 part 2;
           //     designs/o-staff-book-2.md §2.4). Her edit clears the school's dates (2e), so an
           //     edit that names anything must bring hers: else a 'submitted' request with no
@@ -535,9 +575,11 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           // 2d. A lesson's or B&T's trainer preference, as on POST (A4). Clearing it
           //     (`focus: null`, or an empty string) means anyone.
           const staffPreference =
-            typeof parsed.staffPreference === 'string' && isRequestService(row.category)
-              ? await validateStaffPreference(tx, row.category, parsed.staffPreference)
-              : parsed.staffPreference;
+            row.reschedulesBookingId !== null
+              ? undefined
+              : typeof parsed.staffPreference === 'string' && isRequestService(row.category)
+                ? await validateStaffPreference(tx, row.category, parsed.staffPreference)
+                : parsed.staffPreference;
 
           // 2e. Her edit answers the suggestion: it goes, with its notice if the tick has not
           //     sent it, and the request waits for the school again. `{}` names nothing (her app's
@@ -553,9 +595,17 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           const clock =
             Object.keys(body).length > 0
               ? stampOnHerWrite({
-                  kind: row.category === 'private-lesson' ? 'lesson' : 'stay',
+                  kind:
+                    row.reschedulesBookingId !== null
+                      ? 'move'
+                      : row.category === 'private-lesson'
+                        ? 'lesson'
+                        : 'stay',
                   now,
                   settings: await settingsRepository.requestClockSettings(tx),
+                  ...(row.reschedulesBookingId !== null
+                    ? { movedStart: await movedStartOf(tx, row.reschedulesBookingId) }
+                    : {}),
                 })
               : undefined;
 
@@ -958,4 +1008,125 @@ function normalizeNullableString(input: string | undefined): string | null {
   if (input === undefined) return null;
   const trimmed = input.trim();
   return trimmed === '' ? null : trimmed;
+}
+
+// ---- item 103 Slice 2: her move of a booked lesson ---------------------------------------------
+
+/** The lesson a move moves, as her send read it under its `FOR SHARE`, and the pair it keeps. */
+interface MoveTarget {
+  bookingId: string;
+  trainer: TrainerRow;
+  priceCents: number;
+  start: Date;
+}
+
+const ASK_THE_SCHOOL = 'Ask the school to move this one.';
+
+/** "A move keeps Rachel. To see another trainer, cancel and ask again." (C1, C2). */
+function keepsTrainer(name: string): ApiError {
+  return new ApiError('invalid_payload', `A move keeps ${name}. To see another trainer, cancel and ask again.`);
+}
+
+/**
+ * Her send of a move (wire 9.3.0-pre.81 `PostRequestsRequest.reschedules_booking_id`; R4.1 C1;
+ * designs/approval-system-103.md 5.5, R5.1a.2). A plain read first (the 404 collapse), then the
+ * trainer's staff row `FOR SHARE`, then the lesson `FOR SHARE`, so neither changes before the
+ * insert. Refusals, nothing written:
+ *   - 404 `not_found`: no such booking, removed, or another family's;
+ *   - 422 "A Board & Train is moved by a message to the school.";
+ *   - 422 "Ask the school to move this one.": any other kind, or a lesson with no price or no
+ *     trainer, or whose trainer no longer teaches lessons at a price;
+ *   - 409 "That lesson just changed. Try again.": its trainer changed while the server read it;
+ *   - 409 + `RequestMoveGoneDetails`: cancelled or started;
+ *   - 422 "A move keeps the same dogs. …"; 422 "A move keeps Rachel. …" (C1).
+ */
+async function readMoveTarget(
+  tx: Tx,
+  a: { ownerId: string; bookingId: string; parsed: ValidatedPostRequestBody; now: Date },
+): Promise<MoveTarget> {
+  const seen = await bookingsRepository.findFullByIdInTx(tx, a.bookingId);
+  if (seen === undefined || seen.expiredAt !== null || seen.ownerId !== a.ownerId) {
+    throw new ApiError('not_found', `booking ${a.bookingId} not found`);
+  }
+  if (seen.category === 'board-and-train') {
+    throw new ApiError('invalid_payload', 'A Board & Train is moved by a message to the school.');
+  }
+  if (seen.category !== 'private-lesson' || a.parsed.category !== 'private-lesson') {
+    throw new ApiError('invalid_payload', ASK_THE_SCHOOL);
+  }
+  const trainer =
+    seen.trainerStaffId === null
+      ? undefined
+      : await staffRepository.findTrainer(tx, seen.trainerStaffId, { lock: true });
+  const locked = await bookingsRepository.lockByIdForShare(tx, a.bookingId);
+  if (locked === 'held' || locked === undefined || locked.expiredAt !== null) {
+    throw new ApiError('not_found', `booking ${a.bookingId} not found`);
+  }
+  if (locked.trainerStaffId !== seen.trainerStaffId) {
+    throw new ApiError('conflict', 'That lesson just changed. Try again.');
+  }
+  const start = pgTimestampToDate(locked.scheduledAt);
+  if (isGone(locked) || start.getTime() <= a.now.getTime()) {
+    throw moveGone(a.bookingId, "This lesson was cancelled or has started, so it can't be moved.");
+  }
+  if (locked.quotedPriceCents === null || trainer === undefined || !trainerServes(trainer, 'private-lesson')) {
+    throw new ApiError('invalid_payload', ASK_THE_SCHOOL);
+  }
+  const shares = groupBookingDogs(await bookingsRepository.findSharesByBookingIds(tx, [a.bookingId])).get(
+    a.bookingId,
+  );
+  const theirs = new Set(shares === undefined ? [] : [shares.lead, ...shares.additional]);
+  const asked = new Set(a.parsed.allDogIds);
+  if (theirs.size !== asked.size || [...asked].some((dogId) => !theirs.has(dogId))) {
+    throw new ApiError('invalid_payload', 'A move keeps the same dogs. To change dogs, cancel and ask again.');
+  }
+  const named = a.parsed.staffPreference;
+  if (named !== null && named.toLowerCase() !== trainer.id.toLowerCase()) throw keepsTrainer(trainer.name);
+  return { bookingId: a.bookingId, trainer, priceCents: locked.quotedPriceCents, start };
+}
+
+/** The insert, a move's in a savepoint so the one-open-move index's 23505 is her 409. */
+async function insertRequest(
+  tx: Tx,
+  isMove: boolean,
+  values: Parameters<typeof requestsRepository.create>[1],
+): Promise<{ id: string }> {
+  if (!isMove) return requestsRepository.create(tx, values);
+  try {
+    return await tx.transaction((sp) => requestsRepository.create(sp, values));
+  } catch (err) {
+    if (isOneOpenMoveViolation(err)) {
+      throw new ApiError('conflict', "You've already asked to move this lesson.");
+    }
+    throw err;
+  }
+}
+
+/** A Postgres 23505 on `pending_requests_one_open_move_uidx`, and nothing else. */
+function isOneOpenMoveViolation(err: unknown): boolean {
+  for (let e: unknown = err; typeof e === 'object' && e !== null; e = (e as { cause?: unknown }).cause) {
+    const record = e as { code?: unknown; constraint?: unknown };
+    if (record.code === '23505' && record.constraint === 'pending_requests_one_open_move_uidx') return true;
+  }
+  return false;
+}
+
+/** C2 (R4.1): her edit of a move names its trainer or none. */
+async function assertMoveKeepsTrainer(
+  tx: Tx,
+  row: { staffPreference: string | null },
+  parsed: { staffPreference: string | null | undefined },
+): Promise<void> {
+  if (parsed.staffPreference === undefined) return;
+  const kept = row.staffPreference ?? '';
+  if (parsed.staffPreference !== null && parsed.staffPreference.toLowerCase() === kept.toLowerCase()) return;
+  const trainer = kept === '' ? undefined : await staffRepository.findTrainer(tx, kept);
+  throw keepsTrainer(trainer?.name ?? 'the same trainer');
+}
+
+/** A move's lesson start, for her edit's stamp (the lesson's row stays, cancelled or not). */
+async function movedStartOf(tx: Tx, bookingId: string): Promise<Date> {
+  const lesson = await bookingsRepository.findFullByIdInTx(tx, bookingId);
+  if (lesson === undefined) throw new Error(`pending move: booking ${bookingId} has no row`);
+  return pgTimestampToDate(lesson.scheduledAt);
 }

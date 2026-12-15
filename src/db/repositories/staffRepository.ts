@@ -156,6 +156,20 @@ export const staffRepository = {
    * (`StaffServiceBookingWire.trainer`) stay facts after she leaves. Never the school's
    * system row (S45): it was never a person, so an id naming it reads as naming nobody.
    */
+  /**
+   * Item 103 Slice 2: the trainer rows of many staff ids at once, live or expired (never the
+   * system row), for `BookingWire.can_reschedule`'s "that trainer still teaches lessons at a price".
+   */
+  async findTrainersByIds(ids: readonly string[], runner: Runner = db): Promise<Map<string, TrainerRow>> {
+    const unique = [...new Set(ids.map((id) => id.toLowerCase()))];
+    if (unique.length === 0) return new Map();
+    const rows = await runner
+      .select(TRAINER_PROJECTION)
+      .from(staff)
+      .where(and(inArray(staff.id, unique), eq(staff.isSystemAccount, false)));
+    return new Map(rows.map((r) => [r.id, r] as const));
+  },
+
   async findAnyNamesByIds(
     ids: readonly string[],
     runner: Runner = db,

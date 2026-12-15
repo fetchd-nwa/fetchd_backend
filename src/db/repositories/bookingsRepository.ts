@@ -43,8 +43,11 @@ export interface BookingRow extends LessonAddressColumns {
   cancelledAt: string | null;
   cancelForfeited: boolean;
   cancelDeadlineAt: string | null;
-  cancelledBy: 'owner' | 'staff' | null;
+  /** Item 103 Slice 2: `'moved'` when her move cancelled it; then `movedToBookingId` names the new one. */
+  cancelledBy: 'owner' | 'staff' | 'moved' | null;
   cancelReason: string | null;
+  /** Item 103 Slice 2 (M5.82): the lesson a move made of this one; only with `cancelledBy: 'moved'`. */
+  movedToBookingId: string | null;
   /** A stay's drop-off (boarding and board-and-train only; NULL elsewhere). */
   dropoffAt: string | null;
   pickupAt: string | null;
@@ -139,6 +142,7 @@ const BOOKING_PROJECTION = {
   cancelDeadlineAt: bookings.cancelDeadlineAt,
   cancelledBy: bookings.cancelledBy,
   cancelReason: bookings.cancelReason,
+  movedToBookingId: bookings.movedToBookingId,
   dropoffAt: bookings.dropoffAt,
   pickupAt: bookings.pickupAt,
   trainerStaffId: bookings.trainerStaffId,
@@ -1124,7 +1128,9 @@ export const bookingsRepository = {
     tx: Tx,
     args: {
       id: string;
-      cancelledBy: 'owner' | 'staff';
+      /** Item 103 Slice 2: `'moved'` names the lesson the move made (`bookings_moved_to_check`). */
+      cancelledBy: 'owner' | 'staff' | 'moved';
+      movedToBookingId?: string;
       cancelReason?: string | null;
       /** The cancel instant — the route's clock, never Postgres's. */
       now: Date;
@@ -1141,6 +1147,7 @@ export const bookingsRepository = {
         cancelForfeited: false,
         cancelledBy: args.cancelledBy,
         cancelReason: args.cancelReason ?? null,
+        movedToBookingId: args.cancelledBy === 'moved' ? (args.movedToBookingId ?? null) : null,
       })
       .where(eq(bookings.id, args.id));
   },

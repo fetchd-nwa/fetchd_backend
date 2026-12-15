@@ -141,6 +141,7 @@ export async function bookStaffLesson(
     quotedPriceCents,
     reader: 'staff',
     bookedByStaffId: args.staffId,
+    now,
   });
 
   // 6. She is told as the staff confirm tells her, in AM3's words, queued to her phone.

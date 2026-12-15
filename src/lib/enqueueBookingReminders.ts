@@ -1,5 +1,6 @@
 import { deepLinkToPath } from '../contracts/wire.js';
 import { scheduledNotificationsRepository } from '../db/repositories/scheduledNotificationsRepository.js';
+import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import type { Tx } from '../db/tx.js';
 import type { ServiceCategory } from './bookingBucket.js';
 
@@ -32,6 +33,15 @@ import type { ServiceCategory } from './bookingBucket.js';
  * Past-due scheduled_for is fine — the worker picks it up on the next
  * tick. Booking placed <24h ahead → user gets the reminder ~immediately,
  * which doubles as a confirmation. Simpler than gating the enqueue.
+ *
+ * **A private lesson (item 103 Slice 2; designs/approval-system-103.md 5.7, R5.1a.2)** reads
+ * `notif.lesson_second_reminder_lead_hours` and `notif.lesson_prep_text` in the caller's
+ * transaction. Both its rows end with the prep line. A second row,
+ * `booking-reminder:<id>:second`, fires the lead's hours before the start ("Reminder: Private
+ * Lesson in 2 hours"); a lead of 0 queues none. With `now`, each row whose time has already
+ * passed is skipped. With no `now` (a caller that cannot know it), the 24 h row is queued,
+ * never skipped, and no second row: it never throws (Fable N8). Both lesson roads pass `now`.
+ * Other categories are unchanged.
  */
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -52,7 +62,11 @@ export interface EnqueueBookingRemindersArgs {
    * `dropoffAt` after the booking insert; pass it explicitly.
    */
   dropoffAt?: Date | null;
+  /** Item 103 Slice 2: the booking's clock; a private lesson's past rows are skipped by it. */
+  now?: Date;
 }
+
+const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * Human-readable category for the notification body. Kept terse — the
@@ -85,6 +99,10 @@ export async function enqueueBookingReminders(
   const human = categoryHuman(args.category);
 
   const reminderFor = new Date(args.scheduledAt.getTime() - ONE_DAY_MS);
+  if (args.category === 'private-lesson') {
+    await enqueueLessonReminders(tx, args, human, reminderFor);
+    return;
+  }
   await scheduledNotificationsRepository.enqueueIdempotent(tx, {
     ownerId: args.ownerId,
     type: 'booking-reminder',
@@ -120,4 +138,42 @@ export async function enqueueBookingReminders(
       dogId: args.leadDogId,
     });
   }
+}
+
+/** A private lesson's two reminders (item 103 Slice 2): see the module's doc. */
+async function enqueueLessonReminders(
+  tx: Tx,
+  args: EnqueueBookingRemindersArgs,
+  human: string,
+  dayBefore: Date,
+): Promise<void> {
+  const { leadHours, prepText } = await settingsRepository.lessonReminderSettings(tx);
+  const body = `Your ${human} is coming up — we'll see you soon. ${prepText}`;
+  const row = (key: string, scheduledFor: Date, title: string) =>
+    scheduledNotificationsRepository.enqueueIdempotent(tx, {
+      ownerId: args.ownerId,
+      type: 'booking-reminder',
+      trigger: 'booking-reminder',
+      dedupeKey: key,
+      scheduledFor,
+      title,
+      body,
+      deepLinkPath: deepLinkToPath({ kind: 'booking', id: args.bookingId }),
+      deepLinkKind: 'booking',
+      deepLinkId: args.bookingId,
+      bookingId: args.bookingId,
+      dogId: args.leadDogId,
+    });
+  const now = args.now;
+  if (now === undefined || dayBefore.getTime() > now.getTime()) {
+    await row(`booking-reminder:${args.bookingId}`, dayBefore, `Reminder: ${human} tomorrow`);
+  }
+  if (now === undefined || leadHours === 0) return;
+  const secondFor = new Date(args.scheduledAt.getTime() - leadHours * HOUR_MS);
+  if (secondFor.getTime() <= now.getTime()) return;
+  await row(
+    `booking-reminder:${args.bookingId}:second`,
+    secondFor,
+    `Reminder: ${human} in ${leadHours} ${leadHours === 1 ? 'hour' : 'hours'}`,
+  );
 }

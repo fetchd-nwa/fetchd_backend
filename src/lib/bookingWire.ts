@@ -44,7 +44,7 @@ export interface BookingRowForWire {
   cancelledAt: string | null;
   cancelForfeited: boolean;
   cancelDeadlineAt: string | null;
-  cancelledBy: 'owner' | 'staff' | null;
+  cancelledBy: 'owner' | 'staff' | 'moved' | null;
   cancelReason: string | null;
   cohortId: string | null;
   orderId: string | null;

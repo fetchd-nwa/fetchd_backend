@@ -757,9 +757,12 @@ export const requestsRepository = {
    * index admits the new one. A move still live is left for the index's 23505.
    */
   async closeExpiredMoveOf(tx: Tx, bookingId: string, now: Date): Promise<void> {
-    const closed = await tx
-      .update(pendingRequests)
-      .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+    // `FOR UPDATE SKIP LOCKED` (R4.6 r4 L2): an accept holds the request and then waits for the
+    // booking this send holds, so a plain lock here could deadlock. A skipped row is the index's
+    // 23505, which is true at that instant.
+    const expired = await tx
+      .select({ id: pendingRequests.id })
+      .from(pendingRequests)
       .where(
         and(
           eq(pendingRequests.reschedulesBookingId, bookingId),
@@ -769,8 +772,37 @@ export const requestsRepository = {
           live(pendingRequests),
         ),
       )
-      .returning({ id: pendingRequests.id });
-    for (const { id } of closed) await cancelApprovalNotice(tx, id);
+      .for('update', { skipLocked: true });
+    for (const { id } of expired) {
+      await tx
+        .update(pendingRequests)
+        .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+        .where(eq(pendingRequests.id, id));
+      await cancelApprovalNotice(tx, id);
+    }
+  },
+
+  /**
+   * A staff decline or take-back of a move whose lesson is gone (R5.1.4, W1): it closes with
+   * `closed_by` from the lesson (`owner` -> `family`, anyone else -> `school`), the staffer and
+   * the reason kept, no notice, and its pending one cancelled.
+   */
+  async closeGoneMove(
+    tx: Tx,
+    id: string,
+    args: { closedBy: 'family' | 'school'; approvedByStaffId: string; staffNote: string | null },
+  ): Promise<void> {
+    await tx
+      .update(pendingRequests)
+      .set({
+        status: 'cancelled',
+        closedBy: args.closedBy,
+        approvedAt: sql`now()`,
+        approvedByStaffId: args.approvedByStaffId,
+        staffNote: args.staffNote,
+      })
+      .where(eq(pendingRequests.id, id));
+    await cancelApprovalNotice(tx, id);
   },
 
   /**

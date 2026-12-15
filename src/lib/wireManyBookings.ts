@@ -11,10 +11,11 @@ import {
   planReturns,
 } from '../db/repositories/creditLedgerRepository.js';
 import { cohortsRepository } from '../db/repositories/cohortsRepository.js';
+import { requestsRepository } from '../db/repositories/requestsRepository.js';
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { staffRepository } from '../db/repositories/staffRepository.js';
 import type { Tx } from '../db/tx.js';
-import type { PickupCloseByCampus } from './bookingBucket.js';
+import { isInView, type PickupCloseByCampus } from './bookingBucket.js';
 import {
   SERVICE_CATEGORIES,
   groupBookingDogs,
@@ -31,7 +32,8 @@ import {
   statesByDog,
 } from './dayCancel.js';
 import { bookingAddressForReader } from './lessonAddress.js';
-import { pgTimestampToDate } from './pgTimestamp.js';
+import { pgTimestampToDate, pgTimestampToIso } from './pgTimestamp.js';
+import { trainerServes } from './requestServices.js';
 
 /**
  * Who is reading, and when. `viewer` decides `dog_shares[].can_cancel`'s switch (an owner's
@@ -117,6 +119,7 @@ export async function wireManyBookings(
       : bookingsRepository.findFirstLiveClassRowIds(runner, staffClassRowIds),
   ]);
   const dogsByBooking = groupBookingDogs(shareRows);
+  const lessons = await lessonMoveFacts(rows, context, runner);
   const factsByBooking = await dayCancelFacts(
     rows.filter((row) => isDayProgram(row.category)),
     dogsByBooking,
@@ -164,8 +167,77 @@ export async function wireManyBookings(
     const placeLabel = placeLabelByBooking.get(row.id);
     if (placeLabel !== undefined) wire.place_label = placeLabel;
     if (context.viewer === 'staff') addStaffStamps(wire, row, stampStaffNames);
+    if (row.category === 'private-lesson') addLessonFacts(wire, row, lessons, context.now);
     return wire;
   });
+}
+
+/** A lesson's end never reads the campus closes (they are a day program's and a stay's). */
+const NO_CLOSES: PickupCloseByCampus = new Map();
+
+interface LessonMoveFacts {
+  /** The lesson each moved row became, and its start. */
+  movedTo: ReadonlyMap<string, string>;
+  /** Each lesson's open move. */
+  openMoves: ReadonlyMap<string, { requestId: string; waitingOn: 'school' | 'family' }>;
+  /** Each lesson trainer's row, live or not. */
+  trainers: ReadonlyMap<string, Parameters<typeof trainerServes>[0]>;
+}
+
+/** Item 103 Slice 2: the move's reads for a page of rows, three batched reads whatever its size. */
+async function lessonMoveFacts(
+  rows: readonly BookingRow[],
+  context: WireReadContext,
+  runner: Tx | typeof db,
+): Promise<LessonMoveFacts> {
+  const lessons = rows.filter((r) => r.category === 'private-lesson');
+  if (lessons.length === 0) return { movedTo: new Map(), openMoves: new Map(), trainers: new Map() };
+  const movedToIds = lessons
+    .map((r) => (r.cancelledBy === 'moved' ? r.movedToBookingId : null))
+    .filter((id): id is string => id !== null);
+  const trainerIds = lessons.map((r) => r.trainerStaffId).filter((id): id is string => id !== null);
+  const [sources, openMoves, trainers] = await Promise.all([
+    bookingsRepository.findMoveSources(movedToIds, runner),
+    requestsRepository.findOpenMoveIds(
+      lessons.map((r) => r.id),
+      context.now,
+      runner,
+    ),
+    staffRepository.findTrainersByIds(trainerIds, runner),
+  ]);
+  const movedTo = new Map<string, string>();
+  for (const [id, source] of sources) movedTo.set(id, source.scheduledAt);
+  return { movedTo, openMoves, trainers };
+}
+
+/**
+ * Item 103 Slice 2 (wire 9.3.0-pre.81; designs/approval-system-103.md R5.1b.1-R5.1b.3), on every
+ * private-lesson row, on her read and the staff read alike:
+ *   - `ended`: the Past bucket's rule (`isInView(row, 'past', now)`), never `status`: not cancelled,
+ *     and its start plus its length (60 when absent) at or before this read's now;
+ *   - `moved_to`: on a row her move cancelled, the lesson it became and its start;
+ *   - `move_request_id`, `move_waiting_on`: its open move, while one is open;
+ *   - `can_reschedule`: `can_cancel`, a price and a trainer, that trainer still teaches lessons at a
+ *     price, and no open move. It reads no service switch (Opus L6).
+ */
+function addLessonFacts(wire: BookingWire, row: BookingRow, facts: LessonMoveFacts, now: Date): void {
+  wire.ended = row.status !== 'cancelled' && isInView(row, 'past', now, NO_CLOSES);
+  if (row.cancelledBy === 'moved' && row.movedToBookingId !== null) {
+    const at = facts.movedTo.get(row.movedToBookingId);
+    if (at !== undefined) wire.moved_to = { booking_id: row.movedToBookingId, at: pgTimestampToIso(at) };
+  }
+  const open = facts.openMoves.get(row.id);
+  if (open !== undefined) {
+    wire.move_request_id = open.requestId;
+    wire.move_waiting_on = open.waitingOn;
+  }
+  const trainer = row.trainerStaffId === null ? undefined : facts.trainers.get(row.trainerStaffId.toLowerCase());
+  wire.can_reschedule =
+    wire.can_cancel === true &&
+    row.quotedPriceCents !== null &&
+    trainer !== undefined &&
+    trainerServes(trainer, 'private-lesson') &&
+    open === undefined;
 }
 
 /**

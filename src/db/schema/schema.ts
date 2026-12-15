@@ -587,7 +587,7 @@ export const bookings = pgTable("bookings", {
 	cancellationReason: text("cancellation_reason"),
 	cancelDeadlineAt: timestamp("cancel_deadline_at", { withTimezone: true, mode: 'string' }),
 	cancelForfeited: boolean("cancel_forfeited").default(false).notNull(),
-	cancelledBy: text("cancelled_by").$type<'owner' | 'staff'>(),
+	cancelledBy: text("cancelled_by").$type<'owner' | 'staff' | 'moved'>(),
 	cancelReason: text("cancel_reason"),
 	externalRef: text("external_ref"),
 	source: recordSource().default('app').notNull(),

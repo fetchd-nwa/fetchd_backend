@@ -10,6 +10,7 @@ import type {
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { lockTrainer } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
+import { bookingsRepository } from '../db/repositories/bookingsRepository.js';
 import { dogsRepository } from '../db/repositories/dogsRepository.js';
 import { requireStaff } from '../lib/principalNarrows.js';
 import {
@@ -21,7 +22,8 @@ import { LOCATION_SLUGS, requestStatus } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
-import { assertNotRanOut } from '../lib/requestClock.js';
+import { assertNotRanOut, stampOnMoveSuggestion } from '../lib/requestClock.js';
+import { isGone, moveBookingInTx, moveGone } from '../lib/moveBooking.js';
 import {
   NO_LESSON_ADDRESS,
   lessonAddressBodySchema,
@@ -54,8 +56,11 @@ import {
   boardTrainTakenBackNotice,
   boardingBookedNotice,
   lessonBookedNotice,
+  lessonMovedNotice,
   lessonSuggestedNotice,
   lessonTakenBackNotice,
+  moveDeclinedNotice,
+  moveSuggestedNotice,
   requestDeclinedNotice,
   type RequestNotice,
 } from '../lib/requestNotices.js';
@@ -324,7 +329,36 @@ export function registerStaffRequestsRoute(
             // A1.2: a removed dog (a lesson sits inside a day: no stay guard, no dog lock).
             const dogIds = await readRequestDogIds(tx, id);
             await assertNoRemovedDog(tx, dogIds.allDogIds, 'approve');
-            await bookOnApproval(tx, row, dogIds, {
+            if (row.reschedulesBookingId !== null) {
+              // Item 103 Slice 2: the accept of a move (C3 above, C5 in the core). It books over a
+              // clash, as every approve does, at the move's price and the old lesson's trainer;
+              // its length is the body's, else the lesson's, else 60 (F6). Row 11 tells her.
+              const priceCents = row.movePriceCents as number;
+              await moveBookingInTx(tx, {
+                request: row,
+                now,
+                log: request.log,
+                reader: 'staff',
+                book: (old) =>
+                  bookOnApproval(tx, row, dogIds, {
+                    scheduledAt: lesson.scheduledAt,
+                    location: lesson.location,
+                    notes: lesson.notes,
+                    trainerStaffId: old.trainerStaffId as string,
+                    durationMinutes:
+                      body.duration_minutes ?? old.durationMinutes ?? DEFAULT_LESSON_MINUTES,
+                    quotedPriceCents: priceCents,
+                    approvedByStaffId: principal.staffId,
+                    now,
+                    notice: (bookingId) =>
+                      lessonMovedNotice({
+                        bookingId,
+                        trainer: lesson.trainer.name,
+                        at: lesson.scheduledAt,
+                      }),
+                  }),
+              });
+            } else await bookOnApproval(tx, row, dogIds, {
               scheduledAt: lesson.scheduledAt,
               location: lesson.location,
               notes: lesson.notes,
@@ -437,28 +471,52 @@ export function registerStaffRequestsRoute(
             const lesson = await validateLessonSuggestion(tx, body, row, now);
             await assertNoRemovedDog(tx, dogIds.allDogIds, 'suggest');
             await lockTrainer(tx, lesson.trainer.id);
+            // Item 103 Slice 2: a move's lesson, `FOR SHARE` after `trainer:` (W1). Gone: 409, and
+            // nothing is written. Its own hour never holds the suggestion (`excludeBookingId`).
+            const moved = row.reschedulesBookingId === null ? undefined : await movedLesson(tx, row.reschedulesBookingId);
+            const durationMinutes =
+              moved === undefined
+                ? lesson.durationMinutes
+                : (body.duration_minutes ?? moved.durationMinutes ?? DEFAULT_LESSON_MINUTES);
             await assertTrainerFree(tx, {
               trainer: lesson.trainer,
               start: lesson.scheduledAt,
-              durationMinutes: lesson.durationMinutes,
+              durationMinutes,
               reader: 'staff',
+              ...(moved !== undefined ? { excludeBookingId: moved.id } : {}),
             });
+            const movedStart = moved === undefined ? undefined : pgTimestampToDate(moved.scheduledAt);
             await requestsRepository.markCountered(tx, id, {
               ...stored,
               trainerStaffId: lesson.trainer.id,
-              priceCents: lesson.trainer.lessonPriceCents as number,
-              // Item 103 Slice 2 (R5.1.5 row 6): a suggestion on an ordinary lesson has no clock.
-              replyBy: null,
-              terms: { kind: 'lesson', ...lesson },
+              // A move keeps its price (C4); an ordinary lesson takes the trainer's price now.
+              priceCents:
+                moved === undefined ? (lesson.trainer.lessonPriceCents as number) : (row.movePriceCents as number),
+              // Item 103 Slice 2 (R5.1.5 rows 6, 7): a suggestion on an ordinary lesson has no
+              // clock; one on a move closes at the earlier of its lesson's and the suggested start.
+              replyBy:
+                movedStart === undefined
+                  ? null
+                  : stampOnMoveSuggestion({ movedStart, suggestedStart: lesson.scheduledAt }),
+              terms: { kind: 'lesson', ...lesson, durationMinutes },
             });
-            notice = lessonSuggestedNotice({
-              requestId: id,
-              trainer: lesson.trainer.name,
-              dogNames,
-              at: lesson.scheduledAt,
-              herTime: lesson.herTime,
-              place: lesson.address.lessonAddressLine1,
-            });
+            notice =
+              movedStart === undefined
+                ? lessonSuggestedNotice({
+                    requestId: id,
+                    trainer: lesson.trainer.name,
+                    dogNames,
+                    at: lesson.scheduledAt,
+                    herTime: lesson.herTime,
+                    place: lesson.address.lessonAddressLine1,
+                  })
+                : moveSuggestedNotice({
+                    requestId: id,
+                    trainer: lesson.trainer.name,
+                    dogNames,
+                    from: movedStart,
+                    at: lesson.scheduledAt,
+                  });
           } else {
             const stay = await validateBoardTrainTerms(tx, body, row, now, 'suggest');
             await lockRequestDogs(tx, dogIds.allDogIds);
@@ -538,13 +596,40 @@ export function registerStaffRequestsRoute(
           }
 
           const reason = noteOrNone(body.reason);
-          await requestsRepository.markCancelled(tx, id, {
-            closedBy: 'school',
-            approvedByStaffId: principal.staffId,
-            staffNote: reason,
-          });
-          const dogNames = await namesInOrder(tx, await readRequestDogIds(tx, id));
-          await tell(tx, row, now, closedNotice(row, takeBack, dogNames, reason));
+          // Item 103 Slice 2 (R5.1.4, R5.1.5): a move's lesson, `FOR SHARE`. Gone: the move closes
+          // by who cancelled it, the staffer and reason kept, with no notice. Live: row 13.
+          const lesson =
+            row.reschedulesBookingId === null
+              ? undefined
+              : await bookingsRepository.lockByIdForShare(tx, row.reschedulesBookingId);
+          if (row.reschedulesBookingId !== null && (lesson === 'held' || isGone(lesson))) {
+            const cancelledBy = lesson === 'held' || lesson === undefined ? null : lesson.cancelledBy;
+            await requestsRepository.closeGoneMove(tx, id, {
+              closedBy: cancelledBy === 'owner' ? 'family' : 'school',
+              approvedByStaffId: principal.staffId,
+              staffNote: reason,
+            });
+          } else {
+            await requestsRepository.markCancelled(tx, id, {
+              closedBy: 'school',
+              approvedByStaffId: principal.staffId,
+              staffNote: reason,
+            });
+            const dogNames = await namesInOrder(tx, await readRequestDogIds(tx, id));
+            await tell(
+              tx,
+              row,
+              now,
+              lesson !== undefined && lesson !== 'held'
+                ? moveDeclinedNotice({
+                    requestId: id,
+                    dogNames,
+                    from: pgTimestampToDate(lesson.scheduledAt),
+                    reason,
+                  })
+                : closedNotice(row, takeBack, dogNames, reason),
+            );
+          }
 
           const updated = await requestsRepository.findFullByIdInTx(tx, id);
           if (updated === undefined) {
@@ -659,6 +744,40 @@ async function assertTrainer(
   return trainer;
 }
 
+/**
+ * Item 103 Slice 2, C3 and C4 (R4.1): the accept or the suggestion of a move names the lesson's
+ * own trainer, who still teaches lessons at a price. Read `FOR SHARE`, as `assertTrainer` reads.
+ */
+async function assertMoveTrainer(
+  tx: Tx,
+  body: Pick<AnswerBody, 'trainer_staff_id'>,
+  row: PendingRequestFullRow,
+  answer: Answer,
+): Promise<TrainerRow> {
+  if (body.trainer_staff_id === undefined) {
+    refuse(`trainer_staff_id is required when ${ANSWERING[answer]} a private-lesson request`);
+  }
+  const kept = await staffRepository.findTrainer(tx, row.staffPreference ?? '', { lock: true });
+  if (kept === undefined || !trainerServes(kept, 'private-lesson')) {
+    refuse(
+      `${kept?.name ?? 'This trainer'} no longer teaches private lessons. Decline this move: the lesson stays as booked.`,
+    );
+  }
+  if (body.trainer_staff_id.toLowerCase() !== kept.id.toLowerCase()) {
+    refuse(`This moves a lesson with ${kept.name}, so only ${kept.name} can take it.`);
+  }
+  return kept;
+}
+
+/** A suggestion on a move: its lesson `FOR SHARE`, or 409 `RequestMoveGoneDetails` (W1). */
+async function movedLesson(tx: Tx, bookingId: string) {
+  const lesson = await bookingsRepository.lockByIdForShare(tx, bookingId);
+  if (lesson === 'held' || lesson === undefined || isGone(lesson)) {
+    throw moveGone(bookingId, 'The lesson this would move was cancelled.');
+  }
+  return lesson;
+}
+
 interface LessonApproval {
   scheduledAt: Date;
   location: LocationKey;
@@ -688,7 +807,10 @@ async function validateLessonApproval(
   if (body.location === undefined) {
     refuse('location is required when approving a request');
   }
-  const trainer = await assertTrainer(tx, body, row, 'private-lesson');
+  const trainer =
+    row.reschedulesBookingId !== null
+      ? await assertMoveTrainer(tx, body, row, 'approve')
+      : await assertTrainer(tx, body, row, 'private-lesson');
   return {
     scheduledAt,
     location: body.location,
@@ -749,7 +871,10 @@ async function validateLessonSuggestion(
   return {
     scheduledAt,
     location: body.location,
-    trainer: await assertTrainer(tx, body, row, 'private-lesson', 'suggest'),
+    trainer:
+      row.reschedulesBookingId !== null
+        ? await assertMoveTrainer(tx, body, row, 'suggest')
+        : await assertTrainer(tx, body, row, 'private-lesson', 'suggest'),
     durationMinutes: body.duration_minutes ?? DEFAULT_LESSON_MINUTES,
     address,
     herTime,
@@ -890,7 +1015,7 @@ async function bookOnApproval(
     now: Date;
     notice: (bookingId: string) => RequestNotice;
   },
-): Promise<void> {
+): Promise<{ bookingId: string }> {
   const category = row.category as 'private-lesson' | 'boarding';
   await checkBookingGates(tx, { ownerId: row.ownerId, dogIds: dogIds.allDogIds, category });
 
@@ -934,6 +1059,7 @@ async function bookOnApproval(
     category,
     scheduledAt: args.scheduledAt,
     dropoffAt: category === 'boarding' ? args.scheduledAt : null,
+    now: args.now,
   });
 
   await requestsRepository.markConverted(tx, row.id, {
@@ -942,6 +1068,7 @@ async function bookOnApproval(
   });
 
   await tell(tx, row, args.now, args.notice(inserted.id), inserted.id);
+  return { bookingId: inserted.id };
 }
 
 // ---- what she is told ------------------------------------------------------
