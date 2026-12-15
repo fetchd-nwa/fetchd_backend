@@ -46,6 +46,28 @@ function outcome(selling: CatalogRow, body: CatalogEditBody, scheduled?: Catalog
   });
 }
 
+/**
+ * The planner's own decision, with the notice net's throw caught as a value (Revision 5d item
+ * 4): `planCatalogEdit` runs `assertNotice` on its writes and throws on a breach, so a planner
+ * that wrongly lets a start through would otherwise fail an arm by that throw, never on the
+ * arm's assertion. Here it fails the assertion, and the `net` value names the breach. Any other
+ * throw is rethrown.
+ */
+function decided(
+  selling: CatalogRow,
+  body: CatalogEditBody,
+  scheduled?: CatalogRow,
+): ReturnType<typeof planCatalogEdit> | { net: string } {
+  try {
+    return outcome(selling, body, scheduled);
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('assertNotice: ')) {
+      return { net: err.message };
+    }
+    throw err;
+  }
+}
+
 /** A plan the planner did not refuse. */
 function plan(selling: CatalogRow, body: CatalogEditBody, scheduled?: CatalogRow): CatalogEditPlan {
   const p = outcome(selling, body, scheduled);
@@ -318,7 +340,7 @@ describe('the terms', () => {
 });
 
 /**
- * Her #114 (designs/o-price-start-date.md §1.1–§1.2, §3.1 K1–K8; Revision 5, 5a): staff pick
+ * Her #114 (designs/o-price-start-date.md §1.1–§1.2, §3.1 K1–K8 and K2c; Revision 5, 5a, 5d): staff pick
  * the day a price change starts, at least 30 days out (Shanthi: "Price changes announced 30
  * days ahead"), with no latest day (her Q2). The fixture day is Tue 2026-05-19, so the first
  * day new terms may start is Thu 2026-06-18 (D). `startWindow` and `assertNotice` are read off
@@ -329,6 +351,8 @@ describe('the start day (her #114)', () => {
   const lUntil = (day: string): CatalogRow => ({ ...L, effective_to: day });
   /** $480.00 for 8, scheduled from `day`. */
   const sFrom = (day: string): CatalogRow => ({ ...S, effective_from: day });
+  /** `assertNotice`'s own throw, not a TypeError (a planner without the export). */
+  const NOTICE_BREACH = { name: 'Error', message: /^assertNotice: / };
 
   test('K1: startWindow is today + 30; the scheduled terms may move to the earlier of their own day and it; nothing else', () => {
     assert.deepEqual(catalogEdit.startWindow(TODAY), { earliest: D });
@@ -340,7 +364,7 @@ describe('the start day (her #114)', () => {
     assert.deepEqual(catalogEdit.startWindow(TODAY, sFrom('2028-05-19')), { earliest: D, upcoming_earliest: D });
   });
 
-  test('K2: a change waiting for Mon 1 Jun: its own day is T3; a later day moves it (T5); before its day is refused at its day; new terms on any day before D are refused at D', () => {
+  test('K2: a change waiting for Mon 1 Jun: its own day is T3; a later day moves it (T5); before its day is refused at its day; new terms on any day before D, the waiting day included, are refused at D by the planner itself, not only by the net', () => {
     const l = lUntil('2026-06-01');
     const s = sFrom('2026-06-01');
     const own = plan(l, { starts_on: '2026-06-01' }, s);
@@ -357,12 +381,54 @@ describe('the start day (her #114)', () => {
     replay(l, s, later.writes);
 
     assert.deepEqual(outcome(l, { starts_on: '2026-05-30' }, s), { refused: { earliest: '2026-06-01' } });
-    assert.deepEqual(outcome(l, { price_cents: 49_000, starts_on: '2026-06-10' }, s), {
+    // New terms take today + 30, never the waiting change's floor (5d item 4, mutant k2b). The
+    // planner's own `{refused}` is asserted: were the planner to let them through, the net
+    // (`assertNotice`) would still throw, and `decided` turns that throw into the red here.
+    assert.deepEqual(decided(l, { price_cents: 49_000, starts_on: '2026-06-10' }, s), {
       refused: { earliest: D },
     });
-    assert.deepEqual(outcome(l, { price_cents: 49_000, starts_on: '2026-06-01' }, s), {
+    assert.deepEqual(decided(l, { price_cents: 49_000, starts_on: '2026-06-01' }, s), {
       refused: { earliest: D },
     });
+  });
+
+  test('K2c: the count axis (5d item 2): the waiting change`s own terms are its price AND its credits, so a count-only change of $480.00 for 8 waiting for Mon 1 Jun is new terms: with no day it starts on D (T5); on the waiting day it is refused at D; the net refuses its schedule write on that day', () => {
+    // Today Tue 19 May, 13 days before the waiting day. Credits 8 → 6 alone is $60.00 → $80.00 a
+    // class: new terms, which need 30 days (D, Thu 18 Jun), not the waiting change's floor (its own
+    // day). Taken "by price alone" (X2 in the planner, X23 in the planner and the net), it would
+    // sell on Mon 1 Jun, 13 days after the change was made.
+    const l = lUntil('2026-06-01');
+    const s = sFrom('2026-06-01');
+    const omitted = decided(l, { credits: 6 }, s);
+    assert.deepEqual(omitted, {
+      termsCase: 'T5',
+      atOnce: {},
+      writes: [
+        { op: 'delete-scheduled' },
+        { op: 'schedule', price_cents: 48_000, credits: 6, from: D },
+        { op: 'end-selling', at: D },
+      ],
+    });
+    replay(l, s, (omitted as CatalogEditPlan).writes);
+
+    assert.deepEqual(decided(l, { credits: 6, starts_on: '2026-06-01' }, s), {
+      refused: { earliest: D },
+    });
+
+    assert.throws(
+      () =>
+        catalogEdit.assertNotice({
+          selling: l,
+          scheduled: s,
+          today: TODAY,
+          writes: [
+            { op: 'delete-scheduled' },
+            { op: 'schedule', price_cents: 48_000, credits: 6, from: '2026-06-01' },
+            { op: 'end-selling', at: '2026-06-01' },
+          ],
+        }),
+      NOTICE_BREACH,
+    );
   });
 
   test('K3: new terms start on the day sent; omitted, on today + 30, even over a change waiting for a later day', () => {
@@ -417,9 +483,7 @@ describe('the start day (her #114)', () => {
     }
   });
 
-  test('K5: assertNotice reads TERMS_NOTICE_DAYS itself: new terms before today + 30 throw; the scheduled terms before the earlier of their day and today + 30 throw', () => {
-    // Its own throw, not a TypeError (a planner without the export).
-    const NOTICE_BREACH = { name: 'Error', message: /^assertNotice: / };
+  test('K5: assertNotice reads TERMS_NOTICE_DAYS itself: new terms before today + 30 throw; the scheduled terms before the earlier of their day and today + 30 throw; with a change waiting, other terms on its floor throw', () => {
     const newFrom = (day: string): CatalogWrite[] => [
       { op: 'end-selling', at: day },
       { op: 'schedule', price_cents: 48_000, credits: 8, from: day },
@@ -440,6 +504,24 @@ describe('the start day (her #114)', () => {
       NOTICE_BREACH,
     );
     assert.doesNotThrow(() => catalogEdit.assertNotice({ selling: l, scheduled: s, today: TODAY, writes: moveTo('2026-06-01') }));
+
+    // 5d item 4 (mutant x2-assert-own-any): a waiting change present does not make every
+    // schedule write its own. $490.00 for 8 on the waiting day Mon 1 Jun is other terms, so its
+    // floor is today + 30 (D), not that day: it throws.
+    assert.throws(
+      () =>
+        catalogEdit.assertNotice({
+          selling: l,
+          scheduled: s,
+          today: TODAY,
+          writes: [
+            { op: 'delete-scheduled' },
+            { op: 'schedule', price_cents: 49_000, credits: 8, from: '2026-06-01' },
+            { op: 'end-selling', at: '2026-06-01' },
+          ],
+        }),
+      NOTICE_BREACH,
+    );
   });
 
   test('K6: the waiting terms moved earlier, to D: exactly DELETE, INSERT from D, and the selling row closed at D', () => {

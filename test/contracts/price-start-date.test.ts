@@ -34,7 +34,7 @@ import { clearOrderRows } from './_orderFixture.js';
 import { makeStripeStub } from './_stripeStub.js';
 
 /**
- * Her #114 (designs/o-price-start-date.md §1.1–§1.3, §3.1 R1–R9 and R11; Revision 5, 5a; wire
+ * Her #114 (designs/o-price-start-date.md §1.1–§1.3, §3.1 R1–R9, R11, R12; Revision 5, 5a, 5d; wire
  * 9.3.0-pre.13): staff pick the day a price or credit change starts, at least 30 days out
  * (Shanthi: "Price changes announced 30 days ahead"), with no latest day (her Q2). The fixture
  * day is Tue 19 May 2026 (FIXTURE_NOW, 12:00 CDT), so the first day new terms may start is
@@ -225,6 +225,17 @@ async function charged(res: Response): Promise<number> {
   return charge.amountCents;
 }
 
+/** The amount and the credits on the charge a 201 purchase wrote. */
+async function chargedTerms(res: Response): Promise<{ amount: number; credits: number | null }> {
+  assert.equal(res.statusCode, 201, res.body);
+  const [charge] = await db
+    .select({ amount: charges.amountCents, credits: charges.creditsCount })
+    .from(charges)
+    .where(eq(charges.id, (res.json() as { charge_id: string }).charge_id));
+  assert.ok(charge);
+  return charge;
+}
+
 // ── R1 ───────────────────────────────────────────────────────────────────────────────
 
 test(
@@ -366,9 +377,59 @@ test(
 // ── R5 ───────────────────────────────────────────────────────────────────────────────
 
 test(
-  'R5: midnight: at 23:58 CDT Tue 19 May (Wed in UTC) the day is Tuesday`s, on the read and a save; read then, saved at 00:00:30 Wed 20 May for Thu 18 Jun: 422 naming Fri 19 Jun, nothing written; Fri 19 Jun is taken',
+  'R5: the day is each request`s: ONE app whose clock moves takes Thu 18 Jun on Tue 19 May and, on Wed 20 May, refuses it naming Fri 19 Jun, nothing written; midnight: at 23:58 CDT Tue 19 May (Wed in UTC) the day is Tuesday`s, on the read and a save; read then, saved at 00:00:30 Wed 20 May for Thu 18 Jun: 422 naming Fri 19 Jun, nothing written; Fri 19 Jun is taken',
   SKIP_WHEN_NO_DB,
   async () => {
+    // ONE app, as production runs one, whose clock moves (5d item 3): the save's day is read per
+    // request, after the lock, never once when the app is built (mutant r5-today-once-per-app,
+    // which a new app per clock cannot see). Tue 19 May 12:00 CDT: Thu 18 Jun is day 30, taken;
+    // Cancel price change; the same app at Wed 20 May 12:00 CDT: Thu 18 Jun is day 29.
+    let clock = new Date('2026-05-19T17:00:00.000Z');
+    const oneApp = staffApp(FIXTURE_MANAGER_PRINCIPAL, () => clock);
+    const readOne = async (): Promise<StaffCreditPackageWire> => {
+      const res = await oneApp.inject({
+        method: 'GET',
+        url: '/staff/credit-packages?location=fayetteville',
+      });
+      assert.equal(res.statusCode, 200, res.body);
+      const pack = (res.json() as StaffCreditPackageWire[]).find((p) => p.key === KEY);
+      assert.ok(pack, `${KEY} is not on sale`);
+      return pack;
+    };
+    const tue = await readOne();
+    assert.deepEqual(tue.start_window, { earliest: D });
+    const taken = ok(
+      await patch(oneApp, KEY, {
+        price_cents: 48_000,
+        starts_on: D,
+        expected_version: tue.version,
+      }),
+    );
+    assert.deepEqual(taken.upcoming, { price_cents: 48_000, credits: 8, starts_on: D });
+    const cancelled = ok(
+      await patch(oneApp, KEY, { price_cents: 45_600, expected_version: taken.version }),
+    );
+    assert.equal('upcoming' in cancelled, false, 'Cancel price change: nothing waits');
+
+    clock = new Date('2026-05-20T17:00:00.000Z');
+    const wed = await readOne();
+    assert.deepEqual(wed.start_window, { earliest: '2026-06-19' }, 'the read, Wednesday`s');
+    const oneAppBefore = await rowsOf(KEY);
+    const wedDetails = startRefused(
+      await patch(oneApp, KEY, {
+        price_cents: 48_000,
+        starts_on: D,
+        expected_version: wed.version,
+      }),
+      '2026-06-19',
+    );
+    assert.deepEqual(
+      wedDetails.package.start_window,
+      { earliest: '2026-06-19' },
+      'the window, fresh',
+    );
+    assert.deepEqual(await rowsOf(KEY), oneAppBefore, 'nothing written');
+
     const readAt = instant('2026-05-20T04:58:00.000Z');
     const savedAt = instant('2026-05-20T05:00:30.000Z');
     const read = await staffPack(KEY, 'fayetteville', readAt);
@@ -671,5 +732,69 @@ test(
     }
     assert.deepEqual(await rowsOf(fresh), before, 'nothing written');
     assert.equal(await catalogCount(), count, 'nothing written');
+  },
+);
+
+// ── R12 ──────────────────────────────────────────────────────────────────────────────
+
+test(
+  'R12: the count axis (5d item 2): $480.00 for 8 waits for Mon 1 Mar 2027; on Mon 22 Feb, 7 days before it, Credits 8 → 6 alone is new terms: on Mon 1 Mar it is 422 naming Wed 24 Mar, nothing written; with no day it waits for Wed 24 Mar; a family pays $456.00 for 8 on Mon 1 Mar and $480.00 for 6 on Wed 24 Mar',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // The waiting change's own terms are its price AND its credits (§1.1, §1.2). Taken "by price
+    // alone", the count-only change would sell on Mon 1 Mar, 7 days after it was made: $480.00
+    // for 6 credits (X23, the planner and the net: 200 here), or the legal save would be a 500
+    // (X2, the planner alone, which the net catches). Feb and early Mar 2027 are CST (midnight
+    // 06:00Z); DST starts Sun 14 Mar, so Wed 24 Mar is CDT.
+    const tue15Dec = instant('2026-12-15T18:00:00.000Z'); // 12:00 CST
+    const mon22Feb = instant('2027-02-22T18:00:00.000Z'); // 12:00 CST
+    const waiting = ok(
+      await edit(KEY, { price_cents: 48_000, starts_on: '2027-03-01' }, { now: tue15Dec }),
+    );
+    assert.deepEqual(waiting.upcoming, {
+      price_cents: 48_000,
+      credits: 8,
+      starts_on: '2027-03-01',
+    });
+
+    const read = await staffPack(KEY, 'fayetteville', mon22Feb);
+    assert.deepEqual(read.start_window, {
+      earliest: '2027-03-24',
+      upcoming_earliest: '2027-03-01',
+    });
+    const before = await rowsOf(KEY);
+    const details = startRefused(
+      await edit(KEY, { credits: 6, starts_on: '2027-03-01' }, { now: mon22Feb }),
+      '2027-03-24',
+    );
+    assert.deepEqual(details.package.upcoming, waiting.upcoming, 'the waiting change, untouched');
+    assert.deepEqual(await rowsOf(KEY), before, 'nothing written');
+    assert.equal(
+      (await staffPack(KEY, 'fayetteville', mon22Feb)).version,
+      read.version,
+      'the version holds',
+    );
+
+    const six = ok(await edit(KEY, { credits: 6 }, { now: mon22Feb }));
+    const upcoming = { price_cents: 48_000, credits: 6, starts_on: '2027-03-24' };
+    assert.deepEqual(six.upcoming, upcoming);
+    assert.deepEqual(
+      (await shopPack(KEY, 'fayetteville', mon22Feb)).upcoming,
+      upcoming,
+      'the family`s shop',
+    );
+
+    assert.deepEqual(
+      await chargedTerms(
+        await buy(instant('2027-03-01T18:00:00.000Z'), KEY, { total: 45_600, credits: 8 }),
+      ),
+      { amount: 45_600, credits: 8 },
+    );
+    assert.deepEqual(
+      await chargedTerms(
+        await buy(instant('2027-03-24T17:00:00.000Z'), KEY, { total: 48_000, credits: 6 }),
+      ),
+      { amount: 48_000, credits: 6 },
+    );
   },
 );
