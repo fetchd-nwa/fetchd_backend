@@ -35,7 +35,7 @@ registerFixtureHooks();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STEP = 'M5.46_announcement_actions.sql';
-const STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs11', STEP);
+const STEP_PATH = path.join(REPO_ROOT, 'migrations', 'rs13', STEP);
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 const FINGERPRINT_PATH = path.join(REPO_ROOT, 'scripts', 'db', 'fingerprint.sql');
 

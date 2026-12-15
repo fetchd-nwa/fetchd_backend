@@ -1,6 +1,6 @@
 -- M5.46 (items 115-121, one action per announcement and the per-kind composer; wire 9.3.0-pre.12;
 -- designs/o-announce-fixes.md §5.2, migration M-a). The id is a proposal: main names the M5 number at landing and
--- renames this file and rs11-announcement-actions.test.ts together.
+-- renames this file and rs13-announcement-actions.test.ts together.
 -- An announcement gains its Type (`subtype`, Class and Urgent), its links (Event and General), the classes it
 -- names (`cohort_ids`, Class and Urgent), its linked event (Event) and its package (`offer_package_key`, Offer at
 -- one campus; written from S2B, never by S2). `announcements_one_action_check` keeps a button, an event, a package
@@ -15,10 +15,11 @@
 -- DROP CONSTRAINT announcements_offer_check, DROP CONSTRAINT announcements_event_check,
 -- DROP CONSTRAINT announcements_runs_check, DROP CONSTRAINT announcements_links_check,
 -- DROP CONSTRAINT announcements_subtype_check, DROP COLUMN offer_package_key, DROP COLUMN event_id,
--- DROP COLUMN cohort_ids, DROP COLUMN links, DROP COLUMN subtype; (the closing REVOKE below needs no reverse).
+-- DROP COLUMN cohort_ids, DROP COLUMN links, DROP COLUMN subtype;
 --
--- rs11's last step: it closes the group with the REVOKE of every table rs11 creates (DECISIONS 86;
--- test/migrateRunner.test.ts), M5.42's announcement_signups. M5.42 revoked it already, so no privilege changes.
+-- This unit's own group, rs13 (build DECISIONS 1587): this step is its last and creates no table, so it needs no
+-- closing REVOKE (DECISIONS 86; test/migrateRunner.test.ts). rs11 closes at M5.42 again, which revokes
+-- announcement_signups.
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE announcements
@@ -43,6 +44,3 @@ ALTER TABLE announcements
                  CASE WHEN cardinality(cohort_ids) > 0 THEN true END) <= 1
     AND (signup_state <> 'open'
          OR (event_id IS NULL AND offer_package_key IS NULL AND cardinality(cohort_ids) = 0)));
-
--- The group's closing REVOKE (DECISIONS 86).
-REVOKE ALL ON announcement_signups FROM anon, authenticated;
