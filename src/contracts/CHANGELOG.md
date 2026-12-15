@@ -27,7 +27,8 @@ landing. Migration M-a (`announcement_actions`) lands with S2's backend; main na
   rewrites or re-plans the notifications still waiting, and re-plans a post none of whose notifications has gone
   out before its send time; `push` is present when it re-planned, and as the zero answer `{families: 0, held_until:
   null, events_off}` when a change of campus, kind, Type, classes or event meets a post no family received that can no
-  longer notify.
+  longer notify. It is absent when the re-plan leaves no row waiting and a row of the post was sent, or a title or
+  message change finds no row still waiting (as `PatchStaffAnnouncementResponse`'s doc says).
 - Changed (behaviour, no type change) `DELETE /staff/announcements/:id`: it also cancels the announcement's
   notifications still waiting.
 - Changed (docs) `NotificationType` `'announcement'` and `NotificationDeepLinkKind` `'announcement'` name their
