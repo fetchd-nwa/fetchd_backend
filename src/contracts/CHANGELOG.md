@@ -12,14 +12,29 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.14] — 2026-12-21
+
+ADDITIVE IN BEHAVIOUR; DOC-ONLY IN `wire.ts` (no type changed). O-EXPIRY-MIDNIGHT-LOT (build DECISIONS 1511, 1532;
+`designs/o-expiry-midnight-lot.md` §2.1). Written by main on top of `9.3.0-pre.13` (Session 12.83). Label provisional: main
+names it at landing. No migration.
+
+- Changed (behaviour, no type change) `OwnerCreditPoolWire.expiring_lots` on `GET /credits`: a lot is in the window by
+  the last America/Chicago day it pays (the date half of `lot_pays_date`, whatever the switches), not by the Chicago
+  date of its `expires_at` instant. The two differ only for a lot stamped exactly at a Chicago midnight (most often
+  staff typed 12:00 AM). It pays through the day before, and is now listed from the same day as every other lot of that
+  day. At every clock the list holds the old list and at most such lots, one day sooner. A client that re-filters by the
+  instant's Chicago date (a phone built before `9.3.0-pre.14`) hides that lot as before.
+- Doc: `OwnerCreditPoolWire.expiring_lots` states the rule (Chicago calendar days; the last paying day). Resync both
+  clients.
+
 ## [9.3.0-pre.13] — 2026-12-14
 
 ADDITIVE. Her #114, *"…that should be an option of change price immediately, or new price change is effective on X
 date"*, answered *"can start as soon as company wants … when is the effective date"* (Q2), under Shanthi's *"Price changes
 announced 30 days ahead"* (O-PRICE-START-DATE, `designs/o-price-start-date.md` §0.1, Revision 5 + 5a; build DECISIONS 1483,
-1515, 1516, 1533). Written by main on top of `9.3.0-pre.10` (Session 12.71). No migration. An older client sends no
-`starts_on` and keeps pre.7's behaviour. Label provisional: main writes the next free one at landing (build
-DECISIONS 1585, 1591, 1619).
+1515, 1516, 1533). Written by main on top of `9.3.0-pre.10` (Session 12.71), rebased onto `9.3.0-pre.12` (Session 12.81, ruling (a)) and landed
+as `9.3.0-pre.13` (Session 12.83). No migration. An older client sends no
+`starts_on` and keeps pre.7's behaviour. Label: the next free one at landing, pre.13 itself (build DECISIONS 1585, 1591, 1619, 1635).
 - Added `PatchStaffCreditPackagesRequest.starts_on?` (`YYYY-MM-DD` Chicago, a real day with a four-digit year, else 400):
   the day the terms sent start. Sent alone it moves the scheduled terms; with nothing scheduled, or beside the selling
   terms (a cancel), it is ignored (200). Omitted: the scheduled day for the scheduled terms, else today + 30.

@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.13';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.14';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -4438,9 +4438,13 @@ export interface OwnerCreditPoolWire {
   lots: { remaining: number; expires_at: string }[];
   /**
    * The lots within `cred.expiry_warning_lead_days`, its longest lead, soonest
-   * first. Never `[]` by a switch: it reads the lots' dates, with
-   * `cred.expiry_enforced_enabled` either way, and a lot past its date is never
-   * in it.
+   * first: each lot not yet past its date whose last day is on or before
+   * Chicago's today plus that many calendar days. A lot's last day is the last
+   * America/Chicago day whose midnight its `expires_at` is after (the date half
+   * of `lot_pays_date`, `expiryPaysDate`, whatever the switches), so a lot
+   * stamped exactly 12:00 AM counts by the day before (9.3.0-pre.14). Never `[]` by a
+   * switch: it reads the lots' dates, with `cred.expiry_enforced_enabled` either
+   * way, and a lot past its date is never in it.
    */
   expiring_lots: CreditLotWire[];
 }
