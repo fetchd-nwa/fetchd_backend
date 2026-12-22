@@ -56,8 +56,8 @@ import { withTestBus } from './_realtime.js';
 
 registerFixtureHooks();
 
-/** B9's refusals, written out (R3.4 pin, r2 O-L1). Once Announcements S3 lands, `'announcement-image'` joins. */
-const STAFF_PROXY_ONLY: readonly MediaPurpose[] = ['class-week'];
+/** B9's refusals, written out (R3.4 pin, r2 O-L1); `'announcement-image'` joined with Announcements S3 (P-S3-7). */
+const STAFF_PROXY_ONLY: readonly MediaPurpose[] = ['class-week', 'announcement-image'];
 
 const R2_DELAY_MS = 25;
 

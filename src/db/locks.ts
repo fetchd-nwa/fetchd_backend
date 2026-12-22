@@ -1,5 +1,12 @@
 import { eq, sql, type SQL } from 'drizzle-orm';
-import { announcements, charges, cohorts, events, type LocationKey } from './schema/schema.js';
+import {
+  announcements,
+  charges,
+  cohorts,
+  events,
+  mediaAssets,
+  type LocationKey,
+} from './schema/schema.js';
 import type { Tx } from './tx.js';
 
 /**
@@ -191,6 +198,15 @@ import type { Tx } from './tx.js';
  * with, and no holder of a dog or owner row lock reaches for an announcement. Nothing inserts a
  * sign-up row before it holds the announcement, so no transaction holds the `KEY SHARE` that insert
  * takes on the announcement while it asks `FOR UPDATE` of it (the invoice's lesson above).
+ *
+ * An announcement's photo (O-ANNOUNCE-FIXES S3, item 126; design §6 "remove or replace", r3.10a ·
+ * L8, L4): a staff Post or edit naming `image_id` takes claim → (the edit: the announcement row) →
+ * the photo rows it sets and drops, `FOR UPDATE`, lower id first ({@link lockAnnouncementPhotos}),
+ * then writes the announcement and soft-expires a dropped photo no live post shows. Two edits
+ * swapping two photos across two posts queue on the lower id instead of crossing. No holder of a
+ * `media_assets` row lock reaches for an announcement row: `DELETE /media/:id`, the upload arms and
+ * the derivatives worker touch no announcement, and the attachment sends ask only `KEY SHARE` of a
+ * media row (the FK re-check), which waits behind the photo lock and holds nothing it wants.
  */
 
 /**
@@ -395,6 +411,29 @@ export async function lockAnnouncement(
     .where(eq(announcements.id, announcementId))
     .for('update');
   return row;
+}
+
+/**
+ * Row-lock announcement photos for the duration of the transaction (O-ANNOUNCE-FIXES S3; design
+ * §6, r3.10a · L8 and the re-read's L4): every id once, LOWER ID FIRST, one `FOR UPDATE` each, so
+ * two writes needing the same two photos never hold one each while waiting on the other (a 40P01,
+ * which `withMutation` answers as a 500). Answers each row found by id, expired or not (the caller
+ * judges); an id naming no row is absent from the map.
+ */
+export async function lockAnnouncementPhotos(
+  tx: Tx,
+  ids: readonly string[],
+): Promise<Map<string, { id: string; purpose: string; expiredAt: string | null }>> {
+  const rows = new Map<string, { id: string; purpose: string; expiredAt: string | null }>();
+  for (const id of [...new Set(ids)].sort()) {
+    const [row] = await tx
+      .select({ id: mediaAssets.id, purpose: mediaAssets.purpose, expiredAt: mediaAssets.expiredAt })
+      .from(mediaAssets)
+      .where(eq(mediaAssets.id, id))
+      .for('update');
+    if (row !== undefined) rows.set(row.id, row);
+  }
+  return rows;
 }
 
 /**

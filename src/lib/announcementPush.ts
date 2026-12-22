@@ -41,8 +41,11 @@ import { URGENT_ANNOUNCEMENT_TRIGGER } from './pushPreferences.js';
  * Every instant here is the route's one clock reading (`now`), never Postgres's `now()`, and
  * `H` comes from the post's own `published_at`, which the Post stamped with that same reading.
  * The settings are read in the write's transaction: `notification_settings`' three quiet-hours
- * keys (read-only, `settingsRegistry.ts`), and `rpt.events_enabled_flag` for an Event post
- * (read when rows are queued or re-planned, never at send).
+ * keys (read-only, `settingsRegistry.ts`). O-ANNOUNCE-FIXES S3 (her item 128, wire 9.3.0-pre.91;
+ * design §4.1, §6.1): an Event post notifies like every other kind, events on or off;
+ * `rpt.events_enabled_flag` no longer reaches the push (it still gates linking an event,
+ * `routes/staffAnnouncements.ts`), and every answer's `events_off` is `false`, kept on the wire so
+ * a portal tab loaded before reads it.
  *
  * S2 (items 115-121, M5.46; §4.2 clauses d and e, §4.3's class by Type): the audience also takes
  * every family in a class the post names and every family RSVP'd to the event it links; an
@@ -85,8 +88,7 @@ export function announcementTrigger(category: AnnouncementCategory): string {
  * default: her item 119 calls Urgent "cancellation mainly", NOTIF-64 says enrolled families are
  * told at once). An Urgent *Schedule change* or *Other*, and every other kind, is a staff
  * broadcast, `'announcement'`, which the seed holds until the quiet hours end (NOTIF-49). An
- * Event post too (Q3 (i)'s default): its class does not depend on `rpt.events_enabled_flag`,
- * which only empties its audience.
+ * Event post too (Q3 (i)'s default); `rpt.events_enabled_flag` plays no part (S3, item 128).
  */
 export function announcementQuietClass(
   category: AnnouncementCategory,
@@ -234,12 +236,6 @@ export function announcementPushWords(
 
 // ---- the writes ---------------------------------------------------------------------------
 
-/** An Event post while `rpt.events_enabled_flag` is off queues nothing (§4.1, r3 · M2). */
-async function eventsOff(tx: Tx, category: AnnouncementCategory): Promise<boolean> {
-  if (category !== 'event') return false;
-  return !(await settingsRepository.reports(tx)).events_enabled;
-}
-
 function queueWrite(post: AnnouncementForPush, scheduledFor: Date): AnnouncementQueueWrite {
   return {
     announcementId: post.id,
@@ -258,17 +254,14 @@ function heldUntil(at: Date, now: Date): string | null {
 /**
  * The Post's notification (§4.1): one row per family in the audience at `now`, due at §4.3's
  * time, and what it queued. `held_until` is the send time whether or not a row was queued (a
- * post made at night that reaches nobody still carries 8:01), except an Event post while events
- * are off, which queues nothing and carries `{0, null, events_off: true}`.
+ * post made at night that reaches nobody still carries 8:01). Every kind, an Event post too
+ * whatever `rpt.events_enabled_flag` says (S3, item 128): `events_off` is always `false`.
  */
 export async function queueAnnouncementPush(
   tx: Tx,
   post: AnnouncementForPush,
   now: Date,
 ): Promise<AnnouncementPushSummary> {
-  if (await eventsOff(tx, post.category)) {
-    return { families: 0, held_until: null, events_off: true };
-  }
   const quiet = await settingsRepository.notification(tx);
   const scheduledFor = sendTimeFor(now, quiet, quietClassOf(post));
   const families = await scheduledNotificationsRepository.enqueueAnnouncementAudience(tx, {
@@ -379,9 +372,9 @@ export async function runAnnouncementReplan(
 
   // Closed: nothing runs. A family received it (a `sent` row): no `push`, since a delete and a
   // re-post would notify them twice. No family received it: the zero answer, so her save says
-  // what is true (`events_off` as any re-plan computes it).
+  // what is true (S3, item 128: `events_off` false, since a new post would notify).
   if (before.anySent) return undefined;
-  return { families: 0, held_until: null, events_off: await eventsOff(tx, merged.category) };
+  return { families: 0, held_until: null, events_off: false };
 }
 
 /**
@@ -408,10 +401,10 @@ async function rewriteWords(
 }
 
 /**
- * The audience branch (§4.6 steps 1–4): A′ at the PATCH's clock (none for an Event post while
- * events are off), rows due at `sendAt`; then the count of the rows still waiting, parked rows
- * not counted. No `push` when no row waits after it and a row of the post is `sent` (a family
- * has it; the count is read after statements 2–3, so it sees what the tick committed meanwhile).
+ * The audience branch (§4.6 steps 1–4): A′ at the PATCH's clock (an Event post's too, S3 item
+ * 128), rows due at `sendAt`; then the count of the rows still waiting, parked rows not counted.
+ * No `push` when no row waits after it and a row of the post is `sent` (a family has it; the
+ * count is read after statements 2–3, so it sees what the tick committed meanwhile).
  */
 async function replanAudience(
   tx: Tx,
@@ -419,17 +412,16 @@ async function replanAudience(
   now: Date,
   sendAt: Date,
 ): Promise<AnnouncementPushSummary | undefined> {
-  const off = await eventsOff(tx, merged.category);
   await scheduledNotificationsRepository.replanAnnouncementAudience(tx, {
     ...queueWrite(merged, sendAt),
-    audience: off ? null : announcementAudienceAt(merged, now),
+    audience: announcementAudienceAt(merged, now),
   });
   const after = await scheduledNotificationsRepository.announcementQueueFacts(tx, merged.id);
   if (after.waiting === 0 && after.anySent) return undefined;
   return {
     families: after.waiting,
-    held_until: off ? null : heldUntil(sendAt, now),
-    events_off: off,
+    held_until: heldUntil(sendAt, now),
+    events_off: false,
   };
 }
 

@@ -47,7 +47,8 @@ export interface MediaDerivative {
 export interface MediaAssetRow {
   id: string;
   /** NULL exactly for the purposes in `media_assets_owner_purpose_check` (item 110 Slice 2:
-   *  `'class-week'`; main's DECISIONS 1518). Never compare it yourself: ask {@link ownsMedia}. */
+   *  `'class-week'`; O-ANNOUNCE-FIXES S3: `'announcement-image'`; main's DECISIONS 1518). Never
+   *  compare it yourself: ask {@link ownsMedia}. */
   ownerId: string | null;
   dogId: string | null;
   reportId: string | null;
@@ -261,7 +262,8 @@ export const mediaAssetsRepository = {
   /**
    * Soft-expire the row. Per the never-delete invariant the R2 object is
    * NOT deleted here — a Day-20+ cleanup job sweeps long-expired objects
-   * from the bucket. The route's DELETE /media/:id is the only caller.
+   * from the bucket. Callers: the route's DELETE /media/:id, and (O-ANNOUNCE-FIXES S3) a staff
+   * announcement edit dropping a photo no live announcement shows any more, under its row lock.
    */
   async softExpire(tx: Tx, id: string): Promise<number> {
     const updated = await tx

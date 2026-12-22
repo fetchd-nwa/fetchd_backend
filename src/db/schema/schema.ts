@@ -22,7 +22,7 @@ export const LOCATION_SLUGS = ['fayetteville', 'bentonville'] as const;
 export type LocationKey = (typeof LOCATION_SLUGS)[number];
 export const mediaDerivativeJobStatus = pgEnum("media_derivative_job_status", ['pending', 'processing', 'done', 'failed'])
 export const mediaKind = pgEnum("media_kind", ['image', 'video'])
-export const mediaPurpose = pgEnum("media_purpose", ['dog-profile', 'owner-avatar', 'report-photo', 'report-video', 'message-attachment', 'class-week'])
+export const mediaPurpose = pgEnum("media_purpose", ['dog-profile', 'owner-avatar', 'report-photo', 'report-video', 'message-attachment', 'class-week', 'announcement-image'])
 export const notificationType = pgEnum("notification_type", ['booking-confirmed', 'report-published', 'booking-cancelled', 'announcement', 'message-received', 'booking-reminder', 'boarding-profile-check', 'credits-expiring', 'payment-failed', 'payment-succeeded', 'spay-neuter-reminder', 'payment-due', 'invoice-overdue', 'card-expiring', 'waitlist-spot-open', 'request-approved', 'request-declined', 'request-expired', 'class-meeting-moved'])
 export const rateUnit = pgEnum("rate_unit", ['per-day', 'per-night', 'per-session', 'per-week', 'flat'])
 export const recordSource = pgEnum("record_source", ['app', 'gingr', 'seed'])
@@ -514,8 +514,10 @@ export const mediaAssets = pgTable("media_assets", {
 			foreignColumns: [classMeetings.id],
 			name: "media_assets_class_meeting_id_fkey"
 		}).onDelete("cascade"),
-		mediaAssetsOwnerPurposeCheck: check("media_assets_owner_purpose_check", sql`(owner_id IS NULL) = (purpose = 'class-week'::media_purpose)`),
+		// M5.92 (O-ANNOUNCE-FIXES S3, DECISIONS 1518 (2)): the shared list holds both no-owner purposes.
+		mediaAssetsOwnerPurposeCheck: check("media_assets_owner_purpose_check", sql`(owner_id IS NULL) = (purpose = ANY (ARRAY['class-week'::media_purpose, 'announcement-image'::media_purpose]))`),
 		mediaAssetsClassWeekCheck: check("media_assets_class_week_check", sql`((class_meeting_id IS NOT NULL) = (purpose = 'class-week'::media_purpose)) AND ((purpose <> 'class-week'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (dog_id IS NULL) AND (report_id IS NULL)))`),
+		mediaAssetsAnnouncementImageCheck: check("media_assets_announcement_image_check", sql`(purpose <> 'announcement-image'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (kind = 'image'::media_kind) AND (dog_id IS NULL) AND (report_id IS NULL) AND (class_meeting_id IS NULL))`),
 	}
 });
 
@@ -2043,8 +2045,13 @@ export const announcements = pgTable("announcements", {
 	cohortIds: uuid("cohort_ids").array().default([]).notNull(),
 	eventId: uuid("event_id"),
 	offerPackageKey: text("offer_package_key"),
+	// M5.92 (O-ANNOUNCE-FIXES S3): the photo a post shows (item 126, an 'announcement-image' media row,
+	// checked by the route), and an Event post's own date and start time (item 129, r3.10a · M1).
+	imageMediaId: uuid("image_media_id"),
+	startsAt: timestamp("starts_at", { withTimezone: true, mode: 'string' }),
 }, (table) => {
 	return {
+		announcementsImageMediaIdx: index("announcements_image_media_idx").using("btree", table.imageMediaId.asc().nullsLast().op("uuid_ops")).where(sql`(image_media_id IS NOT NULL)`),
 		announcementsTargetLocationFkey: foreignKey({
 			columns: [table.targetLocation],
 			foreignColumns: [locations.slug],
@@ -2071,6 +2078,12 @@ export const announcements = pgTable("announcements", {
 		announcementsEventCheck: check("announcements_event_check", sql`(event_id IS NULL) OR (category = 'event'::announcement_category)`),
 		announcementsOfferCheck: check("announcements_offer_check", sql`(offer_package_key IS NULL) OR ((category = 'promo'::announcement_category) AND (target_location IS NOT NULL))`),
 		announcementsOneActionCheck: check("announcements_one_action_check", sql`(num_nonnulls(cta_kind, event_id, offer_package_key, CASE WHEN (cardinality(cohort_ids) > 0) THEN true ELSE NULL::boolean END) <= 1) AND ((signup_state <> 'open'::text) OR ((event_id IS NULL) AND (offer_package_key IS NULL) AND (cardinality(cohort_ids) = 0)))`),
+		announcementsImageMediaIdFkey: foreignKey({
+			columns: [table.imageMediaId],
+			foreignColumns: [mediaAssets.id],
+			name: "announcements_image_media_id_fkey"
+		}).onDelete("set null"),
+		announcementsStartsCheck: check("announcements_starts_check", sql`(starts_at IS NULL) OR ((category = 'event'::announcement_category) AND (event_id IS NULL))`),
 	}
 });
 

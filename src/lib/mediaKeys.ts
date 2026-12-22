@@ -76,11 +76,14 @@ export function assertContentTypeMatchesPurpose(purpose: MediaPurpose, contentTy
 
 /**
  * The purposes staff upload only through `POST /media/upload` (wire 9.3.0-pre.11,
- * item 110 Slice 2: `'class-week'`). The owner roads, `POST /uploads/sign` and
- * `POST /media`, refuse each of them for any caller, before any signing or storing, with one
- * sentence. Announcements S3 adds `'announcement-image'` when it lands (design R3.4).
+ * item 110 Slice 2: `'class-week'`; wire 9.3.0-pre.91, O-ANNOUNCE-FIXES S3: `'announcement-image'`,
+ * DECISIONS 1523 (4)). The owner roads, `POST /uploads/sign` and `POST /media`, refuse each of
+ * them for any caller, before any signing or storing, with one sentence.
  */
-export const PROXY_ONLY_PURPOSES: ReadonlySet<MediaPurpose> = new Set<MediaPurpose>(['class-week']);
+export const PROXY_ONLY_PURPOSES: ReadonlySet<MediaPurpose> = new Set<MediaPurpose>([
+  'class-week',
+  'announcement-image',
+]);
 
 /** 403 `forbidden` when `purpose` is uploaded only through the staff proxy (R3.1's sentence). */
 export function assertNotProxyOnly(purpose: MediaPurpose): void {

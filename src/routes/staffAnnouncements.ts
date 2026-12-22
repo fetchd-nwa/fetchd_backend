@@ -9,6 +9,7 @@ import {
 } from '../auth/plugin.js';
 import type {
   AnnouncementPushSummary,
+  AnnouncementStartsInput,
   AnnouncementSubtype,
   DeleteStaffAnnouncementResponse,
   GetStaffAnnouncementsQuery,
@@ -24,7 +25,7 @@ import type {
 } from '../contracts/wire.js';
 import type { Equal, Expect } from '../contracts/typeAsserts.js';
 import { peekCompletedIdempotency } from '../db/idempotency.js';
-import { lockAnnouncement } from '../db/locks.js';
+import { lockAnnouncement, lockAnnouncementPhotos } from '../db/locks.js';
 import { hashRequestBody, requireIdempotencyKey, withMutation } from '../db/mutation.js';
 import { announcementSignupsRepository } from '../db/repositories/announcementSignupsRepository.js';
 import {
@@ -36,6 +37,7 @@ import {
   type AnnouncementRow,
 } from '../db/repositories/announcementsRepository.js';
 import { groupClassesRepository } from '../db/repositories/groupClassesRepository.js';
+import { mediaAssetsRepository } from '../db/repositories/mediaAssetsRepository.js';
 import { settingsRepository } from '../db/repositories/settingsRepository.js';
 import { cohorts, events, groupClassKey, LOCATION_SLUGS, type LocationKey } from '../db/schema/schema.js';
 import type { Tx } from '../db/tx.js';
@@ -49,6 +51,11 @@ import {
   toStaffAnnouncementSignupListWire,
   toStaffAnnouncementWire,
 } from '../lib/announcementWire.js';
+import {
+  chicagoTimeOnDate,
+  chicagoWallPartsAt,
+  isValidCalendarDate,
+} from '../lib/chicagoDate.js';
 import { ApiError } from '../lib/errors.js';
 import { pgEnumTuple } from '../lib/pgEnumTuple.js';
 import { pgTimestampToIso } from '../lib/pgTimestamp.js';
@@ -132,6 +139,25 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  *      open sign-up, an event, a package, classes) where the write added or swapped one, a button
  *      on Urgent, a new sign-up on Class. A row already holding two is accepted by an edit that
  *      adds none (R4). The DB's `announcements_one_action_check` is the floor.
+ *
+ * **An Event post's own time (O-ANNOUNCE-FIXES S3, her item 129; wire 9.3.0-pre.91, M5.92; design
+ * §6.3).** `starts: {date, start_time}` is the Chicago calendar day and wall time; the route builds
+ * the instant (`chicagoTimeOnDate`) and reads it back as `starts_at`; `starts: null` clears it. In
+ * `assertKindFields`, after `event_id`, on the merged row, 400 `bad_request` `invalid body: starts:
+ * <text>`: `only Event takes a date and time` (any other kind, an old tab's kind change too, so
+ * `announcements_starts_check` is never reached), `a linked event has its own time` (the row also
+ * holds `event_id`), `that time doesn't exist that day` (the spring-forward hour), and `that time
+ * has passed` (at or before the route's clock), the last only for a value that CHANGES the stored
+ * one, so an old post re-sent as it stands still saves. It re-plans no notification.
+ *
+ * **The photo (S3, her item 126; design §6 "announcement", "remove or replace").** `image_id`, on
+ * every kind, names a live `'announcement-image'` media row, else 400 `invalid body: image_id: not
+ * an announcement photo`, nothing written (a re-sent stored id is checked again). The photos a write
+ * sets and drops are row-locked first, lower id first (`lockAnnouncementPhotos`, after the
+ * announcement's own lock), so the check and the expiry below see every write committed before
+ * them. A PATCH that drops a photo (`image_id: null`, or another id) soft-expires it in the same
+ * transaction when no live announcement shows it after the write; removing an announcement
+ * expires nothing. A kind change keeps the photo.
  */
 
 const STAFF_ANNOUNCEMENT_CATEGORIES = ['urgent', 'team', 'class', 'event', 'promo'] as const;
@@ -238,6 +264,25 @@ const linksSchema = z.array(z.string());
 const runIdsSchema = z.array(uuidId());
 const eventIdSchema = uuidId();
 
+/** S3 (item 126): the photo, an `'announcement-image'` media row's id (checked by the route). */
+const imageIdSchema = uuidId();
+
+/**
+ * S3 (item 129, r3.10a · M1): an Event post's own time, the Chicago calendar day and 24-hour wall
+ * time as the composer reads them (`AnnouncementStartsInput`), never an instant.
+ */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const startsSchema = z
+  .object({
+    date: z
+      .string()
+      .regex(ISO_DATE, 'must be YYYY-MM-DD')
+      .refine(isValidCalendarDate, 'not a real calendar date'),
+    start_time: z.string().regex(HH_MM, 'must be HH:MM (24-hour)'),
+  })
+  .strict();
+
 const postBodySchema = z
   .object({
     category: categorySchema,
@@ -251,6 +296,8 @@ const postBodySchema = z
     links: linksSchema.optional(),
     run_ids: runIdsSchema.optional(),
     event_id: eventIdSchema.optional(),
+    image_id: imageIdSchema.optional(),
+    starts: startsSchema.optional(),
   })
   .strict();
 
@@ -267,6 +314,8 @@ const patchBodySchema = z
     links: linksSchema.optional(),
     run_ids: runIdsSchema.optional(),
     event_id: eventIdSchema.nullable().optional(),
+    image_id: imageIdSchema.nullable().optional(),
+    starts: startsSchema.nullable().optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, {
@@ -300,6 +349,9 @@ export type StaffAnnouncementSignupConformance = Expect<
 >;
 export type PatchStaffAnnouncementSignupConformance = Expect<
   Equal<z.input<typeof patchSignupSchema>, PatchStaffAnnouncementSignupInput>
+>;
+export type AnnouncementStartsInputConformance = Expect<
+  Equal<z.input<typeof startsSchema>, AnnouncementStartsInput>
 >;
 
 type PostBody = z.infer<typeof postBodySchema>;
@@ -406,6 +458,8 @@ export function registerStaffAnnouncementsRoute(
           const merged = postKindState(columns);
           await assertKindFields(tx, { stored: null, merged, sent: body, now });
           assertOneAction(null, merged, body);
+          // S3 (item 126): the photo, locked and checked before the insert names it.
+          await assertPhoto(tx, null, body.image_id);
           const row = await announcementsRepository.insertTx(tx, columns);
           const push = await queueAnnouncementPush(tx, row, now);
           const answer: PostStaffAnnouncementResponse = {
@@ -477,8 +531,11 @@ export function registerStaffAnnouncementsRoute(
           const merged = mergedKindState(stored, patch);
           await assertKindFields(tx, { stored, merged, sent: body, now });
           assertOneAction(stored, merged, body);
+          // S3 (item 126): the photos it sets and drops, locked (lower id first) and checked.
+          const dropped = await assertPhoto(tx, locked.imageMediaId, body.image_id);
           const row = await announcementsRepository.patchLiveTx(tx, id, patch);
           if (row === undefined) throw notEditable();
+          if (dropped !== null) await expireUnshownPhoto(tx, dropped);
           // Item 115 (§4.6): the rows still waiting follow the edit, under the lock above.
           const push = await replanAnnouncementPush(tx, { stored: locked, merged: row, now });
           const counts = await announcementSignupsRepository.countsByAnnouncementIds([id], tx);
@@ -704,6 +761,8 @@ function columnsOfPost(body: PostBody, staffId: string, now: Date): Announcement
     links: trimmedLinks(body.links ?? []),
     cohortIds: distinctIds(body.run_ids ?? []),
     eventId: body.event_id ?? null,
+    imageMediaId: body.image_id ?? null,
+    startsAt: body.starts === undefined ? null : startsInstant(body.starts).toISOString(),
   };
   // One instant (item 115, §4.1): a post publishes when it is created, at the route's clock.
   const at = now.toISOString();
@@ -723,7 +782,27 @@ function patchOf(body: PatchBody): AnnouncementPatch {
   if (body.links !== undefined) patch.links = trimmedLinks(body.links);
   if (body.run_ids !== undefined) patch.cohortIds = distinctIds(body.run_ids);
   if (body.event_id !== undefined) patch.eventId = body.event_id;
+  if (body.image_id !== undefined) patch.imageMediaId = body.image_id;
+  if (body.starts !== undefined) {
+    patch.startsAt = body.starts === null ? null : startsInstant(body.starts).toISOString();
+  }
   return patch;
+}
+
+/**
+ * An Event post's own time as an instant (S3, §6.3): the Chicago wall time on that day, as §7's
+ * event create builds one. The spring-forward hour has no such instant; `chicagoTimeOnDate`
+ * answers the later one there, and `assertKindFields` refuses it (`startsTimeExists`).
+ */
+function startsInstant(starts: AnnouncementStartsInput): Date {
+  return chicagoTimeOnDate(starts.date, starts.start_time);
+}
+
+/** False in the spring-forward hour: the instant built reads back as another wall time. */
+function startsTimeExists(starts: AnnouncementStartsInput): boolean {
+  const back = chicagoWallPartsAt(startsInstant(starts));
+  const [hour, minute] = starts.start_time.split(':').map(Number);
+  return back.date === starts.date && back.hour === hour && back.minute === minute;
 }
 
 /**
@@ -753,6 +832,8 @@ interface KindState {
   eventId: string | null;
   /** S2B's package: S2 never writes it, but counts it as an action (§1.3). */
   offerPackageKey: string | null;
+  /** S3 (§6.3): an Event post's own time, an ISO-8601 instant; null = none. */
+  startsAt: string | null;
 }
 
 /** The kind fields a body sent (absent = unchanged on a PATCH). */
@@ -760,6 +841,7 @@ interface KindFieldsSent {
   links?: readonly string[] | undefined;
   run_ids?: readonly string[] | undefined;
   event_id?: string | null | undefined;
+  starts?: AnnouncementStartsInput | null | undefined;
 }
 
 function postKindState(columns: AnnouncementColumns): KindState {
@@ -773,6 +855,7 @@ function postKindState(columns: AnnouncementColumns): KindState {
     cohortIds: columns.cohortIds,
     eventId: columns.eventId,
     offerPackageKey: null,
+    startsAt: columns.startsAt,
   };
 }
 
@@ -787,6 +870,7 @@ function storedKindState(locked: NonNullable<Awaited<ReturnType<typeof lockAnnou
     cohortIds: locked.cohortIds,
     eventId: locked.eventId,
     offerPackageKey: locked.offerPackageKey,
+    startsAt: locked.startsAt === null ? null : pgTimestampToIso(locked.startsAt),
   };
 }
 
@@ -802,6 +886,7 @@ function mergedKindState(stored: KindState, patch: AnnouncementPatch): KindState
     cohortIds: patch.cohortIds ?? stored.cohortIds,
     eventId: patch.eventId !== undefined ? patch.eventId : stored.eventId,
     offerPackageKey: stored.offerPackageKey,
+    startsAt: patch.startsAt !== undefined ? patch.startsAt : stored.startsAt,
   };
 }
 
@@ -812,7 +897,8 @@ function refuseField(field: string, text: string): never {
 
 /**
  * The kind fields (§5.4), on the row as the write would leave it (`merged`), in the table's order
- * (subtype, links, run_ids, event_id); every lookup in the write's transaction. `stored` is null
+ * (subtype, links, run_ids, event_id, then S3's starts, §6.3); every lookup in the write's
+ * transaction. `stored` is null
  * on a POST. A PATCH that changes the kind meets every rule here on the merged row, so an old tab's
  * kind change on a row holding a Type, links, classes or an event is a 400 naming the field, never
  * the CHECK's 23514 (the CHANGELOG's fifth case).
@@ -880,6 +966,61 @@ async function assertKindFields(
   if (setsEvent && !(await settingsRepository.reports(tx)).events_enabled) {
     refuseField('event_id', 'events are off in the family app');
   }
+
+  // starts (S3, §6.3; `announcements_starts_check` is the floor): on the merged row, an Event's
+  // own time and never beside a linked event; a value sent that CHANGES the stored one exists on
+  // its day and is after the route's clock (r3.10a · L1: one re-sent as stored is no change).
+  if (merged.startsAt !== null && merged.category !== 'event') {
+    refuseField('starts', 'only Event takes a date and time');
+  }
+  if (merged.startsAt !== null && merged.eventId !== null) {
+    refuseField('starts', 'a linked event has its own time');
+  }
+  if (sent.starts !== undefined && sent.starts !== null) {
+    if (!startsTimeExists(sent.starts)) refuseField('starts', "that time doesn't exist that day");
+    const at = startsInstant(sent.starts).getTime();
+    const changes = stored === null || stored.startsAt === null || Date.parse(stored.startsAt) !== at;
+    if (changes && at <= now.getTime()) refuseField('starts', 'that time has passed');
+  }
+}
+
+// ---- the photo (S3, item 126; design §6 "announcement", "remove or replace") ----------------
+
+const NOT_A_PHOTO = 'not an announcement photo';
+
+/**
+ * `image_id` sent (absent: nothing to do): the photo it sets and the one it drops (the stored one,
+ * when another id or null is sent) are row-locked, lower id first (r3.10a · L8; the re-read's L4),
+ * then the one it sets must be a live `'announcement-image'` row, else 400 naming `image_id`.
+ * Answers the dropped photo, for {@link expireUnshownPhoto} after the write, or null.
+ */
+async function assertPhoto(
+  tx: Tx,
+  stored: string | null,
+  sent: string | null | undefined,
+): Promise<string | null> {
+  if (sent === undefined) return null;
+  const dropped = stored !== null && stored !== sent ? stored : null;
+  const rows = await lockAnnouncementPhotos(
+    tx,
+    [sent, dropped].filter((id): id is string => id !== null),
+  );
+  if (sent !== null) {
+    const row = rows.get(sent);
+    if (row === undefined || row.expiredAt !== null || row.purpose !== 'announcement-image') {
+      refuseField('image_id', NOT_A_PHOTO);
+    }
+  }
+  return dropped;
+}
+
+/**
+ * A photo this write took off its post goes (soft-expired) when no live announcement shows it
+ * now, read under its row lock after the write; one a second live post shows stays readable.
+ */
+async function expireUnshownPhoto(tx: Tx, photoId: string): Promise<void> {
+  if (await announcementsRepository.showsImageTx(tx, photoId)) return;
+  await mediaAssetsRepository.softExpire(tx, photoId);
 }
 
 /**

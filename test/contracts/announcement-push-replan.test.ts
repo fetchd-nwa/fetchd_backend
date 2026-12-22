@@ -238,14 +238,14 @@ test(
     const app = staffApp(clock);
     const home = await makeFamily({ home: 'fayetteville' });
     const lees = await makeFamily({ home: 'bentonville' });
-    await book(lees, { location: 'fayetteville', scheduledAt: new Date('2027-01-12T15:00:00Z') }); // Tue 09:00
+    await book(lees, { location: 'fayetteville', scheduledAt: new Date(AT.tue1400.getTime() - 5 * 3_600_000) }); // Tue 09:00
     const post = await postAnnouncement(app, { ...GENERAL, target_location: 'fayetteville' });
     assert.deepStrictEqual(await ownersWith(post.id), idsOf(home, lees));
     const before = byOwner(await rowsOf(post.id));
 
     // Tue 23:00: another Bentonville family books Fayetteville for Thursday.
     const lateBooker = await makeFamily({ home: 'bentonville' });
-    await book(lateBooker, { location: 'fayetteville', scheduledAt: new Date('2027-01-14T13:30:00Z') });
+    await book(lateBooker, { location: 'fayetteville', scheduledAt: new Date(AT.wed0730.getTime() + 86_400_000) }); // Thu 07:30
 
     clock.at = AT.wed0730;
     const retitled = await patchAnnouncement(app, post.id, { title: 'Pool closed Thursday' });
@@ -327,19 +327,22 @@ test(
 );
 
 test(
-  'P-S1-5 (3) events off: General → Event cancels the five (events_off, held_until null); Event → General before 08:01 revives them',
+  'P-S1-5 (3) events off (S3 · #128: rewritten): General → Event keeps the five rows at 08:01 (events_off false); Event → General keeps them too',
   SKIP_WHEN_NO_DB,
   async () => {
     const clock: Clock = { at: AT.tue2150 };
     const app = staffApp(clock);
-    await five();
+    const families = await five();
     const post = await postAnnouncement(app, { ...GENERAL, target_location: 'fayetteville' });
     assert.equal(post.push?.families, 5);
 
     clock.at = AT.tue2153;
     const toEvent = await patchAnnouncement(app, post.id, { category: 'event' });
-    assert.deepStrictEqual(toEvent.push, { families: 0, held_until: null, events_off: true });
-    assert.deepStrictEqual(await ownersWith(post.id), []);
+    assert.deepStrictEqual(toEvent.push, { families: 5, held_until: WED_0801_ISO, events_off: false });
+    assert.deepStrictEqual(await ownersWith(post.id), idsOf(...families));
+    for (const row of await rowsOf(post.id)) {
+      assert.deepStrictEqual([row.status, row.scheduledFor], ['pending', WED_0801_ISO]);
+    }
 
     clock.at = AT.tue2155;
     const back = await patchAnnouncement(app, post.id, { category: 'team' });
@@ -585,8 +588,13 @@ test(
 
 // ---- P-S1-12 -----------------------------------------------------------------------------
 
+// S3 (item 128, design §4.1 and §13 P-S1-12, r3.10): an Event post notifies, events on or off.
+// `rpt.events_enabled_flag` no longer reaches the push; every `push` says `events_off: false`.
+// Each arm below was written for the landed `eventsOff` (an Event post queued nothing while the
+// flag was off) and is rewritten, not deleted.
+
 test(
-  'P-S1-12 events off (the seed): an Event post queues no row and says events_off; a General post at the same clock queues; events on: the Event post is held to 08:01',
+  'P-S1-12 (S3 · #128) events off (the seed): an Event post queues its rows as a General post at the same clock does, held to 08:01, events_off false; events on: the same',
   SKIP_WHEN_NO_DB,
   async () => {
     const clock: Clock = { at: AT.tue2140 };
@@ -595,8 +603,11 @@ test(
     const event = { category: 'event', title: 'Puppy social Saturday', target_location: 'fayetteville' };
 
     const off = await postAnnouncement(app, event);
-    assert.deepStrictEqual(off.push, { families: 0, held_until: null, events_off: true });
-    assert.deepStrictEqual(await rowsOf(off.id), []);
+    assert.deepStrictEqual(off.push, { families: 2, held_until: WED_0801_ISO, events_off: false });
+    assert.deepStrictEqual(await ownersWith(off.id), idsOf(...families));
+    for (const row of await rowsOf(off.id)) {
+      assert.deepStrictEqual([row.status, row.scheduledFor], ['pending', WED_0801_ISO]);
+    }
     const general = await postAnnouncement(app, { ...GENERAL, target_location: 'fayetteville' });
     assert.deepStrictEqual(general.push, { families: 2, held_until: WED_0801_ISO, events_off: false });
     assert.deepStrictEqual(await ownersWith(general.id), idsOf(...families));
@@ -611,22 +622,22 @@ test(
 );
 
 test(
-  'P-S1-12 a held General post changed to Event while events are off: every waiting row cancelled, push {0, null, events_off}; rows queued while events were on still go out after they are switched off',
+  'P-S1-12 (S3 · #128) a held General post changed to Event by an old tab while events are off re-plans as any kind change: the rows kept at 08:01, push {2, 08:01, events_off false}; at send the flag is never read, so both posts’ rows go out with it off',
   SKIP_WHEN_NO_DB,
   async () => {
     await clearFixtureOwnerQueue();
     const clock: Clock = { at: AT.tue2140 };
     const app = staffApp(clock);
-    await makeFamilies(2, { home: 'fayetteville' });
+    const families = await makeFamilies(2, { home: 'fayetteville' });
 
     const general = await postAnnouncement(app, { ...GENERAL, target_location: 'fayetteville' });
     clock.at = AT.tue2145;
     const toEvent = await patchAnnouncement(app, general.id, { category: 'event' });
-    assert.deepStrictEqual(toEvent.push, { families: 0, held_until: null, events_off: true });
-    assert.deepStrictEqual(
-      (await rowsOf(general.id)).map((row) => row.status),
-      ['cancelled', 'cancelled'],
-    );
+    assert.deepStrictEqual(toEvent.push, { families: 2, held_until: WED_0801_ISO, events_off: false });
+    assert.deepStrictEqual(await ownersWith(general.id), idsOf(...families));
+    for (const row of await rowsOf(general.id)) {
+      assert.deepStrictEqual([row.status, row.scheduledFor], ['pending', WED_0801_ISO]);
+    }
 
     await setEventsEnabled(true);
     const queuedWhileOn = await postAnnouncement(app, {
@@ -640,18 +651,20 @@ test(
     await runSchedulerTickOnce({
       expoPush: makeExpoPushStub(),
       stripe: makeStripeStub(),
-      now: new Date('2027-01-13T14:05:00Z'),
+      now: new Date(AT.wed0801.getTime() + 4 * 60_000),
     });
-    assert.deepStrictEqual(
-      (await rowsOf(queuedWhileOn.id)).map((row) => row.status),
-      ['sent', 'sent'],
-      'read when queued, never at send',
-    );
+    for (const id of [general.id, queuedWhileOn.id]) {
+      assert.deepStrictEqual(
+        (await rowsOf(id)).map((row) => row.status),
+        ['sent', 'sent'],
+        'never read at send',
+      );
+    }
   },
 );
 
 test(
-  'P-S1-12 an Event post made while events were off, then events switched on: a title change queues nothing; a Where change before 08:01 queues the families, due 08:01',
+  'P-S1-12 (S3 · #128) an Event post made while events were off, then events switched on: it queued at the Post; a title change rewrites its waiting rows; a Where change before 08:01 adds the Bentonville family, due 08:01',
   SKIP_WHEN_NO_DB,
   async () => {
     const clock: Clock = { at: AT.tue2150 };
@@ -663,13 +676,15 @@ test(
       title: 'Puppy social Saturday',
       target_location: 'fayetteville',
     });
-    assert.deepStrictEqual(post.push, { families: 0, held_until: null, events_off: true });
+    assert.deepStrictEqual(post.push, { families: 2, held_until: WED_0801_ISO, events_off: false });
 
     await setEventsEnabled(true);
     clock.at = AT.tue2155;
     const titled = await patchAnnouncement(app, post.id, { title: 'Puppy social this Saturday' });
-    assert.equal(titled.push, undefined);
-    assert.deepStrictEqual(await rowsOf(post.id), []);
+    assert.deepStrictEqual(titled.push, { families: 2, held_until: WED_0801_ISO, events_off: false });
+    for (const row of await rowsOf(post.id)) {
+      assert.deepStrictEqual([row.status, row.title], ['pending', 'Puppy social this Saturday']);
+    }
 
     clock.at = AT.tue2156;
     const widened = await patchAnnouncement(app, post.id, { target_location: null });
@@ -680,7 +695,7 @@ test(
 );
 
 test(
-  'P-S1-12 the closed post: an Event post made by day (no H) → a Where change answers {0, null, events_off} read in the PATCH: true while events are off, false while they are on (the 3.3 re-read’s L1)',
+  'P-S1-12 (S3 · #128) the closed post: an Event post made by day (no H) at Bentonville → a Where change answers {0, null, events_off false}, the flag off and on alike, and queues no row',
   SKIP_WHEN_NO_DB,
   async () => {
     const clock: Clock = { at: AT.tue1400 };
@@ -689,11 +704,11 @@ test(
     const event = { category: 'event', title: 'Yappy Hour Saturday', target_location: 'bentonville' };
 
     const off: PostAnswer = await postAnnouncement(app, event);
-    assert.deepStrictEqual(off.push, { families: 0, held_until: null, events_off: true });
+    assert.deepStrictEqual(off.push, { families: 0, held_until: null, events_off: false });
     clock.at = AT.tue1402;
     const offFix = await patchAnnouncement(app, off.id, { target_location: null });
-    assert.deepStrictEqual(offFix.push, { families: 0, held_until: null, events_off: true });
-    assert.deepStrictEqual(await rowsOf(off.id), []);
+    assert.deepStrictEqual(offFix.push, { families: 0, held_until: null, events_off: false });
+    assert.deepStrictEqual(await rowsOf(off.id), [], 'closed: no row, though five families would be reached now');
 
     await setEventsEnabled(true);
     clock.at = AT.tue1400;

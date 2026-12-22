@@ -53,31 +53,44 @@ export interface Clock {
   at: Date;
 }
 
+/**
+ * O-ANNOUNCE-FIXES S3 (the build brief's item 6, main's DECISIONS 1634-1635): `S3_SHIFT_YEARS`
+ * (default 0) moves every instant below on by whole years, so a run with it set shows that no arm
+ * reads the real clock. January stays CST in any year; the weekday names below are 2027's.
+ */
+const SHIFT_YEARS = Number(process.env['S3_SHIFT_YEARS'] ?? '0');
+
+function at(iso: string): Date {
+  const instant = new Date(iso);
+  instant.setUTCFullYear(instant.getUTCFullYear() + SHIFT_YEARS);
+  return instant;
+}
+
 /** Instants of the pins, written out in UTC (Chicago is UTC−6 in January, CST). */
 export const AT = {
   /** Tue 12 Jan 2027 14:00 CST (outside the quiet window). */
-  tue1400: new Date('2027-01-12T20:00:00Z'),
-  tue1402: new Date('2027-01-12T20:02:00Z'),
+  tue1400: at('2027-01-12T20:00:00Z'),
+  tue1402: at('2027-01-12T20:02:00Z'),
   /** Tue 12 Jan 2027 21:00 CST: the window's first minute. */
-  tue2100: new Date('2027-01-13T03:00:00Z'),
-  tue2140: new Date('2027-01-13T03:40:00Z'),
-  tue2145: new Date('2027-01-13T03:45:00Z'),
-  tue2150: new Date('2027-01-13T03:50:00Z'),
-  tue2152: new Date('2027-01-13T03:52:00Z'),
-  tue2153: new Date('2027-01-13T03:53:00Z'),
-  tue2154: new Date('2027-01-13T03:54:00Z'),
-  tue2155: new Date('2027-01-13T03:55:00Z'),
-  tue2156: new Date('2027-01-13T03:56:00Z'),
+  tue2100: at('2027-01-13T03:00:00Z'),
+  tue2140: at('2027-01-13T03:40:00Z'),
+  tue2145: at('2027-01-13T03:45:00Z'),
+  tue2150: at('2027-01-13T03:50:00Z'),
+  tue2152: at('2027-01-13T03:52:00Z'),
+  tue2153: at('2027-01-13T03:53:00Z'),
+  tue2154: at('2027-01-13T03:54:00Z'),
+  tue2155: at('2027-01-13T03:55:00Z'),
+  tue2156: at('2027-01-13T03:56:00Z'),
   /** Wed 13 Jan 2027 07:30 / 07:59 / 08:00 / 09:00 / 21:30 CST. */
-  wed0730: new Date('2027-01-13T13:30:00Z'),
-  wed0759: new Date('2027-01-13T13:59:00Z'),
-  wed0800: new Date('2027-01-13T14:00:00Z'),
-  wed0900: new Date('2027-01-13T15:00:00Z'),
-  wed2130: new Date('2027-01-14T03:30:00Z'),
+  wed0730: at('2027-01-13T13:30:00Z'),
+  wed0759: at('2027-01-13T13:59:00Z'),
+  wed0800: at('2027-01-13T14:00:00Z'),
+  wed0900: at('2027-01-13T15:00:00Z'),
+  wed2130: at('2027-01-14T03:30:00Z'),
   /** Wed 13 Jan 2027 08:01 CST: where a post made Tue night waits (`H`). */
-  wed0801: new Date('2027-01-13T14:01:00Z'),
+  wed0801: at('2027-01-13T14:01:00Z'),
   /** Thu 14 Jan 2027 14:00:20 CST. */
-  thu140020: new Date('2027-01-14T20:00:20Z'),
+  thu140020: at('2027-01-14T20:00:20Z'),
 } as const;
 
 export const WED_0801_ISO = AT.wed0801.toISOString();

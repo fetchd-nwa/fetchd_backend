@@ -39,6 +39,12 @@ import { pgTimestampToIso } from './pgTimestamp.js';
  * read's join decides). `start_date` and the event's `date` are ISO-8601 instants
  * (`pgTimestampToIso`), never Postgres text. The staff row adds the stored values raw and never
  * omitted (`run_ids`, `event_id`; r2 · M5), so the composer can show a target that is gone.
+ *
+ * O-ANNOUNCE-FIXES S3 (9.3.0-pre.91, M5.92; design §6, §6.3): both shapes carry `image_id`, the
+ * photo a post shows, OMITTED when it has none or its media row is expired (the read's join
+ * decides), on every kind; and an Event post's own time. The family's `starts_at` is OMITTED when
+ * none; the staff row's is never omitted (`null` = none), as `StaffAnnouncementWire` says. Both are
+ * ISO-8601 instants (`pgTimestampToIso`).
  */
 
 export type {
@@ -108,6 +114,10 @@ export interface AnnouncementRowForWire {
   runs: AnnouncementRunRow[];
   /** Its event, joined at read: live and not yet ended (M5.46); NULL = none to show. */
   event: AnnouncementEventRow | null;
+  /** Its photo's id while the media row is live (M5.92); NULL = none to show. */
+  imageId: string | null;
+  /** An Event post's own time (M5.92), Postgres text; NULL = none. */
+  startsAt: string | null;
 }
 
 /** A linked class as the read joins it: a live cohort and its class's name. */
@@ -155,6 +165,9 @@ export interface SignupCounts {
  */
 export function toAnnouncementWire(row: AnnouncementRowForWire): AnnouncementWire {
   const wire: AnnouncementWire = familyFields(row);
+  if (row.startsAt !== null) {
+    wire.starts_at = pgTimestampToIso(row.startsAt);
+  }
   const signup = signupOf(row);
   if (signup !== undefined) wire.signup = signup;
   return wire;
@@ -168,9 +181,12 @@ function signupOf(row: AnnouncementRowForWire): AnnouncementSignupWire | undefin
   return signup;
 }
 
-/** Every key of the family's shape but `signup`, which each shaper emits in its own form. */
-function familyFields(row: AnnouncementRowForWire): Omit<AnnouncementWire, 'signup'> {
-  const wire: Omit<AnnouncementWire, 'signup'> = {
+/**
+ * Every key of the family's shape but `signup` and `starts_at`, which each shaper emits in its own
+ * form (the staff row's `starts_at` is never omitted).
+ */
+function familyFields(row: AnnouncementRowForWire): Omit<AnnouncementWire, 'signup' | 'starts_at'> {
+  const wire: Omit<AnnouncementWire, 'signup' | 'starts_at'> = {
     id: row.id,
     category: row.category,
     title: row.title,
@@ -200,6 +216,9 @@ function familyFields(row: AnnouncementRowForWire): Omit<AnnouncementWire, 'sign
   }
   if (row.event !== null) {
     wire.event = toEventWire(row.event);
+  }
+  if (row.imageId !== null) {
+    wire.image_id = row.imageId;
   }
   return wire;
 }
@@ -231,7 +250,7 @@ function toEventWire(event: AnnouncementEventRow): AnnouncementEventWire {
  * Emit a staff row (item 82): the family's shape plus what her read hides. `counts` are the
  * announcement's counted sign-ups (item 66); none given reads as nobody signed up. `run_ids` and
  * `event_id` (items 115-121) are the stored values, never omitted, even for a class that has ended
- * or an event that is gone.
+ * or an event that is gone; `starts_at` (S3) likewise, `null` when none.
  */
 export function toStaffAnnouncementWire(
   row: StaffAnnouncementRowForWire,
@@ -244,6 +263,7 @@ export function toStaffAnnouncementWire(
     created_at: pgTimestampToIso(row.createdAt),
     run_ids: [...row.cohortIds],
     event_id: row.eventId,
+    starts_at: row.startsAt === null ? null : pgTimestampToIso(row.startsAt),
   };
   if (row.expiredAt !== null) {
     wire.removed_at = pgTimestampToIso(row.expiredAt);

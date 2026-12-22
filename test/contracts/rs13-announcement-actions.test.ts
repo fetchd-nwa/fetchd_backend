@@ -57,6 +57,24 @@ const REVERSE = `
     DROP COLUMN subtype;
 `;
 
+/**
+ * The later step that changes `announcements`, undone first, so this step is replayed onto the
+ * database it met: O-ANNOUNCE-FIXES S3's M5.92 (`migrations/rs91/`), by its header's Rev. (its two
+ * columns go, and with them its CHECK and index; the shared media owner CHECK is put back to
+ * `'class-week'` alone). Without it, this step's REVERSE drops `event_id` and with it M5.92's
+ * `announcements_starts_check`, which this step does not add back. M5.91's enum value has no
+ * reverse and touches nothing here.
+ */
+const LATER_REVERSE = `
+  ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id;
+  ALTER TABLE media_assets
+    DROP CONSTRAINT media_assets_announcement_image_check,
+    DROP CONSTRAINT media_assets_owner_purpose_check,
+    ADD CONSTRAINT media_assets_owner_purpose_check
+      CHECK ((owner_id IS NULL) = (purpose IN ('class-week')));
+`;
+const LATER_COLUMNS = ['image_media_id', 'starts_at'];
+
 async function inRolledBackTx(run: (client: pg.Client) => Promise<void>): Promise<void> {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
@@ -102,8 +120,16 @@ async function tableShape(client: pg.Client, table: string): Promise<string[]> {
   return rows.map((r) => r.line);
 }
 
+/** schema.sql's structure as this step left it: less the later step's columns (LATER_REVERSE). */
 function schemaStructure(): SchemaStructure {
-  return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  const born = parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+  const tables = new Map(born.tables);
+  const announcements = new Set(tables.get('announcements'));
+  for (const column of LATER_COLUMNS) {
+    assert.ok(announcements.delete(column), `schema.sql gives announcements.${column}`);
+  }
+  tables.set('announcements', announcements);
+  return { tables, enums: born.enums };
 }
 
 /** schema.sql's structure less this step's five columns: the base the step runs on. */
@@ -157,6 +183,8 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {
+      // The database as this step left it: the later step undone (LATER_REVERSE).
+      await client.query(LATER_REVERSE);
       const born = await fingerprint(client);
       const bornShape = await tableShape(client, 'announcements');
       assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');

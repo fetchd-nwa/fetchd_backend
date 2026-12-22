@@ -44,6 +44,14 @@ import type { AnnouncementSubtype } from '../../contracts/wire.js';
  * plus its length has not passed), so the family's cached read carries them (its validator requires
  * them, AM3's rule). A class or event that ends or goes does not bump the generation: her read can
  * lag it by the 300 s TTL. The staff projection adds the stored `cohort_ids` and `event_id` raw.
+ *
+ * O-ANNOUNCE-FIXES S3 (wire 9.3.0-pre.91, M5.92; design §6, §6.3) adds to both projections the
+ * photo a post shows (`imageId`: its `image_media_id` while that media row is live, else null, so
+ * a photo staff expired reads as none) and an Event post's own time (`startsAt`, raw). Both are
+ * required in the cached row, so a list cached before them is a miss. A photo staff expire
+ * through `DELETE /media/:id` does not bump the generation: her read can carry its id for up to
+ * the 300 s TTL, and `GET /media/:id` answers it 404 meanwhile (the app draws its monogram).
+ * `showsImage` / `showsImageTx` are the photo's read rule: a live announcement points at it.
  */
 
 export type AnnouncementRow = AnnouncementRowForWire;
@@ -76,6 +84,10 @@ const ANNOUNCEMENT_PROJECTION = {
       FROM events e
      WHERE e.id = ${announcements.eventId} AND e.expired_at IS NULL
        AND e.starts_at + make_interval(mins => e.duration_minutes) > now())`,
+  imageId: sql<string | null>`(
+    SELECT m.id FROM media_assets m
+     WHERE m.id = ${announcements.imageMediaId} AND m.expired_at IS NULL)`,
+  startsAt: announcements.startsAt,
 } as const;
 
 /** The family's projection plus what only staff read (`StaffAnnouncementWire`). */
@@ -149,6 +161,8 @@ const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   links: z.array(z.string()),
   runs: z.array(ANNOUNCEMENT_RUN_ROW_SCHEMA),
   event: ANNOUNCEMENT_EVENT_ROW_SCHEMA.nullable(),
+  imageId: z.string().uuid().nullable(),
+  startsAt: z.string().nullable(),
 });
 const ANNOUNCEMENT_ROWS_SCHEMA = ANNOUNCEMENT_ROW_SCHEMA.array();
 
@@ -209,6 +223,10 @@ export interface AnnouncementColumns {
   links: string[];
   cohortIds: string[];
   eventId: string | null;
+  /** M5.92 (S3): the photo it shows (a live 'announcement-image' row, checked by the route). */
+  imageMediaId: string | null;
+  /** M5.92 (S3): an Event post's own time, an ISO-8601 instant (the route built it from Chicago). */
+  startsAt: string | null;
 }
 
 /**
@@ -306,6 +324,32 @@ export const announcementsRepository = {
       .where(eq(announcements.id, id))
       .limit(1);
     return row;
+  },
+
+  /**
+   * The photo's read rule (S3, item 126; design §6 "read"): a live announcement points at it.
+   * `GET /media/:id`'s owner arm, on the pool, outside any transaction (as `findById` is).
+   */
+  async showsImage(mediaId: string): Promise<boolean> {
+    const [row] = await db
+      .select({ id: announcements.id })
+      .from(announcements)
+      .where(and(eq(announcements.imageMediaId, mediaId), live(announcements)))
+      .limit(1);
+    return row !== undefined;
+  },
+
+  /**
+   * The same rule in a write's transaction (S3, §6 "remove or replace"): read under the photo's
+   * row lock, after the edit's own write, so it sees every post a write committed before it.
+   */
+  async showsImageTx(tx: Tx, mediaId: string): Promise<boolean> {
+    const [row] = await tx
+      .select({ id: announcements.id })
+      .from(announcements)
+      .where(and(eq(announcements.imageMediaId, mediaId), live(announcements)))
+      .limit(1);
+    return row !== undefined;
   },
 
   /** A new announcement, published at the instant the route stamped (`publishedAt`, `createdAt`). */

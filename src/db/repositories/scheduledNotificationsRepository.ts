@@ -592,7 +592,8 @@ export const scheduledNotificationsRepository = {
 
   /**
    * The audience re-plan (§4.6 steps 2–3): `audience` is the new audience A′ at the PATCH's
-   * clock (`null` = nobody: an Event post while events are off). Computed once, then:
+   * clock (`null` = nobody; since O-ANNOUNCE-FIXES S3, item 128, no caller passes it: an Event
+   * post's audience no longer empties while events are off). Computed once, then:
    *   2. the families now out have their `pending` rows cancelled (a parked one included);
    *   3. the families in are upserted: a family newly in gets a row; a family moved out and
    *      back has its cancelled row revived (the key is not partial, so an insert alone would

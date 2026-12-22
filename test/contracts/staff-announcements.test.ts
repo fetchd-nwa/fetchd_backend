@@ -207,6 +207,9 @@ function familyShape(row: StaffAnnouncementWire): Record<string, unknown> {
     'run_ids',
     'event_id',
   );
+  // S3 (r3.10a · M1): the staff row names `starts_at` always (null = none); the family's carries
+  // it only when set.
+  if (row.starts_at === null) delete shape['starts_at'];
   if (row.signup !== undefined) shape['signup'] = without(row.signup, 'dogs_signed_up', 'families');
   return shape;
 }
@@ -272,12 +275,13 @@ test(
       ]),
       'published and created at the route’s instant, never the database’s now()',
     );
-    // By day nothing is held; an Event post queues nothing while events are off (the seed).
+    // By day nothing is held. S3 (item 128): an Event post notifies whatever the events flag says
+    // (here off, the seed), so every `push` says `events_off: false`.
     assert.deepStrictEqual(
       answers.map((answer) => answer.push && { held: answer.push.held_until, off: answer.push.events_off }),
       [
         { held: null, off: false },
-        { held: null, off: true },
+        { held: null, off: false },
         { held: null, off: false },
       ],
     );
@@ -295,6 +299,7 @@ test(
       created_by_staff_id: FIXTURE_IDS.staffShanthiId,
       run_ids: [],
       event_id: null,
+      starts_at: null,
     });
     assert.deepStrictEqual(s, {
       id: s.id,
@@ -308,6 +313,7 @@ test(
       created_by_staff_id: FIXTURE_IDS.staffAmberId,
       run_ids: [],
       event_id: null,
+      starts_at: null,
     });
     assert.equal(c.location, 'bentonville');
     assert.equal(c.created_by_staff_id, FIXTURE_IDS.staffDonavanId);

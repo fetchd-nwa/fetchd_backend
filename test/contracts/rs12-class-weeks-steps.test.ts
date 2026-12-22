@@ -67,6 +67,22 @@ async function stepShape(client: pg.Client): Promise<string[]> {
     .sort();
 }
 
+/**
+ * The later step that changes what M5.45 made, undone first, so M5.45 is replayed onto the database
+ * it met (the replay below compares against the shape M5.45 left): O-ANNOUNCE-FIXES S3's M5.92
+ * (`migrations/rs91/`, DECISIONS 1518 (2), the second lander), by its header's Rev.: the shared
+ * owner CHECK back to `'class-week'` alone, S3's own CHECK and its two `announcements` columns gone.
+ * M5.91's enum value has no reverse (the enum test below names it).
+ */
+const LATER_REVERSE = `
+  ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id;
+  ALTER TABLE media_assets
+    DROP CONSTRAINT media_assets_announcement_image_check,
+    DROP CONSTRAINT media_assets_owner_purpose_check,
+    ADD CONSTRAINT media_assets_owner_purpose_check
+      CHECK ((owner_id IS NULL) = (purpose IN ('class-week')));
+`;
+
 /** The reverse M5.45's header writes, read from the file itself so the two cannot drift. */
 function headerReverse(): string {
   const lines = stepBytes(M545).toString('utf8').split('\n');
@@ -140,7 +156,7 @@ test("B21: M5.43 and M5.44 run outside the runner's transaction, each in its own
 });
 
 test(
-  "B21: each new value is its enum's last, in the wire's order; the mark's type is ('present', 'absent')",
+  "B21: each new value is its enum's last, in the wire's order (media_purpose's then followed only by S3's M5.91 value); the mark's type is ('present', 'absent')",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -152,7 +168,9 @@ test(
             [type],
           )
         ).rows.map((r) => r.label);
-      assert.equal((await labels('media_purpose')).at(-1), 'class-week');
+      // O-ANNOUNCE-FIXES S3's M5.91 appended 'announcement-image' after it (migrations/rs91/).
+      const purposes = await labels('media_purpose');
+      assert.deepEqual(purposes.slice(purposes.indexOf('class-week')), ['class-week', 'announcement-image']);
       assert.equal((await labels('notification_type')).at(-1), 'class-meeting-moved');
       assert.deepEqual(await labels('class_attendance_mark'), ['present', 'absent']);
     });
@@ -164,6 +182,8 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
+      // The database as M5.45 left it: the later step undone (LATER_REVERSE).
+      await client.query(LATER_REVERSE);
       const born = await stepShape(client);
       assert.deepEqual(born, [
         'column bookings.class_attendance class_attendance_mark null=YES',
