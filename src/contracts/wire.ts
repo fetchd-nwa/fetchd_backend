@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.15';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.91';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -1548,7 +1548,13 @@ export type MediaPurpose =
   // 9.3.0-pre.11 (item 110, Slice 2): a photo or video staff add to one class week. It belongs to no one family: its
   // `owner_id` is empty. The run's families read it only in `ClassWeekWire.media` (`GET /cohorts/:id/weeks`); their
   // `GET /media/:id` is 404. It is uploaded only through `POST /media/upload` (`PostMediaUploadClassWeekQuery`).
-  | 'class-week';
+  | 'class-week'
+  // 9.3.0-pre.91 (item 126, O-ANNOUNCE-FIXES S3): a staff photo for an announcement, on any category. It belongs to no
+  // one family: its `owner_id` is empty. It is uploaded only through `POST /media/upload`
+  // (`PostMediaUploadAnnouncementImageQuery`), an image only. A family's `GET /media/:id` reads it only while a live
+  // announcement shows it (`AnnouncementWire.image_id`); any other family read of it is 404, and a class-week file
+  // stays 404 to families.
+  | 'announcement-image';
 
 export type MediaKind = 'image' | 'video';
 
@@ -1791,7 +1797,7 @@ export const NOTIFICATION_TYPES = [
  *  set equality. New 1.13.0 — the auth-media lane's §5.4 z.enum swaps and the
  *  hand lists in `media.ts`/`uploadsSign.ts`/`lib/mediaKeys.ts` converge on
  *  this tuple (digest reports/S). 9.3.0-pre.11 (item 110, Slice 2) appends
- *  `'class-week'`. */
+ *  `'class-week'`; 9.3.0-pre.91 (item 126) appends `'announcement-image'`. */
 export const MEDIA_PURPOSES = [
   'dog-profile',
   'owner-avatar',
@@ -1799,6 +1805,7 @@ export const MEDIA_PURPOSES = [
   'report-video',
   'message-attachment',
   'class-week',
+  'announcement-image',
 ] as const satisfies readonly [MediaPurpose, ...MediaPurpose[]];
 
 /** No pgEnum (wire-only domain union) — member order mirrors the
@@ -2298,7 +2305,7 @@ export interface UploadsSignRequest {
    *  `routes/media.ts:134-139`). So a signed URL is obtainable for a purpose
    *  the caller cannot then register. Transcribed, not fixed: whether to gate
    *  purposes here is digest item auth-media (design/S), deferred.
-   *  A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
+   *  A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`; `'announcement-image'` since 9.3.0-pre.91, item 126) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
   purpose: MediaPurpose;
   content_type: string;
   /** ADVISORY at sign time: logged for observability, never enforced
@@ -2334,7 +2341,7 @@ export interface PostMediaRequest {
   /** The SERVER-generated R2 object key returned by `POST /uploads/sign`.
    *  Clients cannot choose or collide one (`lib/mediaKeys.ts:8-12,69-75`). */
   key: string;
-  /** A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
+  /** A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`; `'announcement-image'` since 9.3.0-pre.91, item 126) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
   purpose: MediaPurpose;
   dog_id?: string | null;
   report_id?: string | null;
@@ -2389,6 +2396,15 @@ export interface PostMediaUploadMessageAttachmentQuery {
 export interface PostMediaUploadClassWeekQuery {
   purpose: Extract<MediaPurpose, 'class-week'>;
   class_meeting_id: string;
+}
+
+/** `POST /media/upload` query, its announcement arm, the fourth (9.3.0-pre.91, item 126, O-ANNOUNCE-FIXES S3): a photo
+ *  for an announcement. Staff only. An image only (jpeg/png/webp/heic/heif), else 400 `bad_request`. The row has no
+ *  owner and `created_by = 'staff'`; nothing shows it until a staff announcement write sets `image_id` to it. The
+ *  route's size limit and `Idempotency-Key` hold as on every arm. A family reads it through `GET /media/:id` only while
+ *  a live announcement shows it. Response is `MediaWire` (201). */
+export interface PostMediaUploadAnnouncementImageQuery {
+  purpose: Extract<MediaPurpose, 'announcement-image'>;
 }
 
 // --- (d) per-endpoint 422 union aliases -------------------------------------
@@ -7037,6 +7053,12 @@ export interface AnnouncementCtaWire {
  * none is linked, the event is removed, or its start plus its length has passed. A linked class or event that ends
  * or goes does not bump the cache generation, so a family's read can lag it by up to 300 s; an *Enroll* on a class
  * that has ended is refused by the enrolment itself.
+ *
+ * 9.3.0-pre.91 (O-ANNOUNCE-FIXES S3): `image_id` (item 126) is the announcement's photo, a `'announcement-image'`
+ * media row, on any category; OMITTED when none is set or the photo is expired. Read it through `GET /media/:id`
+ * (`MediaWire`). `starts_at` (item 129) is an Event post's own date and start time, an ISO-8601 instant the server
+ * built from the Chicago `date` and `start_time` staff sent (`AnnouncementStartsInput`); OMITTED when none is set.
+ * Only an Event post with no linked event holds one: a linked event's time is `event.date`.
  */
 export interface AnnouncementWire {
   id: string;
@@ -7052,6 +7074,8 @@ export interface AnnouncementWire {
   links?: AnnouncementLinkWire[];
   runs?: AnnouncementRunWire[];
   event?: AnnouncementEventWire;
+  image_id?: string;
+  starts_at?: string;
 }
 
 /** The Type of a Class or Urgent announcement (9.3.0-pre.12, item 115). Class takes `new-class`, `schedule-change`,
@@ -7099,6 +7123,18 @@ export interface StaffAnnouncementCtaInput {
 }
 
 /**
+ * An Event post's own date and start time (9.3.0-pre.91, item 129, O-ANNOUNCE-FIXES S3), sent as they read on the
+ * staff's form, never as an instant: `date` is the Chicago calendar date, `YYYY-MM-DD`; `start_time` the Chicago wall
+ * time, `HH:MM`, 24-hour. The server builds the instant, read back as `starts_at`. A wall time the clocks skip that
+ * day is 400 `bad_request` `invalid body: starts: that time doesn't exist that day`; one that occurs twice takes the
+ * first.
+ */
+export interface AnnouncementStartsInput {
+  date: string;
+  start_time: string;
+}
+
+/**
  * `POST /staff/announcements` body (9.3.0-pre.5, item 82; `.strict()`, `Idempotency-Key` required),
  * any staff role. `title` 1..120 characters after trim, no control character, blank when only whitespace and
  * zero-width characters are left; `body` at most 4000, no control character but tab and line breaks, blank stored as no body;
@@ -7114,6 +7150,12 @@ export interface StaffAnnouncementCtaInput {
  * `ReportsSettingsWire.events_enabled` is true. **One action:** 400 `announcement_action_refused`, nothing written,
  * when the post would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent,
  * or a sign-up on Class.
+ * 9.3.0-pre.91 (O-ANNOUNCE-FIXES S3), each refused with 400 `bad_request` and nothing written: `image_id` (item 126),
+ * on any category, must name a live `'announcement-image'` row (`POST /media/upload?purpose=announcement-image`), else
+ * `invalid body: image_id: not an announcement photo`. `starts` (item 129) is the post's own date and start time
+ * (`AnnouncementStartsInput`), Event only and never with `event_id`; refused, naming `starts`, on another category,
+ * beside a linked event, at a time that does not exist that day, or at a time that has passed. Neither changes who
+ * is notified or what the notification says.
  * 201 `PostStaffAnnouncementResponse` (since 9.3.0-pre.12: the row plus `push`); 400 `bad_request` / `announcement_action_refused`,
  * 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
@@ -7129,6 +7171,8 @@ export interface PostStaffAnnouncementRequest {
   links?: string[];
   run_ids?: string[];
   event_id?: string;
+  image_id?: string;
+  starts?: AnnouncementStartsInput;
 }
 
 /**
@@ -7153,6 +7197,12 @@ export interface PostStaffAnnouncementRequest {
  * message, the campus or the kind (and the Type, classes or event) rewrites or re-plans the waiting ones; a change of
  * the campus, kind, Type, classes or event also re-plans a post none of whose notifications has gone out when its
  * send time has not come. Nothing already sent is sent again.
+ * 9.3.0-pre.91 (O-ANNOUNCE-FIXES S3): `image_id` and `starts` take POST's rules, checked on the row as it would be
+ * after the save. `image_id: null` removes the photo; a photo removed or replaced is expired unless another live
+ * announcement shows it. `starts: null` clears the time; `starts` re-sent with the value it holds is no change, so a
+ * time that has passed is then accepted. A save that links an event (`event_id`), or changes the category away from
+ * `event`, on a row holding a time is 400 `bad_request` naming `starts`, nothing written, unless it also sends
+ * `starts: null`. Neither field re-plans the notification.
  * 200 `PatchStaffAnnouncementResponse` (since 9.3.0-pre.12: `push` when the save re-planned the notification); 400
  * `bad_request` / `announcement_action_refused`, 401, 403, 404 `not_found` (unknown or removed), 409 `conflict` /
  * `idempotency_inflight` / 422 `idempotency_mismatch`.
@@ -7169,6 +7219,8 @@ export interface PatchStaffAnnouncementRequest {
   links?: string[];
   run_ids?: string[];
   event_id?: string | null;
+  image_id?: string | null;
+  starts?: AnnouncementStartsInput | null;
 }
 
 /**
@@ -7190,8 +7242,10 @@ export interface GetStaffAnnouncementsQuery {
  * `run_ids` and `event_id` (9.3.0-pre.12, item 115) are the stored values, never omitted, even when the class has ended or
  * the event is gone (the family's `runs` and `event` drop those), so the composer can show a target that is gone and
  * let staff clear it. `[]` and `null` = none.
+ * `starts_at` (9.3.0-pre.91, item 129) is the stored value, never omitted (`null` = none); the family's `starts_at?`
+ * is the same value, OMITTED when null, which is why this row takes `AnnouncementWire` without it.
  */
-export interface StaffAnnouncementWire extends AnnouncementWire {
+export interface StaffAnnouncementWire extends Omit<AnnouncementWire, 'starts_at'> {
   target_location: LocationKey | null;
   is_pinned: boolean;
   created_at: string;
@@ -7200,15 +7254,17 @@ export interface StaffAnnouncementWire extends AnnouncementWire {
   signup?: AnnouncementSignupWire & { dogs_signed_up: number; families: number };
   run_ids: string[];
   event_id: string | null;
+  starts_at: string | null;
 }
 
 /**
  * What a staff write did to an announcement's notification (9.3.0-pre.12, item 115). `families`: the families whose
  * notification waits to be sent (one row each; a row parked after failed deliveries is not counted). `held_until`:
- * the instant they are held to by the quiet hours; null when they go now, on every answer where `events_off` is
- * true, and on a closed post's zero answer (see `PatchStaffAnnouncementResponse`). `events_off`: true when the post
- * is an Event and `ReportsSettingsWire.events_enabled` was false when the write ran, so nothing was queued; the
- * portal words its toast by it and need not read the flag.
+ * the instant they are held to by the quiet hours; null when they go now and on a closed post's zero answer (see
+ * `PatchStaffAnnouncementResponse`). `events_off`: always false since 9.3.0-pre.91 (item 128): an Event post notifies
+ * like any other, whatever `ReportsSettingsWire.events_enabled` says. It stays in the shape so that a staff portal tab
+ * loaded before 9.3.0-pre.91 reads it. (From 9.3.0-pre.12 to 9.3.0-pre.91 it was true when the post was an Event and
+ * the flag was false, so nothing was queued, and `held_until` was then null.)
  */
 export interface AnnouncementPushSummary {
   families: number;
@@ -7229,7 +7285,7 @@ export type PostStaffAnnouncementResponse = StaffAnnouncementWire & { push: Anno
  * `families` counts the rows still waiting after it. Absent when the re-plan leaves no row waiting and a row of the
  * post was sent, or a title or message change finds no row still waiting. Present as `{families: 0, held_until:
  * null, events_off}` when a change of campus, kind, Type, classes or event meets a post no family received that can
- * no longer notify (`events_off` true when the saved row is an Event and the flag is off, as on any answer). A key
+ * no longer notify (`events_off` always false since 9.3.0-pre.91, item 128). A key
  * sent with the value it holds is no change. A replay returns the stored answer, `push` included.
  */
 export type PatchStaffAnnouncementResponse = StaffAnnouncementWire & { push?: AnnouncementPushSummary };
@@ -10067,10 +10123,11 @@ export type PaymentSettingWire = {
  */
 export interface ReportsSettingsWire extends SettingsAuditWire {
   /** Seed false; registry key `rpt.events_enabled_flag` (§3.17:5997).
-   *  Read by the announcement writes (9.3.0-pre.12, item 115): while false, an Event post
-   *  queues no notification (`AnnouncementPushSummary.events_off`, on POST and on a re-planning PATCH), and a
-   *  non-null `event_id` answers 400 `bad_request` (`null`, which unlinks, never does). Read when a write runs,
-   *  never at send: switching it does not move or cancel notifications already queued. */
+   *  Read by the announcement writes (9.3.0-pre.12, item 115): while false, a non-null `event_id` answers 400
+   *  `bad_request` (`null`, which unlinks, never does). Since 9.3.0-pre.91 (item 128) it no longer touches an
+   *  announcement's notification: an Event post notifies whether it is true or false
+   *  (`AnnouncementPushSummary.events_off` is always false), and switching it moves or cancels nothing already
+   *  queued. */
   events_enabled: boolean;
   /** Dogs; seed 5; registry key `rpt.event_max_dogs_per_rsvp_count`
    *  (§3.17:5995). */

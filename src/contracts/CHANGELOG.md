@@ -12,6 +12,46 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.91] — 2026-12-22
+
+ADDITIVE. Her item 126 (*"for all kinds, there should be options for a cover photo"*), item 128 (an Event post
+notifies) and item 129 (*"also events should have times and dates"*), O-ANNOUNCE-FIXES slice S3
+(`designs/o-announce-fixes.md` §1.3, §6, Revision 3.10a; adopted by the Announcements branch, AN-139). Written on
+`9.3.0-pre.13`. Label provisional: written in the Announcements branch clone; main names the label at landing.
+Migrations M-b (`media_purpose` gains `'announcement-image'`) and M-c (the `media_assets` owner CHECK re-formed with
+both staff purposes; `announcements.image_media_id` and `starts_at`) land with S3's backend in `migrations/rs91/`;
+main names their M5 numbers. No new `ApiErrorCode`. Resync both clients.
+
+### Added
+
+- `MediaPurpose` and `MEDIA_PURPOSES` gain `'announcement-image'`: a staff photo for an announcement, with no
+  owner. Staff upload it only through `POST /media/upload?purpose=announcement-image`
+  (`PostMediaUploadAnnouncementImageQuery`), an image only; `POST /uploads/sign` and `POST /media` answer 403
+  `forbidden` for it, as for `'class-week'`. A family reads it through `GET /media/:id` only while a live
+  announcement shows it; any other family read of it is 404.
+- `AnnouncementWire.image_id?` (the photo, when set and live, on any category; item 126);
+  `PostStaffAnnouncementRequest.image_id?`; `PatchStaffAnnouncementRequest.image_id?` (null removes it; the old
+  photo is expired unless another live announcement shows it).
+- `starts` on announcements of category `event` (item 129): the post's own date and start time, sent as the
+  Chicago `date` and `start_time` (`AnnouncementStartsInput`), read back as `AnnouncementWire.starts_at` (an
+  instant) and `StaffAnnouncementWire.starts_at`. Only on `event`, and never with `event_id` (a linked event has
+  its own time): otherwise 400 `bad_request` naming `starts`, nothing written. It changes no audience and no
+  notification.
+
+### Changed (behaviour; no shape changes)
+
+- An announcement of category `event` notifies like every other category, whether or not
+  `ReportsSettingsWire.events_enabled` is true (item 128). `AnnouncementPushSummary.events_off` is therefore always
+  false; it stays in the shape, so a staff portal tab loaded before 9.3.0-pre.91 reads it and shows the line it shows
+  for any post. Notifications already queued are unchanged. Linking an event (`event_id`) still needs
+  `events_enabled` true.
+- A staff portal tab loaded before 9.3.0-pre.91 knows nothing of `starts`. On an Event announcement holding a time
+  set from a newer tab, its save that links an event (`event_id`) gets 400 `bad_request` `invalid body: starts: a
+  linked event has its own time`, and its save that changes the category away from `event` gets `invalid body:
+  starts: only Event takes a date and time`; nothing is written, and the tab says "That wasn't accepted." Reloading
+  the page loads the new composer, which clears the time in the same save. No save that worked before 9.3.0-pre.91
+  is refused: no announcement held a time before it.
+
 ## [9.3.0-pre.15] — 2026-12-23 — ADDITIVE BY TYPE; CHANGES MEANING (a lesson request closes when its reply-by passes: status 'cancelled', closed_by 'clock')
 
 Her item 103, the approval system, Slice 2 (plan unit O-APPROVAL-103-S2; build DECISIONS 1471 item 79, 1521, 1589;
