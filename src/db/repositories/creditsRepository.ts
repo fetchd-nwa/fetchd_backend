@@ -3,7 +3,8 @@ import type { CreditLotWire, CreditTier, OwnerCreditPoolWire } from '../../contr
 import { CREDIT_TIERS } from '../../contracts/wire.js';
 import { readThrough } from '../../lib/cache.js';
 import { bookingMode, type LocationKey } from '../schema/schema.js';
-import { addCalendarDays, bucketChicagoToday, bucketToChicagoDate } from '../../lib/chicagoDate.js';
+import { addCalendarDays, bucketChicagoToday } from '../../lib/chicagoDate.js';
+import { lastDayPaid } from '../../lib/creditPicker.js';
 import { pgTimestampToDate, pgTimestampToIso } from '../../lib/pgTimestamp.js';
 import { db } from '../client.js';
 import { findLiveLots } from './creditLedgerRepository.js';
@@ -65,6 +66,8 @@ export const creditsRepository = {
         // The lead counts Chicago calendar days, as the expiry scan does (design §S42,
         // CRED-U13: "Chicago expiry date minus today's Chicago date"). 24-hour days were an
         // hour short of the wall clock across fall-back and lost a lot due that morning.
+        // A lot counts by the last day it pays (`lastDayPaid`), so a lot stamped 12:00 AM is
+        // warned of with that day's other lots.
         const lastWarnedDate = addCalendarDays(bucketChicagoToday(now), Math.max(0, ...leads));
         const pools = new Map<string, OwnerCreditPoolWire>();
         for (const lot of lots) {
@@ -83,7 +86,7 @@ export const creditsRepository = {
           pool.lots.push({ remaining: lot.remaining, expires_at: expiresAt });
           // "Never `[]` by a switch": this reads the date, whatever the switch says, and
           // a lot past its date, live only because expiry is off, is not about to expire.
-          if (expires.getTime() > now.getTime() && bucketToChicagoDate(expires) <= lastWarnedDate) {
+          if (expires.getTime() > now.getTime() && lastDayPaid(expires) <= lastWarnedDate) {
             const expiring: CreditLotWire = {
               mode: lot.mode,
               remaining: lot.remaining,

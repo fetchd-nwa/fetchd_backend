@@ -1,5 +1,5 @@
 import type { CreditSettingsWire } from '../contracts/wire.js';
-import { chicagoTimeOnDate } from './chicagoDate.js';
+import { bucketToChicagoDate, chicagoTimeOnDate } from './chicagoDate.js';
 
 /**
  * Which lot pays which date (design §2.3:2631-2659, §2.4:2906-2912; CRED-U12). Pure: the
@@ -39,6 +39,17 @@ export function lotDatesBind(
  */
 export function expiryPaysDate(expiresAt: Date, date: string): boolean {
   return expiresAt.getTime() > chicagoTimeOnDate(date, '00:00').getTime();
+}
+
+/**
+ * The last America/Chicago day a lot pays, `YYYY-MM-DD`: the latest date {@link expiryPaysDate} holds on. A lot
+ * pays a date while it expires after that date's midnight, so this is the Chicago date of `expires_at`, unless
+ * `expires_at` is that very midnight (most often staff typed 12:00 AM): then the day before. Every stamp is written through a
+ * JS `Date`, so it is whole milliseconds, and one millisecond back is exact. `expiring_lots` reads it
+ * (O-EXPIRY-MIDNIGHT-LOT), and CRED-U13's notice must; the phone's `lastDayPaid` (`creditReach.ts`) is the same rule.
+ */
+export function lastDayPaid(expiresAt: Date): string {
+  return bucketToChicagoDate(expiresAt.getTime() - 1);
 }
 
 export interface PickerLot {

@@ -29,7 +29,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 afterEach(async () => {
   await db.delete(creditLedger).where(like(creditLedger.note, `${NOTE}%`));
-  await db.update(creditSettings).set({ expiryEnforcedEnabled: true });
+  await db.update(creditSettings).set({ expiryEnforcedEnabled: true, expiryWarningLeadDays: [7] });
   await redis.flushdb();
 });
 
@@ -230,6 +230,118 @@ test(
     assert.equal(school?.balance, 3);
     assert.deepEqual(school?.lots, [{ remaining: 3, expires_at: past.toISOString() }]);
     assert.deepEqual(school?.expiring_lots, []);
+  },
+);
+
+/** The Bentonville school pool, read over the route on an injected clock. */
+async function schoolPoolAt(now: Date) {
+  const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
+  registerCreditsRoute(app, { authenticate, now: () => now });
+  const res = await app.inject({ method: 'GET', url: '/credits?location=bentonville' });
+  assert.equal(res.statusCode, 200, res.body);
+  return (res.json() as OwnerCreditsWire).pools.find((p) => p.mode === 'school');
+}
+
+test(
+  "expiring_lots counts a lot by the last day it pays: Amber's 8, stamped 12:00 AM Wed 25 Nov, are warned of from Tue 17 Nov with that day's other lots (O-EXPIRY-MIDNIGHT-LOT, BP3)",
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // `lot_is_live` reads Postgres's clock, and these dates are behind it, so expiry is off:
+    // the lots stay live, and expiring_lots reads their dates on the injected clock.
+    await db.update(creditSettings).set({ expiryEnforcedEnabled: false });
+    // 10:00 AM CST Tue 17 Nov 2026. The seed's lead is 7, so the window is every lot whose
+    // last paying day is on or before Tue 24 Nov.
+    const now = new Date('2026-11-17T16:00:00.000Z');
+    const a = '2026-11-25T06:00:00.000Z'; // 12:00 AM Wed 25 Nov: pays through Tue 24, inside
+    const b = '2026-11-24T21:00:00.000Z'; // 3:00 PM Tue 24 Nov: inside
+    const c = '2026-11-25T05:59:00.000Z'; // 11:59 PM Tue 24 Nov: inside
+    const d = '2026-11-25T06:00:00.001Z'; // a millisecond after midnight: pays Wed 25, outside
+    await plantLot({ location: 'bentonville', credits: 8, expiresAt: a });
+    await plantLot({ location: 'bentonville', credits: 3, expiresAt: b });
+    await plantLot({ location: 'bentonville', credits: 2, expiresAt: c });
+    await plantLot({ location: 'bentonville', credits: 1, expiresAt: d });
+
+    const school = await schoolPoolAt(now);
+    assert.deepEqual(school?.lots, [
+      { remaining: 3, expires_at: b },
+      { remaining: 2, expires_at: c },
+      { remaining: 8, expires_at: a },
+      { remaining: 1, expires_at: d },
+    ]);
+    assert.deepEqual(school?.expiring_lots, [
+      { mode: 'school', remaining: 3, expires_at: b },
+      { mode: 'school', remaining: 2, expires_at: c },
+      { mode: 'school', remaining: 8, expires_at: a },
+    ]);
+  },
+);
+
+test(
+  'expiring_lots counts a 12:00 AM lot by the day before across both clock changes: Mon 9 Mar 2026 (CDT) and Mon 2 Nov 2026 (CST) (O-EXPIRY-MIDNIGHT-LOT, BP4)',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // Expiry off, as above: these March and November lots are behind Postgres's clock.
+    await db.update(creditSettings).set({ expiryEnforcedEnabled: false });
+    // Spring: 10:00 AM CST Sun 1 Mar; the window runs through Sun 8 Mar.
+    const springMidnight = '2026-03-09T05:00:00.000Z'; // 12:00 AM Mon 9 Mar CDT: pays Sun 8, inside
+    const springLater = '2026-03-09T05:00:00.001Z'; // pays Mon 9, outside
+    const springSunday = '2026-03-08T06:00:00.000Z'; // 12:00 AM Sun 8 Mar CST: pays Sat 7, inside
+    // Fall: 10:00 AM CDT Sun 25 Oct; the window runs through Sun 1 Nov (7 × 24 h ends 9:00 AM
+    // CST Sun 1 Nov, an hour short of the wall clock).
+    const fallMidnight = '2026-11-02T06:00:00.000Z'; // 12:00 AM Mon 2 Nov CST: pays Sun 1, inside
+    const fallLater = '2026-11-02T06:00:00.001Z'; // pays Mon 2, outside
+    const fallNight = '2026-11-02T05:00:00.000Z'; // 11:00 PM CST Sun 1 Nov: inside
+    for (const [credits, expiresAt] of [
+      [5, springMidnight],
+      [6, springLater],
+      [7, springSunday],
+      [4, fallMidnight],
+      [3, fallLater],
+      [2, fallNight],
+    ] as const) {
+      await plantLot({ location: 'bentonville', credits, expiresAt });
+    }
+
+    const spring = await schoolPoolAt(new Date('2026-03-01T16:00:00.000Z'));
+    // The read is cached by owner and campus, whatever the clock: the second clock reads anew.
+    await redis.flushdb();
+    const fall = await schoolPoolAt(new Date('2026-10-25T15:00:00.000Z'));
+    assert.deepEqual(
+      [spring?.lots.length, fall?.lots.length],
+      [6, 6],
+      'every lot is live with expiry off, so both pools are there',
+    );
+    assert.deepEqual(
+      { spring: spring?.expiring_lots, fall: fall?.expiring_lots },
+      {
+        spring: [
+          { mode: 'school', remaining: 7, expires_at: springSunday },
+          { mode: 'school', remaining: 5, expires_at: springMidnight },
+        ],
+        fall: [
+          { mode: 'school', remaining: 2, expires_at: fallNight },
+          { mode: 'school', remaining: 4, expires_at: fallMidnight },
+        ],
+      },
+    );
+  },
+);
+
+test(
+  'with lead [0] a lot stamped 12:00 AM is warned of on its last paying day (O-EXPIRY-MIDNIGHT-LOT, BP5)',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    // Expiry off, as above; the afterEach puts the seed's {7} back.
+    await db
+      .update(creditSettings)
+      .set({ expiryEnforcedEnabled: false, expiryWarningLeadDays: [0] });
+    const a = '2026-11-25T06:00:00.000Z'; // 12:00 AM Wed 25 Nov: its last paying day is Tue 24
+    await plantLot({ location: 'bentonville', credits: 8, expiresAt: a });
+
+    // 10:00 AM CST Tue 24 Nov.
+    const school = await schoolPoolAt(new Date('2026-11-24T16:00:00.000Z'));
+    assert.deepEqual(school?.lots, [{ remaining: 8, expires_at: a }]);
+    assert.deepEqual(school?.expiring_lots, [{ mode: 'school', remaining: 8, expires_at: a }]);
   },
 );
 
