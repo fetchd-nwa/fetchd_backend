@@ -9,7 +9,7 @@ import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 
 /**
- * Item 103 Slice 2's three steps (wire 9.3.0-pre.81, a placeholder main relabels at landing;
+ * Item 103 Slice 2's three steps (wire 9.3.0-pre.15;
  * designs/approval-system-103.md R5.1.4 and 5.4). Each runs inside the runner's transaction. Their
  * bytes are replayed onto a database without them, after the reverses their own headers write (last
  * step first), in one transaction rolled back: what they leave is schema.sql's, name for name. The
@@ -19,10 +19,10 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 registerFixtureHooks();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const STEPS = path.join(REPO_ROOT, 'migrations', 'rs81');
-const M581 = 'M5.81_request_clock_and_move.sql';
-const M582 = 'M5.82_booking_moved.sql';
-const M583 = 'M5.83_request_clock_settings.sql';
+const STEPS = path.join(REPO_ROOT, 'migrations', 'rs14');
+const M547 = 'M5.47_request_clock_and_move.sql';
+const M548 = 'M5.48_booking_moved.sql';
+const M549 = 'M5.49_request_clock_settings.sql';
 const stepBytes = (name: string): Buffer => fs.readFileSync(path.join(STEPS, name));
 
 async function withClient(run: (client: pg.Client) => Promise<void>): Promise<void> {
@@ -117,18 +117,18 @@ async function trips(client: pg.Client, statement: string, values: unknown[] = [
   }
 }
 
-test('each of the three steps parses, runs inside the runner\'s transaction, and names its placeholder label', () => {
+test('each of the three steps parses, runs inside the runner\'s transaction, and names its label', () => {
   for (const [name, id] of [
-    [M581, 'M5.81'],
-    [M582, 'M5.82'],
-    [M583, 'M5.83'],
+    [M547, 'M5.47'],
+    [M548, 'M5.48'],
+    [M549, 'M5.49'],
   ] as const) {
     const parsed = parseStep(name, stepBytes(name));
     assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
     assert.equal(parsed.step.stepId, id);
     assert.equal(parsed.step.directives.size, 0, `${name} runs in the runner's transaction`);
     assert.deepEqual(parsed.step.censusEmpty, []);
-    assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.81 \(placeholder; main assigns\)/);
+    assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.15;/);
     assert.match(parsed.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
     assert.doesNotMatch(parsed.step.sql, /^\s*CREATE TABLE/im, `${name} creates no table`);
   }
@@ -168,21 +168,21 @@ test(
       ]);
 
       // Last step first, as the headers say.
-      for (const name of [M583, M582, M581]) await client.query(headerReverse(name));
+      for (const name of [M549, M548, M547]) await client.query(headerReverse(name));
       assert.deepEqual(
         await stepShape(client),
         ["constraint bookings_cancelled_by_check: CHECK ((cancelled_by = ANY (ARRAY['owner'::text, 'staff'::text])))"],
         "the reverses left part of a step, or did not give back the old cancel CHECK under its name",
       );
 
-      for (const name of [M581, M582, M583]) await client.query(stepBytes(name).toString('utf8'));
+      for (const name of [M547, M548, M549]) await client.query(stepBytes(name).toString('utf8'));
       assert.deepEqual(await stepShape(client), born);
     });
   },
 );
 
 test(
-  'the reverse of M5.81 closes an open move first and cancels its pending notice; M5.82\'s gives a moved lesson back as cancelled by her',
+  'the reverse of M5.47 closes an open move first and cancels its pending notice; M5.48\'s gives a moved lesson back as cancelled by her',
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -203,9 +203,9 @@ test(
          VALUES ($1, 'request-approved', 'request-approved', $2, now(), 't', 'b') RETURNING id`,
         [FIXTURE_IDS.ownerId, `staff-approve:${moveId}:1`],
       );
-      await client.query(headerReverse(M583));
-      await client.query(headerReverse(M582));
-      await client.query(headerReverse(M581));
+      await client.query(headerReverse(M549));
+      await client.query(headerReverse(M548));
+      await client.query(headerReverse(M547));
       const closed = await client.query<{ status: string; closed_by: string }>(
         'SELECT status, closed_by FROM pending_requests WHERE id = $1',
         [moveId],
@@ -229,8 +229,8 @@ test(
         [from, to],
       );
       await client.query('SET LOCAL session_replication_role = origin');
-      await client.query(headerReverse(M583));
-      await client.query(headerReverse(M582));
+      await client.query(headerReverse(M549));
+      await client.query(headerReverse(M548));
       const back = await client.query<{ cancelled_by: string }>('SELECT cancelled_by FROM bookings WHERE id = $1', [from]);
       assert.equal(back.rows[0]?.cancelled_by, 'owner');
     });

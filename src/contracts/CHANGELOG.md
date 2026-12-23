@@ -12,13 +12,13 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.81] — 2026-12-15 — ADDITIVE BY TYPE; CHANGES MEANING (a lesson request closes when its reply-by passes: status 'cancelled', closed_by 'clock')
+## [9.3.0-pre.15] — 2026-12-23 — ADDITIVE BY TYPE; CHANGES MEANING (a lesson request closes when its reply-by passes: status 'cancelled', closed_by 'clock')
 
 Her item 103, the approval system, Slice 2 (plan unit O-APPROVAL-103-S2; build DECISIONS 1471 item 79, 1521, 1589;
 `designs/approval-system-103.md` Revisions 5, 5.1, 5.1a and 5.1b, adopted at round 3 by Endpoints branch 3, EP3-22; the
 contract map is R5.1b.10). Builds on 9.3.0-pre.3 (Slice 1) and 9.3.0-pre.14 (rebased onto it by Endpoints branch 3.7, 2026-12-23; onto 9.3.0-pre.13 by 3.4, 2026-12-21; first onto 9.3.0-pre.12 by 3.3, 2026-12-15). **Label, migration numbers and folder
-written by main at landing** (build DECISIONS 1589), the next free ones on backend `v1/build` then: built under the
-placeholders `9.3.0-pre.81` and `M5.81`-`M5.83` in `migrations/rs81/`; lands after 9.3.0-pre.14 at the earliest.
+written by main at landing** (build DECISIONS 1589), the next free ones on backend `v1/build` then:
+`9.3.0-pre.15` and `M5.47`-`M5.49` in `migrations/rs14/`; lands after 9.3.0-pre.14 at the earliest.
 **Changes meaning:** a private-lesson request now closes on its own when nobody answers by its `reply_by`.
 
 ### Added

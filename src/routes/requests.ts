@@ -164,7 +164,7 @@ const postRequestBodySchema = z
     lesson_setting: z.enum(['home', 'public']).optional(),
     // 9.3.0-pre.2 (her #45): its place, private-lesson only and with lesson_setting.
     lesson_address: lessonAddressBodySchema.optional(),
-    // 9.3.0-pre.81 (item 103 Slice 2): a move of this booked private lesson of hers.
+    // 9.3.0-pre.15 (item 103 Slice 2): a move of this booked private lesson of hers.
     reschedules_booking_id: uuidId().optional(),
   })
   .strict();
@@ -1028,7 +1028,7 @@ function keepsTrainer(name: string): ApiError {
 }
 
 /**
- * Her send of a move (wire 9.3.0-pre.81 `PostRequestsRequest.reschedules_booking_id`; R4.1 C1;
+ * Her send of a move (wire 9.3.0-pre.15 `PostRequestsRequest.reschedules_booking_id`; R4.1 C1;
  * designs/approval-system-103.md 5.5, R5.1a.2). A plain read first (the 404 collapse), then the
  * trainer's staff row `FOR SHARE`, then the lesson `FOR SHARE`, so neither changes before the
  * insert. Refusals, nothing written:

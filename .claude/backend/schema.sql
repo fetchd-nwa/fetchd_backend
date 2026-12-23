@@ -872,9 +872,9 @@ CREATE TABLE bookings (
   -- a staff caller supplies ("The school cancelled this on Jul 17" + the reason
   -- line). Both NULL on legacy-import + not-yet-cancelled rows. Distinct from the
   -- older, still-unused `cancellation_reason` column above.
-  -- M5.82 (item 103, Slice 2; wire 9.3.0-pre.81): 'moved' when an accepted move replaced it,
+  -- M5.48 (item 103, Slice 2; wire 9.3.0-pre.15): 'moved' when an accepted move replaced it,
   -- with `moved_to_booking_id` naming the new lesson. Named, so a database born here and one that
-  -- took M5.82 hold the same name (it was inline and unnamed, so Postgres's default).
+  -- took M5.48 hold the same name (it was inline and unnamed, so Postgres's default).
   cancelled_by        text CONSTRAINT bookings_cancelled_by_check
                         CHECK (cancelled_by IN ('owner','staff','moved')),
   cancel_reason       text,
@@ -926,7 +926,7 @@ CREATE TABLE bookings (
   -- and one that took M5.45 hold the same name.
   CONSTRAINT bookings_class_attendance_check
     CHECK (category = 'group-class' OR class_attendance IS NULL),
-  -- M5.82 (item 103, Slice 2; wire 9.3.0-pre.81): the lesson an accepted move booked in this
+  -- M5.48 (item 103, Slice 2; wire 9.3.0-pre.15): the lesson an accepted move booked in this
   -- one's place; set exactly when `cancelled_by` is 'moved'.
   moved_to_booking_id uuid REFERENCES bookings(id),
   CONSTRAINT bookings_moved_to_check
@@ -1136,7 +1136,7 @@ CREATE TABLE pending_requests (
           approved_lesson_address_line1 IS NULL AND approved_lesson_address_line2 IS NULL
       AND approved_lesson_address_city  IS NULL AND approved_lesson_address_state IS NULL
       AND approved_lesson_address_zip   IS NULL)),
-  -- M5.81 (item 103, Slice 2; wire 9.3.0-pre.81; designs/approval-system-103.md R5.1.4): the
+  -- M5.47 (item 103, Slice 2; wire 9.3.0-pre.15; designs/approval-system-103.md R5.1.4): the
   -- request clock and "move my lesson". `reply_by`: when an open request runs out (NULL: never).
   -- `waiting_since`: server-only, her send or her last stamping edit; `overdue` is read from it.
   -- `lapsed_at`: the clock's close, always the `reply_by` it passed. `reschedules_booking_id` +
@@ -1159,7 +1159,7 @@ CREATE UNIQUE INDEX pending_requests_source_ref_uidx
   ON pending_requests (source, external_ref) WHERE expired_at IS NULL;
 CREATE INDEX pending_requests_owner_idx  ON pending_requests (owner_id);
 CREATE INDEX pending_requests_status_idx ON pending_requests (status);
--- M5.81 (item 103, Slice 2): one open move per lesson; the lapse tick's due read.
+-- M5.47 (item 103, Slice 2): one open move per lesson; the lapse tick's due read.
 CREATE UNIQUE INDEX pending_requests_one_open_move_uidx ON pending_requests (reschedules_booking_id)
   WHERE reschedules_booking_id IS NOT NULL
     AND status IN ('submitted', 'approved-awaiting-payment') AND expired_at IS NULL;
@@ -1619,9 +1619,9 @@ CREATE TABLE messaging_settings (
   request_reply_window_hours         integer NOT NULL CHECK (request_reply_window_hours > 0),
   reply_signature_mode               text NOT NULL DEFAULT 'staffer_first_name'
     CHECK (reply_signature_mode IN ('staffer_first_name', 'school_name')),
-  -- M5.83 (item 103, Slice 2; wire 9.3.0-pre.81): how long a request waits before the staff card
+  -- M5.49 (item 103, Slice 2; wire 9.3.0-pre.15): how long a request waits before the staff card
   -- turns late, and how long her request stays open before it runs out. Named CHECKs, so a
-  -- database born here and one that took M5.83 hold the same names.
+  -- database born here and one that took M5.49 hold the same names.
   request_staff_reminder_hours       integer NOT NULL DEFAULT 12
     CONSTRAINT messaging_settings_request_staff_reminder_hours_check
       CHECK (request_staff_reminder_hours BETWEEN 1 AND 48),
@@ -1661,7 +1661,7 @@ CREATE TABLE notification_settings (
   expiry_notice_channel                 text NOT NULL DEFAULT 'push_then_email'
     CHECK (expiry_notice_channel IN ('push_only', 'push_then_email')),
   email_inflight_alarm_minutes          integer NOT NULL DEFAULT 5 CHECK (email_inflight_alarm_minutes > 0),
-  -- M5.83 (item 103, Slice 2; wire 9.3.0-pre.81): a private lesson's second reminder, this many
+  -- M5.49 (item 103, Slice 2; wire 9.3.0-pre.15): a private lesson's second reminder, this many
   -- hours before it (0: none), and the prep line both its reminders end with. Named CHECKs.
   lesson_second_reminder_lead_hours     integer NOT NULL DEFAULT 2
     CONSTRAINT notification_settings_lesson_second_reminder_lead_hours_check

@@ -220,7 +220,7 @@ const PENDING_REQUEST_WIRE_KEYS = new Set([
   'approved_lesson_address',
   'staff_note',
   'closed_by',
-  // 9.3.0-pre.81 (item 103 Slice 2): the request clock, and a move's lesson.
+  // 9.3.0-pre.15 (item 103 Slice 2): the request clock, and a move's lesson.
   'reply_by',
   'lapsed_at',
   'move',
@@ -232,7 +232,7 @@ const STAFF_REQUEST_WIRE_KEYS = new Set([
   'owner',
   'dogs',
   'preferred_trainer',
-  // 9.3.0-pre.81 (item 103 Slice 2): the staff reminder's standing.
+  // 9.3.0-pre.15 (item 103 Slice 2): the staff reminder's standing.
   'overdue',
 ]);
 

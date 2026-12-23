@@ -1,4 +1,4 @@
--- M5.81 (item 103, Slice 2; wire 9.3.0-pre.81 (placeholder; main assigns); designs/approval-system-103.md
+-- M5.47 (item 103, Slice 2; wire 9.3.0-pre.15; designs/approval-system-103.md
 -- R5.1.4): the request clock and "move my lesson".
 --
 -- `reply_by`: when an open request runs out (NULL: it never does). `waiting_since`: server-only, her send or her

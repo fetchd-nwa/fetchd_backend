@@ -1,4 +1,4 @@
--- M5.83 (item 103, Slice 2; wire 9.3.0-pre.81 (placeholder; main assigns); designs/approval-system-103.md
+-- M5.49 (item 103, Slice 2; wire 9.3.0-pre.15; designs/approval-system-103.md
 -- 5.4): the four settings the clock and the lesson reminders read, each LIVE through `lib/settingsRegistry.ts`.
 -- The DEFAULTs fill the seeded rows. Slice 2 creates no table, so this, the folder's last step, revokes nothing.
 --

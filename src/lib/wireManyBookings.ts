@@ -211,7 +211,7 @@ async function lessonMoveFacts(
 }
 
 /**
- * Item 103 Slice 2 (wire 9.3.0-pre.81; designs/approval-system-103.md R5.1b.1-R5.1b.3), on every
+ * Item 103 Slice 2 (wire 9.3.0-pre.15; designs/approval-system-103.md R5.1b.1-R5.1b.3), on every
  * private-lesson row, on her read and the staff read alike:
  *   - `ended`: the Past bucket's rule (`isInView(row, 'past', now)`), never `status`: not cancelled,
  *     and its start plus its length (60 when absent) at or before this read's now;

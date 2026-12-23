@@ -46,7 +46,7 @@ export interface BookingRow extends LessonAddressColumns {
   /** Item 103 Slice 2: `'moved'` when her move cancelled it; then `movedToBookingId` names the new one. */
   cancelledBy: 'owner' | 'staff' | 'moved' | null;
   cancelReason: string | null;
-  /** Item 103 Slice 2 (M5.82): the lesson a move made of this one; only with `cancelledBy: 'moved'`. */
+  /** Item 103 Slice 2 (M5.48): the lesson a move made of this one; only with `cancelledBy: 'moved'`. */
   movedToBookingId: string | null;
   /** A stay's drop-off (boarding and board-and-train only; NULL elsewhere). */
   dropoffAt: string | null;

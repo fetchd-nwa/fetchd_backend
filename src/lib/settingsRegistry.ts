@@ -1141,7 +1141,7 @@ const ENTRIES: readonly Entry[] = [
     value: TIME,
     inert: LIVE,
   },
-  // Item 103 Slice 2 (M5.83; wire 9.3.0-pre.81; designs/approval-system-103.md 5.4): the request clock
+  // Item 103 Slice 2 (M5.49; wire 9.3.0-pre.15; designs/approval-system-103.md 5.4): the request clock
   // (`lib/requestClock.ts` reads the two msg keys in the transaction) and the private lesson's reminders
   // (`lib/enqueueBookingReminders.ts` reads the two notif keys). The prep line's 1-120 ceiling is the
   // table's CHECK, whose 23514 the PATCH answers 422.

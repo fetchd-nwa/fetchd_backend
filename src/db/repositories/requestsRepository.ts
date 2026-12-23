@@ -110,7 +110,7 @@ const PENDING_REQUEST_PROJECTION = {
   approvedLessonAddressZip: pendingRequests.approvedLessonAddressZip,
   staffNote: pendingRequests.staffNote,
   closedBy: pendingRequests.closedBy,
-  // M5.81 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only: the staff
+  // M5.47 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only: the staff
   // read's `overdue` is computed from it, and no wire field carries it.
   replyBy: pendingRequests.replyBy,
   waitingSince: pendingRequests.waitingSince,

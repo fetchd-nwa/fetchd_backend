@@ -284,10 +284,10 @@ const DESIGN_ADDED: Readonly<Record<string, string>> = {
   'day.offerings': "E03's per-campus service document (M1.07, §2.1)",
   'cxl.window_state':
     "M5.07's per-service window_state column, which §3.8 names no key for (contract notes D5, Read this first 5)",
-  'msg.request_staff_reminder_hours': 'item 103 Slice 2 (M5.83): when a request turns late on the staff card',
-  'msg.request_expiry_hours': 'item 103 Slice 2 (M5.83): when an open request runs out',
-  'notif.lesson_second_reminder_lead_hours': "item 103 Slice 2 (M5.83): a private lesson's second reminder",
-  'notif.lesson_prep_text': "item 103 Slice 2 (M5.83): the prep line a lesson's reminders end with",
+  'msg.request_staff_reminder_hours': 'item 103 Slice 2 (M5.49): when a request turns late on the staff card',
+  'msg.request_expiry_hours': 'item 103 Slice 2 (M5.49): when an open request runs out',
+  'notif.lesson_second_reminder_lead_hours': "item 103 Slice 2 (M5.49): a private lesson's second reminder",
+  'notif.lesson_prep_text': "item 103 Slice 2 (M5.49): the prep line a lesson's reminders end with",
 };
 
 /** The design-added keys that are stored only: §3.8's whole domain but one key is. */

@@ -1,4 +1,4 @@
--- M5.82 (item 103, Slice 2; wire 9.3.0-pre.81 (placeholder; main assigns); designs/approval-system-103.md
+-- M5.48 (item 103, Slice 2; wire 9.3.0-pre.15; designs/approval-system-103.md
 -- 5.4): a lesson moved by an accepted move is cancelled 'moved', and names the booking it moved to.
 --
 -- The old CHECK was inline and unnamed in schema.sql, so Postgres named it `bookings_cancelled_by_check`;

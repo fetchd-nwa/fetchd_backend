@@ -91,7 +91,7 @@ export interface PendingRequestRowForWire extends LessonAddressColumns {
   approvedLessonAddressZip: string | null;
   staffNote: string | null;
   closedBy: 'school' | 'family' | 'clock' | null;
-  // M5.81 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only (the staff
+  // M5.47 (item 103 Slice 2): the clock and the move. `waitingSince` is server-only (the staff
   // read's `overdue` is computed from it); `movePriceCents` reaches the wire as `move.price_cents`.
   replyBy: string | null;
   waitingSince: string | null;
