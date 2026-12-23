@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.16';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.92';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -7059,6 +7059,10 @@ export interface AnnouncementCtaWire {
  * (`MediaWire`). `starts_at` (item 129) is an Event post's own date and start time, an ISO-8601 instant the server
  * built from the Chicago `date` and `start_time` staff sent (`AnnouncementStartsInput`); OMITTED when none is set.
  * Only an Event post with no linked event holds one: a linked event's time is `event.date`.
+ *
+ * 9.3.0-pre.92 (O-ANNOUNCE-FIXES S7, item 127): `place` is a place of the staff's own, shown on the post (for
+ * example `Lake Fayetteville Park`), on any category; OMITTED when none is set. One line, 1-60 characters after
+ * cleaning. It is words only: who is notified still comes from `target_location`.
  */
 export interface AnnouncementWire {
   id: string;
@@ -7076,6 +7080,7 @@ export interface AnnouncementWire {
   event?: AnnouncementEventWire;
   image_id?: string;
   starts_at?: string;
+  place?: string;
 }
 
 /** The Type of a Class or Urgent announcement (9.3.0-pre.12, item 115). Class takes `new-class`, `schedule-change`,
@@ -7156,6 +7161,10 @@ export interface AnnouncementStartsInput {
  * (`AnnouncementStartsInput`), Event only and never with `event_id`; refused, naming `starts`, on another category,
  * beside a linked event, at a time that does not exist that day, or at a time that has passed. Neither changes who
  * is notified or what the notification says.
+ * 9.3.0-pre.92 (O-ANNOUNCE-FIXES S7, item 127): `place`, on any category, is one line under `title`'s line rules,
+ * 1..60 characters after cleaning, else 400 `bad_request` naming `place`, nothing written; blank after cleaning is
+ * stored as no place. It is words only: it changes no audience (who is notified still comes from
+ * `target_location`), no notification text and no one-action count.
  * 201 `PostStaffAnnouncementResponse` (since 9.3.0-pre.12: the row plus `push`); 400 `bad_request` / `announcement_action_refused`,
  * 401, 403 `forbidden` (a family), 409 `idempotency_inflight` / 422 `idempotency_mismatch`.
  */
@@ -7173,6 +7182,7 @@ export interface PostStaffAnnouncementRequest {
   event_id?: string;
   image_id?: string;
   starts?: AnnouncementStartsInput;
+  place?: string;
 }
 
 /**
@@ -7203,6 +7213,8 @@ export interface PostStaffAnnouncementRequest {
  * time that has passed is then accepted. A save that links an event (`event_id`), or changes the category away from
  * `event`, on a row holding a time is 400 `bad_request` naming `starts`, nothing written, unless it also sends
  * `starts: null`. Neither field re-plans the notification.
+ * 9.3.0-pre.92 (O-ANNOUNCE-FIXES S7, item 127): `place` takes POST's rules; `place: null` clears it, as does a value
+ * blank after cleaning. It rewrites and re-plans no notification.
  * 200 `PatchStaffAnnouncementResponse` (since 9.3.0-pre.12: `push` when the save re-planned the notification); 400
  * `bad_request` / `announcement_action_refused`, 401, 403, 404 `not_found` (unknown or removed), 409 `conflict` /
  * `idempotency_inflight` / 422 `idempotency_mismatch`.
@@ -7221,6 +7233,7 @@ export interface PatchStaffAnnouncementRequest {
   event_id?: string | null;
   image_id?: string | null;
   starts?: AnnouncementStartsInput | null;
+  place?: string | null;
 }
 
 /**
@@ -7244,8 +7257,10 @@ export interface GetStaffAnnouncementsQuery {
  * let staff clear it. `[]` and `null` = none.
  * `starts_at` (9.3.0-pre.16, item 129) is the stored value, never omitted (`null` = none); the family's `starts_at?`
  * is the same value, OMITTED when null, which is why this row takes `AnnouncementWire` without it.
+ * `place` (9.3.0-pre.92, item 127) is the stored value, never omitted (`null` = none); the family's `place?` is the
+ * same value, OMITTED when null, so this row takes `AnnouncementWire` without it too.
  */
-export interface StaffAnnouncementWire extends Omit<AnnouncementWire, 'starts_at'> {
+export interface StaffAnnouncementWire extends Omit<AnnouncementWire, 'starts_at' | 'place'> {
   target_location: LocationKey | null;
   is_pinned: boolean;
   created_at: string;
@@ -7255,6 +7270,7 @@ export interface StaffAnnouncementWire extends Omit<AnnouncementWire, 'starts_at
   run_ids: string[];
   event_id: string | null;
   starts_at: string | null;
+  place: string | null;
 }
 
 /**
