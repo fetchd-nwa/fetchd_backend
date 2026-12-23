@@ -17,13 +17,17 @@
 -- NULL, so every CHECK below holds; each ADD COLUMN is nullable with no default (metadata only). The CHECKs scan
 -- their tables under the lock, fine while they are small at pilot (split into NOT VALID + VALIDATE if not).
 --
--- Rev. (1518 (5)): ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id; (this drops every
--- post's own time (`starts_at`) along with the photo link; the index, the FK and `announcements_starts_check` go
--- with the columns), then ONE statement: ALTER TABLE media_assets DROP CONSTRAINT media_assets_announcement_image_check,
--- DROP CONSTRAINT media_assets_owner_purpose_check, ADD CONSTRAINT media_assets_owner_purpose_check CHECK
--- ((owner_id IS NULL) = (purpose IN ('class-week'))); No SET NOT NULL: 'class-week' stays in the list, and only the
--- last no-owner purpose standing sets it again. The Rev. fails while an 'announcement-image' row exists: soft-expire
--- and hard-delete those rows first.
+-- Rev. (1518 (5)), in this order:
+--   UPDATE media_assets SET expired_at = now() WHERE purpose = 'announcement-image' AND expired_at IS NULL;
+--   DELETE FROM media_assets WHERE purpose = 'announcement-image';
+--   ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id;
+--   ALTER TABLE media_assets DROP CONSTRAINT media_assets_announcement_image_check,
+--     DROP CONSTRAINT media_assets_owner_purpose_check,
+--     ADD CONSTRAINT media_assets_owner_purpose_check CHECK ((owner_id IS NULL) = (purpose IN ('class-week')));
+-- (The two DROP COLUMNs take announcements_image_media_idx, the foreign key and announcements_starts_check with
+-- them. No SET NOT NULL: 'class-week' stays in the list, and only the last no-owner purpose standing sets it again.
+-- A revert loses every announcement photo row and every post's own time; their R2 objects stay until a sweeper
+-- exists.)
 --
 -- This unit's own group, rs91: it creates no table, so it needs no closing REVOKE (DECISIONS 86;
 -- test/migrateRunner.test.ts), as for rs13.

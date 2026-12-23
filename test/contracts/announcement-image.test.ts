@@ -107,16 +107,16 @@ async function pngBytes(): Promise<Buffer> {
     .toBuffer();
 }
 
-/** `POST /media/upload?purpose=announcement-image` as `principal` (staff unless said). */
+/** `POST /media/upload?purpose=announcement-image` as `principal` (staff unless said), under a fresh key unless one is named. */
 async function upload(
   r2: R2Stub,
-  args: { contentType?: string; bytes?: Buffer; principal?: Principal; query?: string } = {},
+  args: { contentType?: string; bytes?: Buffer; principal?: Principal; query?: string; key?: string } = {},
 ): Promise<LightMyRequestResponse> {
   return mediaApp(args.principal ?? FIXTURE_STAFF_PRINCIPAL, r2).inject({
     method: 'POST',
     url: `/media/upload?purpose=announcement-image${args.query ?? ''}`,
     headers: {
-      'idempotency-key': `s3-${randomUUID()}`,
+      'idempotency-key': args.key ?? `s3-${randomUUID()}`,
       'content-type': args.contentType ?? 'image/png',
     },
     payload: args.bytes ?? (await pngBytes()),
@@ -405,6 +405,58 @@ test(
       [wire.id],
     );
     assert.deepEqual(jobs, [{ status: 'pending' }], 'its derivatives job is queued with it');
+  },
+);
+
+/** The `idempotency_keys` rows a key holds (`nul-guard-roads.test.ts`'s count for a refused key). */
+async function idempotencyRows(key: string): Promise<number> {
+  const { rows } = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM idempotency_keys WHERE key = $1`,
+    [key],
+  );
+  return rows[0]?.n ?? -1;
+}
+
+async function photoRowCount(): Promise<number> {
+  const { rows } = await pool.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM media_assets WHERE purpose::text = 'announcement-image'`,
+  );
+  return rows[0]?.n ?? -1;
+}
+
+test(
+  'P-S3-2 guard (Try again’s premise, revision 3.10b item 3.4): a video refused 400 under key K leaves no idempotency_keys row for K, and an image under the same K then answers 201; an image sent twice under K2 (a lost 201) answers the same row both times, and one row is stored',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const r2 = makeR2Stub();
+    const k = `s3-try-again-${randomUUID()}`;
+    const video = await upload(r2, { contentType: 'video/mp4', bytes: Buffer.alloc(4096), key: k });
+    assert.equal(video.statusCode, 400, video.body);
+    assert.equal(errorOf(video).code, 'bad_request');
+    // Both facts in one compare, so a red shows what the same-K image answers.
+    const refusedKeyRows = await idempotencyRows(k);
+    const image = await upload(r2, { key: k });
+    assert.deepEqual(
+      {
+        refusedKeyRows,
+        image: image.statusCode === 201 ? 201 : `${image.statusCode} ${errorOf(image).code}`,
+      },
+      { refusedKeyRows: 0, image: 201 },
+      'a refused upload leaves its key free, so Try again under it runs',
+    );
+    assert.equal(image.json<MediaWire>().purpose, 'announcement-image');
+
+    // L6 (the 3.10b design read): the stored 201 replays, so Try again after a lost answer gets the
+    // same photo back and stores no second row.
+    const k2 = `s3-try-again-${randomUUID()}`;
+    const bytes = await pngBytes();
+    const rowsBefore = await photoRowCount();
+    const first = await upload(r2, { key: k2, bytes });
+    const again = await upload(r2, { key: k2, bytes });
+    assert.equal(first.statusCode, 201, first.body);
+    assert.equal(again.statusCode, 201, again.body);
+    assert.equal(again.json<MediaWire>().id, first.json<MediaWire>().id, 'the same row id');
+    assert.equal((await photoRowCount()) - rowsBefore, 1, 'one photo row stored for both');
   },
 );
 

@@ -13,6 +13,7 @@ import {
 } from '../../scripts/schema-structure.js';
 import { parseStep } from '../../src/db/migrate.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+import { RS91, RS91_M592, headerReverse, reverseDropsColumns, withCommittedPhoto } from './_stepReverse.js';
 
 /**
  * P-S2-2 and the step itself (items 115-121; design `designs/o-announce-fixes.md` §5.2, M-a): M5.46
@@ -59,21 +60,15 @@ const REVERSE = `
 
 /**
  * The later step that changes `announcements`, undone first, so this step is replayed onto the
- * database it met: O-ANNOUNCE-FIXES S3's M5.92 (`migrations/rs91/`), by its header's Rev. (its two
- * columns go, and with them its CHECK and index; the shared media owner CHECK is put back to
- * `'class-week'` alone). Without it, this step's REVERSE drops `event_id` and with it M5.92's
- * `announcements_starts_check`, which this step does not add back. M5.91's enum value has no
- * reverse and touches nothing here.
+ * database it met: O-ANNOUNCE-FIXES S3's M5.92 (`migrations/rs91/`), by the Rev. its header writes,
+ * read through `_stepReverse.ts` (Revision 3.10b item 3.2, P-S3-9): every announcement photo row
+ * deleted, its two columns gone, and with them its CHECK and index; the shared media owner CHECK
+ * put back to `'class-week'` alone. Without it, this step's REVERSE drops `event_id` and with it
+ * M5.92's `announcements_starts_check`, which this step does not add back. M5.91's enum value has
+ * no reverse and touches nothing here. The columns it drops are read from the same reverse.
  */
-const LATER_REVERSE = `
-  ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id;
-  ALTER TABLE media_assets
-    DROP CONSTRAINT media_assets_announcement_image_check,
-    DROP CONSTRAINT media_assets_owner_purpose_check,
-    ADD CONSTRAINT media_assets_owner_purpose_check
-      CHECK ((owner_id IS NULL) = (purpose IN ('class-week')));
-`;
-const LATER_COLUMNS = ['image_media_id', 'starts_at'];
+const LATER_REVERSE = headerReverse(RS91, RS91_M592);
+const LATER_COLUMNS = reverseDropsColumns(LATER_REVERSE, 'announcements');
 
 async function inRolledBackTx(run: (client: pg.Client) => Promise<void>): Promise<void> {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -170,6 +165,14 @@ function checkFailure(constraint: string): { constraint: string; code: string } 
   return { constraint, code: '23514' };
 }
 
+test("P-S3-9 (2) the later step's columns, read from its header's reverse, are not empty, and each is a column of announcements in schema.sql", () => {
+  assert.notDeepEqual(LATER_COLUMNS, [], "the later step's reverse drops announcements' columns");
+  const announcements = parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8')).tables.get('announcements');
+  for (const column of LATER_COLUMNS) {
+    assert.ok(announcements?.has(column), `schema.sql gives announcements.${column}`);
+  }
+});
+
 test("M5.46 runs inside the runner's transaction (no header directive) and names itself", () => {
   const parsed = parseStep(STEP, fs.readFileSync(STEP_PATH));
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
@@ -181,10 +184,28 @@ test("M5.46 runs inside the runner's transaction (no header directive) and names
 test(
   "P-S2-2 M5.46 on a database holding announcements of every kind on file gives schema.sql's database exactly (fingerprint for fingerprint); every row passes and reads none; the CHECKs refuse two actions and an open sign-up beside an event or classes, and accept a closed one; the reverse gives back the base",
   SKIP_WHEN_NO_DB,
-  async () => {
-    await inRolledBackTx(async (client) => {
+  async (t) => {
+    // One announcement photo committed beforehand, as a test or a seed could leave one: the reverse's
+    // DELETE meets it inside the transaction, and the rollback keeps it.
+    const counts = await withCommittedPhoto(() => inRolledBackTx(async (client) => {
+      // What a revert of the later step meets (P-S3-9 (1)): an announcement photo as the upload arm
+      // writes it (staff, no owner, an image) and a live post that shows it.
+      const photo = await client.query<{ id: string }>(
+        `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
+         VALUES (NULL, 'image', 'announcement-image', 'announcement-image/staff-x/p.jpg', 'image/jpeg', 1, 'staff')
+         RETURNING id`,
+      );
+      await client.query(
+        `INSERT INTO announcements (category, title, image_media_id) VALUES ('team', 'Pool party Saturday', $1)`,
+        [photo.rows[0]?.id],
+      );
+
       // The database as this step left it: the later step undone (LATER_REVERSE).
       await client.query(LATER_REVERSE);
+      const { rows: photos } = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM media_assets WHERE purpose::text = 'announcement-image'`,
+      );
+      assert.deepEqual(photos, [{ n: 0 }], "the later step's reverse deletes every photo row first");
       const born = await fingerprint(client);
       const bornShape = await tableShape(client, 'announcements');
       assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
@@ -437,6 +458,8 @@ test(
       await client.query(REVERSE);
       assert.deepEqual(await differencesFrom(client, baseStructure()), [], 'the reverse gives the base again');
       assert.deepEqual(await fingerprint(client), base, 'the base, fingerprint for fingerprint');
-    });
+    }));
+    assert.equal(counts.after, counts.before, 'the replay rolled back: the committed photo stands');
+    t.diagnostic(`announcement-image rows committed: before ${counts.before}, after ${counts.after}`);
   },
 );

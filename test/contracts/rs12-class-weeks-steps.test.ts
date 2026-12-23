@@ -7,6 +7,7 @@ import pg from 'pg';
 import { parseStep } from '../../src/db/migrate.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
+import { RS91, RS91_M592, headerReverse, withCommittedPhoto } from './_stepReverse.js';
 
 /**
  * Item 110 Slice 2's three steps (wire 9.3.0-pre.11;
@@ -22,7 +23,8 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 registerFixtureHooks();
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const STEPS = path.join(REPO_ROOT, 'migrations', 'rs12');
+const GROUP = 'rs12';
+const STEPS = path.join(REPO_ROOT, 'migrations', GROUP);
 const M543 = 'M5.43_media_purpose_class_week.sql';
 const M544 = 'M5.44_notification_type_class_meeting_moved.sql';
 const M545 = 'M5.45_class_weeks_slice2.sql';
@@ -70,31 +72,13 @@ async function stepShape(client: pg.Client): Promise<string[]> {
 /**
  * The later step that changes what M5.45 made, undone first, so M5.45 is replayed onto the database
  * it met (the replay below compares against the shape M5.45 left): O-ANNOUNCE-FIXES S3's M5.92
- * (`migrations/rs91/`, DECISIONS 1518 (2), the second lander), by its header's Rev.: the shared
- * owner CHECK back to `'class-week'` alone, S3's own CHECK and its two `announcements` columns gone.
- * M5.91's enum value has no reverse (the enum test below names it).
+ * (`migrations/rs91/`, DECISIONS 1518 (2), the second lander), by the Rev. its header writes, read
+ * through `_stepReverse.ts` (Revision 3.10b item 3.2, P-S3-9): every announcement photo row deleted,
+ * its two `announcements` columns gone, the shared owner CHECK back to `'class-week'` alone and S3's
+ * own CHECK gone. M5.91's enum value has no reverse (the enum test below names it). M5.45's own
+ * reverse is read the same way, so neither can drift from its file.
  */
-const LATER_REVERSE = `
-  ALTER TABLE announcements DROP COLUMN starts_at, DROP COLUMN image_media_id;
-  ALTER TABLE media_assets
-    DROP CONSTRAINT media_assets_announcement_image_check,
-    DROP CONSTRAINT media_assets_owner_purpose_check,
-    ADD CONSTRAINT media_assets_owner_purpose_check
-      CHECK ((owner_id IS NULL) = (purpose IN ('class-week')));
-`;
-
-/** The reverse M5.45's header writes, read from the file itself so the two cannot drift. */
-function headerReverse(): string {
-  const lines = stepBytes(M545).toString('utf8').split('\n');
-  const start = lines.findIndex((l) => l.startsWith('-- Rev. (1518 (5))'));
-  assert.ok(start >= 0, 'the header names its reverse');
-  const body: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (!line.startsWith('--   ')) break;
-    body.push(line.slice(2));
-  }
-  return body.join('\n');
-}
+const LATER_REVERSE = headerReverse(RS91, RS91_M592);
 
 /**
  * A class row of Allison's at the puppy run's first week. The fixture has none, and the booking
@@ -180,10 +164,28 @@ test(
 test(
   "B21: M5.45 replayed onto a database without it, after its header's own reverse, gives back schema.sql's columns, CHECKs, foreign key, index and type, name for name; rows already there pass",
   SKIP_WHEN_NO_DB,
-  async () => {
-    await withClient(async (client) => {
+  async (t) => {
+    // One announcement photo committed beforehand, as a test or a seed could leave one: the reverse's
+    // DELETE meets it inside the transaction, and the rollback keeps it.
+    const counts = await withCommittedPhoto(() => withClient(async (client) => {
+      // What a revert of the later step meets (P-S3-9 (1)): an announcement photo as the upload arm
+      // writes it (staff, no owner, an image) and a live post that shows it.
+      const photo = await client.query<{ id: string }>(
+        `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
+         VALUES (NULL, 'image', 'announcement-image', 'announcement-image/staff-x/p.jpg', 'image/jpeg', 1, 'staff')
+         RETURNING id`,
+      );
+      await client.query(
+        `INSERT INTO announcements (category, title, image_media_id) VALUES ('team', 'Pool party Saturday', $1)`,
+        [photo.rows[0]?.id],
+      );
+
       // The database as M5.45 left it: the later step undone (LATER_REVERSE).
       await client.query(LATER_REVERSE);
+      const { rows: photos } = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM media_assets WHERE purpose::text = 'announcement-image'`,
+      );
+      assert.deepEqual(photos, [{ n: 0 }], "the later step's reverse deletes every photo row first");
       const born = await stepShape(client);
       assert.deepEqual(born, [
         'column bookings.class_attendance class_attendance_mark null=YES',
@@ -216,7 +218,7 @@ test(
       const marked = await plantClassRow(client);
       await client.query(`UPDATE bookings SET class_attendance = 'present' WHERE id = $1`, [marked]);
 
-      await client.query(headerReverse());
+      await client.query(headerReverse(GROUP, M545));
       assert.deepEqual(
         await stepShape(client),
         ['column media_assets.owner_id uuid null=NO'],
@@ -236,7 +238,9 @@ test(
       );
       await client.query(stepBytes(M545).toString('utf8'));
       assert.deepEqual(await stepShape(client), born);
-    });
+    }));
+    assert.equal(counts.after, counts.before, 'the replay rolled back: the committed photo stands');
+    t.diagnostic(`announcement-image rows committed: before ${counts.before}, after ${counts.after}`);
   },
 );
 
