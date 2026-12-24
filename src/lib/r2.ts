@@ -3,9 +3,10 @@ import {
   HeadObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
+  type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { env } from '../env.js';
+import { env, type Env } from '../env.js';
 
 /**
  * Cloudflare R2 seam (Day 17). All R2 calls flow through `R2Client`; routes +
@@ -28,6 +29,18 @@ import { env } from '../env.js';
  *     invariant, the API soft-expires the `media_assets` row only; a Day-20+
  *     cleanup job sweeps long-expired R2 objects. Wiring delete here today
  *     would invite accidental hard-deletes from a future caller.
+ *   - **A development-only endpoint (O-MAC-MEDIA; DECISIONS 1655, 1662).**
+ *     `R2_ENDPOINT` points the client at another S3 server, path-style: the
+ *     Mac road's local photo store, so photos show on her phone without a
+ *     cloud bucket. Two guards keep it out of production, each enough alone
+ *     for every named `NODE_ENV`: `env.ts` refuses the boot when it is set and
+ *     the raw `NODE_ENV` is not `development` (an absent one included), and
+ *     `r2ClientOptions` below ignores it outside `development`, returning the
+ *     exact Cloudflare options production has always used. The process builds
+ *     its one S3 client with `makeS3Client`, from those options, and nothing
+ *     else in `src/` builds one; `r2EndpointOverride` is read off the same
+ *     options, so the boot line naming the override names what the client
+ *     signs for. Pinned by `test/r2Endpoint.test.ts` (RE1–RE7).
  *
  * The interface is narrow — only the 3 verbs Day-17 actually calls. Adding a
  * method here when a future day needs it is the rule-of-two trigger.
@@ -113,16 +126,58 @@ export interface R2Client {
   putObjectBytes(args: { key: string; contentType: string; bytes: Uint8Array }): Promise<void>;
 }
 
-const R2_ENDPOINT = `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+/** What the S3 client's options are made of: a slice of the parsed environment. */
+export type R2ClientEnv = Pick<
+  Env,
+  'NODE_ENV' | 'R2_ACCOUNT_ID' | 'R2_ACCESS_KEY_ID' | 'R2_SECRET_ACCESS_KEY' | 'R2_ENDPOINT'
+>;
 
-const s3Singleton = new S3Client({
-  region: 'auto',
-  endpoint: R2_ENDPOINT,
-  credentials: {
-    accessKeyId: env.R2_ACCESS_KEY_ID,
-    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-  },
-});
+function cloudflareEndpoint(accountId: string): string {
+  return `https://${accountId}.r2.cloudflarestorage.com`;
+}
+
+/**
+ * The options the one S3 client is built from (O-MAC-MEDIA guard 2). For every `NODE_ENV` but
+ * `development`, or with no override, exactly the object production has always used: Cloudflare R2's
+ * endpoint, `region: 'auto'`, the credentials, and no other key, whatever `R2_ENDPOINT` holds. Only
+ * `development` with `R2_ENDPOINT` points elsewhere, path-style (the local store serves no virtual
+ * hosts). `region` stays `'auto'` on both roads: the local store runs with that region.
+ */
+export function r2ClientOptions(e: R2ClientEnv): S3ClientConfig {
+  const cloudflare: S3ClientConfig = {
+    region: 'auto',
+    endpoint: cloudflareEndpoint(e.R2_ACCOUNT_ID),
+    credentials: {
+      accessKeyId: e.R2_ACCESS_KEY_ID,
+      secretAccessKey: e.R2_SECRET_ACCESS_KEY,
+    },
+  };
+  if (e.NODE_ENV !== 'development' || e.R2_ENDPOINT === undefined) return cloudflare;
+  return { ...cloudflare, endpoint: e.R2_ENDPOINT, forcePathStyle: true };
+}
+
+/** The one S3 client factory: nothing else in `src/` constructs a client. */
+export function makeS3Client(e: R2ClientEnv): S3Client {
+  return new S3Client(r2ClientOptions(e));
+}
+
+const s3Singleton = makeS3Client(env);
+
+/**
+ * The endpoint the client signs for when it is not Cloudflare R2's (the development override is live),
+ * else `undefined`. Read off the options the client is built from, so `index.ts`'s boot line, which the
+ * Mac road's `bin/media-check.sh` reads, names exactly what the client signs for.
+ */
+export const r2EndpointOverride: string | undefined = endpointOverrideIn(
+  r2ClientOptions(env),
+  env.R2_ACCOUNT_ID,
+);
+
+function endpointOverrideIn(options: S3ClientConfig, accountId: string): string | undefined {
+  return typeof options.endpoint === 'string' && options.endpoint !== cloudflareEndpoint(accountId)
+    ? options.endpoint
+    : undefined;
+}
 
 /**
  * Default production R2 client. Wraps the AWS SDK v3 with R2's endpoint.

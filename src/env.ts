@@ -132,6 +132,29 @@ const envSchema = z
     R2_ACCESS_KEY_ID: z.string().min(1),
     R2_SECRET_ACCESS_KEY: z.string().min(1),
     R2_BUCKET: z.string().min(1),
+    // O-MAC-MEDIA (DECISIONS 1655, 1662): a DEVELOPMENT-ONLY S3 endpoint, the Mac road's local photo store
+    // (e.g. `http://192.168.1.97:55341`). Optional; empty means unset. When set it must be a bare origin, so a
+    // store behind a path prefix is refused here. Two guards keep it out of production, each enough alone:
+    // any NODE_ENV but `development` refuses the boot with it set (the superRefine below), and
+    // `lib/r2.ts` `r2ClientOptions` ignores it outside `development`. The road's start-api.sh sets it;
+    // never `.env` or `.env.local`, which dotenv loads for every run from this folder, tests included.
+    R2_ENDPOINT: z
+      .string()
+      .optional()
+      .transform((raw, ctx) => {
+        const value = raw?.trim();
+        if (value === undefined || value.length === 0) return undefined;
+        if (!isExactOrigin(value)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              `'${value}' is not an exact origin. R2_ENDPOINT is 'http://host:port' or ` +
+              "'https://host', with no path and no trailing slash",
+          });
+          return z.NEVER;
+        }
+        return value;
+      }),
 
     // Day-7a: `X-Dev-Principal` header bypass. Lets dev/test curl any [auth]
     // route by passing a header like `owner:<uuid>` — no Supabase JWT setup
@@ -215,6 +238,23 @@ const envSchema = z
   // server" already covers a missing DATABASE_URL; a missing pager in
   // production is the same kind of missing.
   .superRefine((value, ctx) => {
+    // O-MAC-MEDIA guard 1 (DECISIONS 1655): the endpoint override refuses the boot outside development.
+    // It reads the RAW `process.env.NODE_ENV`, as the dotenv gate at the top of this file does (and after
+    // it), not zod's value: zod defaults an absent NODE_ENV to `development`, and an absent one must refuse
+    // too (hosted environments name `production` in the image, Dockerfile:16). On a dirty object (the
+    // origin check refused) `value.R2_ENDPOINT` is not a string, and nothing here reads it as one, so a
+    // refused origin lists both refusals.
+    const rawNodeEnv = process.env.NODE_ENV;
+    if (value.R2_ENDPOINT !== undefined && rawNodeEnv !== 'development') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['R2_ENDPOINT'],
+        message:
+          `R2_ENDPOINT is a development-only override (O-MAC-MEDIA): with NODE_ENV=${rawNodeEnv ?? '(unset)'} ` +
+          'photos must go to Cloudflare R2 — unset it',
+      });
+    }
+
     if (value.NODE_ENV !== 'production') return;
     if (value.SENTRY_DSN === undefined) {
       ctx.addIssue({

@@ -2,6 +2,7 @@ import { bypassHeaderEnabled, env, envSources } from './env.js';
 import { buildApp } from './server.js';
 import { closeDb } from './db/pool.js';
 import { flushObservability, initObservability } from './lib/observability.js';
+import { r2EndpointOverride } from './lib/r2.js';
 import { reportLostStaffMessagePushes } from './lib/messageNotice.js';
 import { closeRedis } from './redis.js';
 import { drainInFlight, fireAndForget } from './realtime/settle.js';
@@ -125,6 +126,14 @@ function logBootEnvBanner(): void {
     app.log.warn(
       { node_env: env.NODE_ENV },
       'X-Dev-Principal bypass is ON — any request with `X-Dev-Principal: owner:<uuid>` (or staff:<uuid>:<role>) skips JWT verify. Dev-only; force-disabled in production.',
+    );
+  }
+  // O-MAC-MEDIA: the development-only photo store. The Mac road's `bin/media-check.sh` reads this line
+  // (its `r2_endpoint` field) to check the store and the address every photo link is signed for.
+  if (r2EndpointOverride !== undefined) {
+    app.log.warn(
+      { node_env: env.NODE_ENV, r2_endpoint: r2EndpointOverride },
+      `R2_ENDPOINT override is ON — photos go to ${r2EndpointOverride}, not Cloudflare R2. Development only; refused at boot otherwise.`,
     );
   }
 }
