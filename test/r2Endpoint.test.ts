@@ -388,4 +388,23 @@ test('RE7 pin: src/lib/r2.ts alone builds an S3 client, once, through r2ClientOp
     /\nconst s3Singleton = makeS3Client\(env\);\n/,
     'the singleton is makeS3Client(env)',
   );
+
+  // The boot line the Mac road's photo alarm reads (mmf88 LOW-1; DECISIONS 1672). Its `bin/media-check.sh` finds the
+  // line in run/api.log by the text `R2_ENDPOINT override is ON` and takes the endpoint from that line's `r2_endpoint`
+  // field: renamed, the alarm says "not active" every minute while photos are live. The script lives in the umbrella
+  // (`product/rebuild/build/units/O-M1-mac/`), outside this repo, so only this side is pinned here.
+  const indexSource = fs.readFileSync(path.join(srcDir, 'index.ts'), 'utf-8');
+  assert.ok(
+    indexSource.includes('r2_endpoint: r2EndpointOverride'),
+    'src/index.ts logs the field r2_endpoint: r2EndpointOverride (the Mac road reads it)',
+  );
+  assert.ok(
+    indexSource.includes('R2_ENDPOINT override is ON'),
+    'src/index.ts logs the text "R2_ENDPOINT override is ON" (the Mac road finds the line by it)',
+  );
+  assert.match(
+    indexSource,
+    /app\.log\.\w+\(\s*\{[^{}]*\br2_endpoint: r2EndpointOverride\b[^{}]*\},\s*`R2_ENDPOINT override is ON\b/,
+    'the field and the text are in one log call, so on one line of run/api.log',
+  );
 });
