@@ -45,7 +45,7 @@ import type { AnnouncementSubtype } from '../../contracts/wire.js';
  * them, AM3's rule). A class or event that ends or goes does not bump the generation: her read can
  * lag it by the 300 s TTL. The staff projection adds the stored `cohort_ids` and `event_id` raw.
  *
- * O-ANNOUNCE-FIXES S3 (wire 9.3.0-pre.91, M5.92; design §6, §6.3) adds to both projections the
+ * O-ANNOUNCE-FIXES S3 (wire 9.3.0-pre.16, M5.51; design §6, §6.3) adds to both projections the
  * photo a post shows (`imageId`: its `image_media_id` while that media row is live, else null, so
  * a photo staff expired reads as none) and an Event post's own time (`startsAt`, raw). Both are
  * required in the cached row, so a list cached before them is a miss. A photo staff expire
@@ -223,9 +223,9 @@ export interface AnnouncementColumns {
   links: string[];
   cohortIds: string[];
   eventId: string | null;
-  /** M5.92 (S3): the photo it shows (a live 'announcement-image' row, checked by the route). */
+  /** M5.51 (S3): the photo it shows (a live 'announcement-image' row, checked by the route). */
   imageMediaId: string | null;
-  /** M5.92 (S3): an Event post's own time, an ISO-8601 instant (the route built it from Chicago). */
+  /** M5.51 (S3): an Event post's own time, an ISO-8601 instant (the route built it from Chicago). */
   startsAt: string | null;
 }
 

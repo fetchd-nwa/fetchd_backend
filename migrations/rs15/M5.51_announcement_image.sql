@@ -1,7 +1,7 @@
--- M5.92 (O-ANNOUNCE-FIXES S3, her items 126 and 129; wire 9.3.0-pre.91; designs/o-announce-fixes.md §6, migration
+-- M5.51 (O-ANNOUNCE-FIXES S3, her items 126 and 129; wire 9.3.0-pre.16; designs/o-announce-fixes.md §6, migration
 -- M-c, Revision 3.10a). The id is a proposal: main names the M5 number at landing and renames this file then.
 --
--- The photo (item 126). An announcement photo is a `media_assets` row of purpose 'announcement-image' (M5.91) that
+-- The photo (item 126). An announcement photo is a `media_assets` row of purpose 'announcement-image' (M5.50) that
 -- belongs to no one family, the second purpose with no owner (DECISIONS 1518, the second lander's form (2)): ONE
 -- statement drops the shared `media_assets_owner_purpose_check` and adds it back listing both no-owner purposes, so
 -- the table is never unchecked, and adds this purpose's own rules in its own named CHECK (a staff image naming no
@@ -29,7 +29,7 @@
 -- A revert loses every announcement photo row and every post's own time; their R2 objects stay until a sweeper
 -- exists.)
 --
--- This unit's own group, rs91: it creates no table, so it needs no closing REVOKE (DECISIONS 86;
+-- This unit's own group, rs15: it creates no table, so it needs no closing REVOKE (DECISIONS 86;
 -- test/migrateRunner.test.ts), as for rs13.
 SET LOCAL lock_timeout = '5s';
 

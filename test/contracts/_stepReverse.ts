@@ -10,7 +10,7 @@ import pg from 'pg';
  * Fable L2 = Opus L1 of S3's round 1). A step test that replays an earlier step after undoing a later
  * one reads the later step's Rev. through here, never types it out, so an edit to the header at
  * landing reaches every replay, and a replay that meets the rows a revert meets fails for the
- * header's reason, not for a stale copy's. rs12's, rs13's and rs91's step tests read M5.92's; rs12
+ * header's reason, not for a stale copy's. rs12's, rs13's and rs15's step tests read M5.51's; rs12
  * reads M5.45's too.
  */
 
@@ -19,12 +19,12 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 /**
  * S3's group and its two step files, named once (the 3.10b design read's L4). The ids are proposals:
  * main names the M5 numbers at landing and renames the files then. A rename edits these lines (and
- * rs91's step ids, `rs91-steps.test.ts`); every test that reads a file through them then fails
+ * rs15's step ids, `rs15-steps.test.ts`); every test that reads a file through them then fails
  * loudly on a missing file until it does.
  */
-export const RS91 = 'rs91';
-export const RS91_M591 = 'M5.91_media_purpose_announcement_image.sql';
-export const RS91_M592 = 'M5.92_announcement_image.sql';
+export const RS15 = 'rs15';
+export const RS15_M550 = 'M5.50_media_purpose_announcement_image.sql';
+export const RS15_M551 = 'M5.51_announcement_image.sql';
 
 /** A step file's absolute path: `migrations/<group>/<file>`. */
 export function stepPath(group: string, file: string): string {
@@ -90,7 +90,7 @@ async function committedPhotoRows(): Promise<number> {
 /**
  * Runs `replay` (a step test's rolled-back transaction) with one COMMITTED announcement photo in the
  * database, as a test or a seed could leave one, and answers the committed count of
- * `announcement-image` rows before and after it. M5.92's reverse deletes every such row inside the
+ * `announcement-image` rows before and after it. M5.51's reverse deletes every such row inside the
  * replay's transaction; the transaction rolls back, so the two counts are equal and the photo stands
  * (Revision 3.10b item 3.2's DELETE runs on test data only). The photo is removed afterwards.
  */

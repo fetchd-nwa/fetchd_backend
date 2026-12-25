@@ -140,7 +140,7 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  *      on Urgent, a new sign-up on Class. A row already holding two is accepted by an edit that
  *      adds none (R4). The DB's `announcements_one_action_check` is the floor.
  *
- * **An Event post's own time (O-ANNOUNCE-FIXES S3, her item 129; wire 9.3.0-pre.91, M5.92; design
+ * **An Event post's own time (O-ANNOUNCE-FIXES S3, her item 129; wire 9.3.0-pre.16, M5.51; design
  * §6.3).** `starts: {date, start_time}` is the Chicago calendar day and wall time; the route builds
  * the instant (`chicagoTimeOnDate`) and reads it back as `starts_at`; `starts: null` clears it. In
  * `assertKindFields`, after `event_id`, on the merged row, 400 `bad_request` `invalid body: starts:

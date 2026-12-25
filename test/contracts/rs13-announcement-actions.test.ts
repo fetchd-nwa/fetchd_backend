@@ -13,7 +13,7 @@ import {
 } from '../../scripts/schema-structure.js';
 import { parseStep } from '../../src/db/migrate.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
-import { RS91, RS91_M592, headerReverse, reverseDropsColumns, withCommittedPhoto } from './_stepReverse.js';
+import { RS15, RS15_M551, headerReverse, reverseDropsColumns, withCommittedPhoto } from './_stepReverse.js';
 
 /**
  * P-S2-2 and the step itself (items 115-121; design `designs/o-announce-fixes.md` §5.2, M-a): M5.46
@@ -60,14 +60,14 @@ const REVERSE = `
 
 /**
  * The later step that changes `announcements`, undone first, so this step is replayed onto the
- * database it met: O-ANNOUNCE-FIXES S3's M5.92 (`migrations/rs91/`), by the Rev. its header writes,
+ * database it met: O-ANNOUNCE-FIXES S3's M5.51 (`migrations/rs15/`), by the Rev. its header writes,
  * read through `_stepReverse.ts` (Revision 3.10b item 3.2, P-S3-9): every announcement photo row
  * deleted, its two columns gone, and with them its CHECK and index; the shared media owner CHECK
  * put back to `'class-week'` alone. Without it, this step's REVERSE drops `event_id` and with it
- * M5.92's `announcements_starts_check`, which this step does not add back. M5.91's enum value has
+ * M5.51's `announcements_starts_check`, which this step does not add back. M5.50's enum value has
  * no reverse and touches nothing here. The columns it drops are read from the same reverse.
  */
-const LATER_REVERSE = headerReverse(RS91, RS91_M592);
+const LATER_REVERSE = headerReverse(RS15, RS15_M551);
 const LATER_COLUMNS = reverseDropsColumns(LATER_REVERSE, 'announcements');
 
 async function inRolledBackTx(run: (client: pg.Client) => Promise<void>): Promise<void> {

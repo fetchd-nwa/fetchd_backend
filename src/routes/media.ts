@@ -77,7 +77,7 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  *     the week set; families read it only in the weeks reads. `POST /media`
  *     and `POST /uploads/sign` refuse the purpose (`assertNotProxyOnly`).
  *
- *   - **An announcement's photo (wire 9.3.0-pre.91, O-ANNOUNCE-FIXES S3, item
+ *   - **An announcement's photo (wire 9.3.0-pre.16, O-ANNOUNCE-FIXES S3, item
  *     126):** the proxy's fourth arm (`purpose=announcement-image`, nothing
  *     else). The row has NO owner, no dog, no report and no week, is an image,
  *     and `createdBy='staff'`; an announcement shows it through its `image_id`.
@@ -85,7 +85,7 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  *
  * Read/delete scope: an owner sees + soft-expires only their own media
  * (cross-tenant → 404, never reveal existence), with one read arm by purpose
- * (9.3.0-pre.91): she may also GET an `'announcement-image'` row while a live
+ * (9.3.0-pre.16): she may also GET an `'announcement-image'` row while a live
  * announcement shows it. From 9.2.0 she never soft-expires a row the
  * school uploaded (`created_by = 'staff'`, A2 OL5): a staffer's conversation
  * photo or report photo stamped with her id reads as hers but is the school's
@@ -196,7 +196,7 @@ export type PostMediaUploadClassWeekQueryConformance = Expect<
 >;
 
 /**
- * POST /media/upload query, its fourth arm (wire 9.3.0-pre.91, O-ANNOUNCE-FIXES S3, item 126):
+ * POST /media/upload query, its fourth arm (wire 9.3.0-pre.16, O-ANNOUNCE-FIXES S3, item 126):
  * a staffer's photo for an announcement. The purpose alone: the row has no owner, no dog, no
  * report and no week (`media_assets_announcement_image_check`), and is an image
  * (`assertContentTypeMatchesPurpose`'s image sentence). An announcement shows it by `image_id`.
@@ -226,7 +226,7 @@ const uploadQueryArmsSchema = z.discriminatedUnion('purpose', [
 type UploadQuery = z.infer<typeof uploadQueryArmsSchema>;
 
 // §5.1.3 — "The server pins its schema to the union of both arms" (wire.ts 9.2.0); the
-// class-week arm makes three (9.3.0-pre.11), the announcement photo four (9.3.0-pre.91).
+// class-week arm makes three (9.3.0-pre.11), the announcement photo four (9.3.0-pre.16).
 export type PostMediaUploadQueryArmsConformance = Expect<
   Equal<
     z.input<typeof uploadQueryArmsSchema>,
@@ -296,7 +296,7 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     // portal reads dogs/bookings/threads cross-owner; a staffer reviewing a
     // report needs the dog's photos regardless of which owner authored them).
     // A row with no owner (a class file) is nobody's: `ownsMedia` (item 110 Slice 2).
-    // One arm by purpose (wire 9.3.0-pre.91, O-ANNOUNCE-FIXES S3, item 126): an announcement
+    // One arm by purpose (wire 9.3.0-pre.16, O-ANNOUNCE-FIXES S3, item 126): an announcement
     // photo reads to any family while a live announcement shows it. It keys on the purpose,
     // never on "no owner", so a class file stays 404 here.
     if (
@@ -381,7 +381,7 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
  * attachment` + `thread_id` (a conversation photo or video; the row's owner is
  * the thread's, see {@link resolveStaffThreadLinkage}), or `purpose=class-week`
  * + `class_meeting_id` (9.3.0-pre.11), or `purpose=announcement-image` alone
- * (9.3.0-pre.91: no owner, no link; an announcement names it later). Staff-only.
+ * (9.3.0-pre.16: no owner, no link; an announcement names it later). Staff-only.
  */
 function registerMediaUploadProxy(
   app: FastifyInstance,
@@ -454,7 +454,7 @@ function registerMediaUploadProxy(
                 : query.purpose === 'class-week'
                   ? await resolveClassWeekLinkage(tx, query.class_meeting_id)
                   : query.purpose === 'announcement-image'
-                    ? // An announcement's photo (9.3.0-pre.91): nobody's, linked to nothing.
+                    ? // An announcement's photo (9.3.0-pre.16): nobody's, linked to nothing.
                       { ownerId: null, dogId: null, reportId: null, classMeetingId: null }
                     : {
                         ...(await resolveStaffReportLinkage(tx, query.report_id)),

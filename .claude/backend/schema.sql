@@ -243,7 +243,7 @@ CREATE TYPE rate_unit          AS ENUM ('per-day','per-night','per-session','per
 CREATE TYPE media_kind         AS ENUM ('image', 'video');
 -- M5.43 (item 110, Slice 2; wire 9.3.0-pre.11): 'class-week' appended, a photo or
 -- video staff add to one class week. Its row has no owner (`media_assets_owner_purpose_check`).
--- M5.91 (O-ANNOUNCE-FIXES S3, item 126; wire 9.3.0-pre.91): 'announcement-image' appended, an
+-- M5.50 (O-ANNOUNCE-FIXES S3, item 126; wire 9.3.0-pre.16): 'announcement-image' appended, an
 -- announcement's photo, uploaded by staff. Its row has no owner either.
 CREATE TYPE media_purpose      AS ENUM ('dog-profile','owner-avatar','report-photo','report-video','message-attachment','class-week','announcement-image');
 -- M5.45 (item 110, Slice 2): a dog's mark at one class meeting (`bookings.class_attendance`). No mark means
@@ -754,7 +754,7 @@ CREATE TABLE media_assets (
   -- file. Cascades on a hard delete of its week, which only the two wipes do.
   class_meeting_id uuid REFERENCES class_meetings(id) ON DELETE CASCADE,
   -- M5.45 (DECISIONS 1518 (1)): ONE shared CHECK; a later purpose with no owner joins its list.
-  -- M5.92 (O-ANNOUNCE-FIXES S3, 1518 (2)): 'announcement-image' joined it, in one DROP + ADD.
+  -- M5.51 (O-ANNOUNCE-FIXES S3, 1518 (2)): 'announcement-image' joined it, in one DROP + ADD.
   CONSTRAINT media_assets_owner_purpose_check
     CHECK ((owner_id IS NULL) = (purpose IN ('class-week', 'announcement-image'))),
   -- M5.45: S2's own rules, in its own CHECK: a class-week row names its week, was uploaded by
@@ -762,7 +762,7 @@ CREATE TABLE media_assets (
   CONSTRAINT media_assets_class_week_check
     CHECK ((class_meeting_id IS NOT NULL) = (purpose = 'class-week')
            AND (purpose <> 'class-week' OR (created_by = 'staff' AND dog_id IS NULL AND report_id IS NULL))),
-  -- M5.92 (O-ANNOUNCE-FIXES S3, item 126): S3's own rules, in its own CHECK: an announcement photo was
+  -- M5.51 (O-ANNOUNCE-FIXES S3, item 126): S3's own rules, in its own CHECK: an announcement photo was
   -- uploaded by staff, is an image, and names no dog, no report and no class week.
   CONSTRAINT media_assets_announcement_image_check
     CHECK (purpose <> 'announcement-image'
@@ -2879,7 +2879,7 @@ CREATE TABLE announcements (
                  CASE WHEN cardinality(cohort_ids) > 0 THEN true END) <= 1
     AND (signup_state <> 'open'
          OR (event_id IS NULL AND offer_package_key IS NULL AND cardinality(cohort_ids) = 0))),
-  -- M5.92 (O-ANNOUNCE-FIXES S3, wire 9.3.0-pre.91; designs/o-announce-fixes.md §6, §6.3): the photo a post
+  -- M5.51 (O-ANNOUNCE-FIXES S3, wire 9.3.0-pre.16; designs/o-announce-fixes.md §6, §6.3): the photo a post
   -- shows, on every kind (item 126; an 'announcement-image' media row, checked by the route); and an Event
   -- post's own date and start time (item 129, r3.10a · M1; NULL = none), never beside a linked event, whose
   -- own time shows. Each has a route 400 in front.
@@ -2887,7 +2887,7 @@ CREATE TABLE announcements (
   starts_at         timestamptz,
   CONSTRAINT announcements_starts_check CHECK (starts_at IS NULL OR (category = 'event' AND event_id IS NULL))
 );
--- M5.92: the family GET's EXISTS (`GET /media/:id`) and the FK's ON DELETE SET NULL read it.
+-- M5.51: the family GET's EXISTS (`GET /media/:id`) and the FK's ON DELETE SET NULL read it.
 CREATE INDEX announcements_image_media_idx ON announcements (image_media_id) WHERE image_media_id IS NOT NULL;
 
 -- M5.42 (her item 66): one row per signed-up dog, so the capacity counts dogs and the partial

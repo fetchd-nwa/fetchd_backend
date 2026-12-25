@@ -12,15 +12,15 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.91] — 2026-12-22
+## [9.3.0-pre.16] — 2026-12-25
 
 ADDITIVE. Her item 126 (*"for all kinds, there should be options for a cover photo"*), item 128 (an Event post
 notifies) and item 129 (*"also events should have times and dates"*), O-ANNOUNCE-FIXES slice S3
 (`designs/o-announce-fixes.md` §1.3, §6, Revision 3.10a; adopted by the Announcements branch, AN-139). Written on
-`9.3.0-pre.13`. Label provisional: written in the Announcements branch clone; main names the label at landing.
+`9.3.0-pre.13`; rebased onto `9.3.0-pre.15` by the Announcements branch, 2026-12-25. Label provisional: written in the Announcements branch clone; main names the label at landing.
 Migrations M-b (`media_purpose` gains `'announcement-image'`) and M-c (the `media_assets` owner CHECK re-formed with
-both staff purposes; `announcements.image_media_id` and `starts_at`) land with S3's backend in `migrations/rs91/`;
-main names their M5 numbers. No new `ApiErrorCode`. Resync both clients.
+both staff purposes; `announcements.image_media_id` and `starts_at`) land with S3's backend in `migrations/rs15/`
+as `M5.50` and `M5.51`. No new `ApiErrorCode`. Resync both clients.
 
 ### Added
 
@@ -42,14 +42,14 @@ main names their M5 numbers. No new `ApiErrorCode`. Resync both clients.
 
 - An announcement of category `event` notifies like every other category, whether or not
   `ReportsSettingsWire.events_enabled` is true (item 128). `AnnouncementPushSummary.events_off` is therefore always
-  false; it stays in the shape, so a staff portal tab loaded before 9.3.0-pre.91 reads it and shows the line it shows
+  false; it stays in the shape, so a staff portal tab loaded before 9.3.0-pre.16 reads it and shows the line it shows
   for any post. Notifications already queued are unchanged. Linking an event (`event_id`) still needs
   `events_enabled` true.
-- A staff portal tab loaded before 9.3.0-pre.91 knows nothing of `starts`. On an Event announcement holding a time
+- A staff portal tab loaded before 9.3.0-pre.16 knows nothing of `starts`. On an Event announcement holding a time
   set from a newer tab, its save that links an event (`event_id`) gets 400 `bad_request` `invalid body: starts: a
   linked event has its own time`, and its save that changes the category away from `event` gets `invalid body:
   starts: only Event takes a date and time`; nothing is written, and the tab says "That wasn't accepted." Reloading
-  the page loads the new composer, which clears the time in the same save. No save that worked before 9.3.0-pre.91
+  the page loads the new composer, which clears the time in the same save. No save that worked before 9.3.0-pre.16
   is refused: no announcement held a time before it.
 
 ## [9.3.0-pre.15] — 2026-12-23 — ADDITIVE BY TYPE; CHANGES MEANING (a lesson request closes when its reply-by passes: status 'cancelled', closed_by 'clock')

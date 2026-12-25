@@ -40,7 +40,7 @@ import { pgTimestampToIso } from './pgTimestamp.js';
  * (`pgTimestampToIso`), never Postgres text. The staff row adds the stored values raw and never
  * omitted (`run_ids`, `event_id`; r2 · M5), so the composer can show a target that is gone.
  *
- * O-ANNOUNCE-FIXES S3 (9.3.0-pre.91, M5.92; design §6, §6.3): both shapes carry `image_id`, the
+ * O-ANNOUNCE-FIXES S3 (9.3.0-pre.16, M5.51; design §6, §6.3): both shapes carry `image_id`, the
  * photo a post shows, OMITTED when it has none or its media row is expired (the read's join
  * decides), on every kind; and an Event post's own time. The family's `starts_at` is OMITTED when
  * none; the staff row's is never omitted (`null` = none), as `StaffAnnouncementWire` says. Both are
@@ -114,9 +114,9 @@ export interface AnnouncementRowForWire {
   runs: AnnouncementRunRow[];
   /** Its event, joined at read: live and not yet ended (M5.46); NULL = none to show. */
   event: AnnouncementEventRow | null;
-  /** Its photo's id while the media row is live (M5.92); NULL = none to show. */
+  /** Its photo's id while the media row is live (M5.51); NULL = none to show. */
   imageId: string | null;
-  /** An Event post's own time (M5.92), Postgres text; NULL = none. */
+  /** An Event post's own time (M5.51), Postgres text; NULL = none. */
   startsAt: string | null;
 }
 

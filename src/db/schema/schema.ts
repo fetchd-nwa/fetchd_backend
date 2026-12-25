@@ -514,7 +514,7 @@ export const mediaAssets = pgTable("media_assets", {
 			foreignColumns: [classMeetings.id],
 			name: "media_assets_class_meeting_id_fkey"
 		}).onDelete("cascade"),
-		// M5.92 (O-ANNOUNCE-FIXES S3, DECISIONS 1518 (2)): the shared list holds both no-owner purposes.
+		// M5.51 (O-ANNOUNCE-FIXES S3, DECISIONS 1518 (2)): the shared list holds both no-owner purposes.
 		mediaAssetsOwnerPurposeCheck: check("media_assets_owner_purpose_check", sql`(owner_id IS NULL) = (purpose = ANY (ARRAY['class-week'::media_purpose, 'announcement-image'::media_purpose]))`),
 		mediaAssetsClassWeekCheck: check("media_assets_class_week_check", sql`((class_meeting_id IS NOT NULL) = (purpose = 'class-week'::media_purpose)) AND ((purpose <> 'class-week'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (dog_id IS NULL) AND (report_id IS NULL)))`),
 		mediaAssetsAnnouncementImageCheck: check("media_assets_announcement_image_check", sql`(purpose <> 'announcement-image'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (kind = 'image'::media_kind) AND (dog_id IS NULL) AND (report_id IS NULL) AND (class_meeting_id IS NULL))`),
@@ -2045,7 +2045,7 @@ export const announcements = pgTable("announcements", {
 	cohortIds: uuid("cohort_ids").array().default([]).notNull(),
 	eventId: uuid("event_id"),
 	offerPackageKey: text("offer_package_key"),
-	// M5.92 (O-ANNOUNCE-FIXES S3): the photo a post shows (item 126, an 'announcement-image' media row,
+	// M5.51 (O-ANNOUNCE-FIXES S3): the photo a post shows (item 126, an 'announcement-image' media row,
 	// checked by the route), and an Event post's own date and start time (item 129, r3.10a · M1).
 	imageMediaId: uuid("image_media_id"),
 	startsAt: timestamp("starts_at", { withTimezone: true, mode: 'string' }),

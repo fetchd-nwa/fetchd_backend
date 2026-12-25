@@ -14,8 +14,8 @@ import { parseStep } from '../../src/db/migrate.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 import {
-  RS91_M591,
-  RS91_M592,
+  RS15_M550,
+  RS15_M551,
   headerReverse,
   reverseDropsColumns,
   stepBytes,
@@ -23,24 +23,24 @@ import {
 } from './_stepReverse.js';
 
 /**
- * S3's own steps test for its group `rs91` (O-ANNOUNCE-FIXES, Revision 3.10b item 3A, P-S3-10; the
- * shape of rs12's B21 and rs13's P-S2-2). M5.91 adds `media_purpose`'s 'announcement-image' in its
- * own bracket; M5.92 re-forms the shared owner CHECK with both no-owner purposes, adds the photo's
+ * S3's own steps test for its group `rs15` (O-ANNOUNCE-FIXES, Revision 3.10b item 3A, P-S3-10; the
+ * shape of rs12's B21 and rs13's P-S2-2). M5.50 adds `media_purpose`'s 'announcement-image' in its
+ * own bracket; M5.51 re-forms the shared owner CHECK with both no-owner purposes, adds the photo's
  * own CHECK, and gives `announcements` its photo and its own time.
  *
- * M5.91 is not replayed here: the test database is born from schema.sql, which already holds the
+ * M5.50 is not replayed here: the test database is born from schema.sql, which already holds the
  * value, so `ADD VALUE` fails (42710); Postgres has no `DROP VALUE` to undo it first; and the step's
  * own `BEGIN … COMMIT` would commit into the shared test database. rs12 met the same wall with
  * M5.43 and M5.44 and pinned their headers and their enums' order instead; (a) and (b) do the same.
- * The migration rehearsal runs M5.91 bare, as the runner does (P-S3-5).
+ * The migration rehearsal runs M5.50 bare, as the runner does (P-S3-5).
  *
- * M5.92 is replayed in one transaction rolled back:
+ * M5.51 is replayed in one transaction rolled back:
  *
- *   born from schema.sql (nothing later than M5.92 to undo) → a photo row, a post showing it and
- *   an Event post with its own time planted → M5.92's reverse, read from its header
+ *   born from schema.sql (nothing later than M5.51 to undo) → a photo row, a post showing it and
+ *   an Event post with its own time planted → M5.51's reverse, read from its header
  *   (`_stepReverse.ts`): the photo row gone, the posts kept, schema.sql's structure less the
  *   reverse's columns → there a no-owner photo row is refused, and the rows that can exist are
- *   written → M5.92's bytes, as production receives them: schema.sql's structure, born's
+ *   written → M5.51's bytes, as production receives them: schema.sql's structure, born's
  *   fingerprint (`scripts/db/fingerprint.sql`) and both tables' shapes, the rows standing →
  *   the reverse again: the base's fingerprint, object for object.
  *
@@ -57,13 +57,13 @@ registerFixtureHooks();
  * target whose `test/contracts/<group>-steps.test.ts` does not name its group
  * (`announce-branch/landing-s3/land-s3b.sh`). Its two file names are `_stepReverse.ts`'s.
  */
-const GROUP = 'rs91';
+const GROUP = 'rs15';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 const FINGERPRINT_PATH = path.join(REPO_ROOT, 'scripts', 'db', 'fingerprint.sql');
 
-/** M5.92's objects as the catalog prints them: the born form, one literal line each. */
+/** M5.51's objects as the catalog prints them: the born form, one literal line each. */
 const BORN_MEDIA = [
   "media_assets_announcement_image_check: CHECK (((purpose <> 'announcement-image'::media_purpose) OR ((created_by = 'staff'::sender_kind) AND (kind = 'image'::media_kind) AND (dog_id IS NULL) AND (report_id IS NULL) AND (class_meeting_id IS NULL))))",
   "media_assets_owner_purpose_check: CHECK (((owner_id IS NULL) = (purpose = ANY (ARRAY['class-week'::media_purpose, 'announcement-image'::media_purpose]))))",
@@ -134,7 +134,7 @@ function schemaStructure(): SchemaStructure {
   return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 }
 
-/** schema.sql's structure less the columns M5.92's reverse drops from `announcements`: the base M5.92 meets. */
+/** schema.sql's structure less the columns M5.51's reverse drops from `announcements`: the base M5.51 meets. */
 function baseStructure(dropped: readonly string[]): SchemaStructure {
   assert.notDeepEqual(dropped, [], "the reverse drops announcements' columns");
   const born = schemaStructure();
@@ -191,11 +191,11 @@ async function idsStanding(client: pg.Client, table: 'announcements' | 'media_as
 }
 
 test(
-  "P-S3-10 (a) M5.91 runs outside the runner's transaction, in its own bracket, adding its one value; M5.92 inside it, no directive, no census, its lock timeout on its own line; M5.92's header writes its reverse",
+  "P-S3-10 (a) M5.50 runs outside the runner's transaction, in its own bracket, adding its one value; M5.51 inside it, no directive, no census, its lock timeout on its own line; M5.51's header writes its reverse",
   () => {
-    const m591 = parseStep(RS91_M591, stepBytes(GROUP, RS91_M591));
+    const m591 = parseStep(RS15_M550, stepBytes(GROUP, RS15_M550));
     assert.ok(m591.ok, m591.ok ? '' : m591.reason);
-    assert.equal(m591.step.stepId, 'M5.91');
+    assert.equal(m591.step.stepId, 'M5.50');
     assert.deepEqual([...m591.step.directives], ['no-transaction']);
     const sql = m591.step.sql
       .split('\n')
@@ -204,23 +204,23 @@ test(
     assert.equal(
       sql,
       "BEGIN;\nALTER TYPE media_purpose ADD VALUE 'announcement-image';\nCOMMIT;",
-      'M5.91 adds its one value and nothing else',
+      'M5.50 adds its one value and nothing else',
     );
 
     // P-S3-9 (3): the rewritten header still parses, with no directive.
-    const m592 = parseStep(RS91_M592, stepBytes(GROUP, RS91_M592));
+    const m592 = parseStep(RS15_M551, stepBytes(GROUP, RS15_M551));
     assert.ok(m592.ok, m592.ok ? '' : m592.reason);
-    assert.equal(m592.step.stepId, 'M5.92');
+    assert.equal(m592.step.stepId, 'M5.51');
     assert.equal(m592.step.directives.size, 0);
     assert.deepEqual(m592.step.censusEmpty, []);
     assert.match(m592.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
 
-    assert.notEqual(headerReverse(GROUP, RS91_M592), '', "M5.92's header writes its reverse in the block form");
+    assert.notEqual(headerReverse(GROUP, RS15_M551), '', "M5.51's header writes its reverse in the block form");
   },
 );
 
 test(
-  "P-S3-10 (b) media_purpose's labels end ['class-week', 'announcement-image']: M5.91's value, appended after the first lander's",
+  "P-S3-10 (b) media_purpose's labels end ['class-week', 'announcement-image']: M5.50's value, appended after the first lander's",
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {
@@ -237,12 +237,12 @@ test(
 );
 
 test(
-  "P-S3-10 (c) M5.92 on the database it meets, in one rolled-back transaction: born is schema.sql's; its header's reverse deletes the photo row, keeps the posts and gives schema.sql's structure less its columns; there a no-owner photo is refused; M5.92's bytes give born's fingerprint and shapes, the rows standing; the reverse again gives the base",
+  "P-S3-10 (c) M5.51 on the database it meets, in one rolled-back transaction: born is schema.sql's; its header's reverse deletes the photo row, keeps the posts and gives schema.sql's structure less its columns; there a no-owner photo is refused; M5.51's bytes give born's fingerprint and shapes, the rows standing; the reverse again gives the base",
   SKIP_WHEN_NO_DB,
   async (t) => {
     const counts = await withCommittedPhoto(() =>
       inRolledBackTx(async (client) => {
-        // 1. Born: schema.sql's structure, nothing later than M5.92 to undo.
+        // 1. Born: schema.sql's structure, nothing later than M5.51 to undo.
         assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
         const born = await fingerprint(client);
         const bornAnnouncements = await tableShape(client, 'announcements');
@@ -271,7 +271,7 @@ test(
         ).rows[0]?.id as string;
         assert.ok((await photoRows(client)) >= 1, 'a photo row is planted');
 
-        const reverse = headerReverse(GROUP, RS91_M592);
+        const reverse = headerReverse(GROUP, RS15_M551);
         await client.query(reverse);
         assert.equal(await photoRows(client), 0, "the photo row is gone (the header's DELETE)");
         assert.deepEqual(await idsStanding(client, 'announcements', [general, event]), [general, event].sort(), 'both posts remain');
@@ -294,12 +294,12 @@ test(
           'the index, the foreign key and the starts CHECK are gone',
         );
 
-        // 3. The database M5.92 meets: a no-owner photo row is refused there, so none exists when M5.92 runs;
+        // 3. The database M5.51 meets: a no-owner photo row is refused there, so none exists when M5.51 runs;
         // the rows that can exist are written.
         assert.deepEqual(
           await refusedBy(client, PHOTO_AS_THE_ARM_WRITES_IT),
           { constraint: 'media_assets_owner_purpose_check', code: '23514' },
-          'a no-owner photo row before M5.92',
+          'a no-owner photo row before M5.51',
         );
         const week = (
           await client.query<{ id: string }>(
@@ -323,8 +323,8 @@ test(
           )
         ).rows[0]?.id as string;
 
-        // 4. M5.92's bytes, as production receives them.
-        await client.query(stepBytes(GROUP, RS91_M592).toString('utf8'));
+        // 4. M5.51's bytes, as production receives them.
+        await client.query(stepBytes(GROUP, RS15_M551).toString('utf8'));
         assert.deepEqual(await differencesFrom(client, schemaStructure()), [], "schema.sql's structure");
         assert.deepEqual(await fingerprint(client), born, 'the database as born from schema.sql, every object');
         assert.deepEqual(await tableShape(client, 'announcements'), bornAnnouncements, 'announcements as born');

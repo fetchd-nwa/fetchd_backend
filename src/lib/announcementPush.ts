@@ -41,7 +41,7 @@ import { URGENT_ANNOUNCEMENT_TRIGGER } from './pushPreferences.js';
  * Every instant here is the route's one clock reading (`now`), never Postgres's `now()`, and
  * `H` comes from the post's own `published_at`, which the Post stamped with that same reading.
  * The settings are read in the write's transaction: `notification_settings`' three quiet-hours
- * keys (read-only, `settingsRegistry.ts`). O-ANNOUNCE-FIXES S3 (her item 128, wire 9.3.0-pre.91;
+ * keys (read-only, `settingsRegistry.ts`). O-ANNOUNCE-FIXES S3 (her item 128, wire 9.3.0-pre.16;
  * design §4.1, §6.1): an Event post notifies like every other kind, events on or off;
  * `rpt.events_enabled_flag` no longer reaches the push (it still gates linking an event,
  * `routes/staffAnnouncements.ts`), and every answer's `events_off` is `false`, kept on the wire so

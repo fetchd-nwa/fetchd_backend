@@ -7,7 +7,7 @@ import pg from 'pg';
 import { parseStep } from '../../src/db/migrate.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
-import { RS91, RS91_M592, headerReverse, withCommittedPhoto } from './_stepReverse.js';
+import { RS15, RS15_M551, headerReverse, withCommittedPhoto } from './_stepReverse.js';
 
 /**
  * Item 110 Slice 2's three steps (wire 9.3.0-pre.11;
@@ -71,14 +71,14 @@ async function stepShape(client: pg.Client): Promise<string[]> {
 
 /**
  * The later step that changes what M5.45 made, undone first, so M5.45 is replayed onto the database
- * it met (the replay below compares against the shape M5.45 left): O-ANNOUNCE-FIXES S3's M5.92
- * (`migrations/rs91/`, DECISIONS 1518 (2), the second lander), by the Rev. its header writes, read
+ * it met (the replay below compares against the shape M5.45 left): O-ANNOUNCE-FIXES S3's M5.51
+ * (`migrations/rs15/`, DECISIONS 1518 (2), the second lander), by the Rev. its header writes, read
  * through `_stepReverse.ts` (Revision 3.10b item 3.2, P-S3-9): every announcement photo row deleted,
  * its two `announcements` columns gone, the shared owner CHECK back to `'class-week'` alone and S3's
- * own CHECK gone. M5.91's enum value has no reverse (the enum test below names it). M5.45's own
+ * own CHECK gone. M5.50's enum value has no reverse (the enum test below names it). M5.45's own
  * reverse is read the same way, so neither can drift from its file.
  */
-const LATER_REVERSE = headerReverse(RS91, RS91_M592);
+const LATER_REVERSE = headerReverse(RS15, RS15_M551);
 
 /**
  * A class row of Allison's at the puppy run's first week. The fixture has none, and the booking
@@ -140,7 +140,7 @@ test("B21: M5.43 and M5.44 run outside the runner's transaction, each in its own
 });
 
 test(
-  "B21: each new value is its enum's last, in the wire's order (media_purpose's then followed only by S3's M5.91 value); the mark's type is ('present', 'absent')",
+  "B21: each new value is its enum's last, in the wire's order (media_purpose's then followed only by S3's M5.50 value); the mark's type is ('present', 'absent')",
   SKIP_WHEN_NO_DB,
   async () => {
     await withClient(async (client) => {
@@ -152,7 +152,7 @@ test(
             [type],
           )
         ).rows.map((r) => r.label);
-      // O-ANNOUNCE-FIXES S3's M5.91 appended 'announcement-image' after it (migrations/rs91/).
+      // O-ANNOUNCE-FIXES S3's M5.50 appended 'announcement-image' after it (migrations/rs15/).
       const purposes = await labels('media_purpose');
       assert.deepEqual(purposes.slice(purposes.indexOf('class-week')), ['class-week', 'announcement-image']);
       assert.equal((await labels('notification_type')).at(-1), 'class-meeting-moved');
