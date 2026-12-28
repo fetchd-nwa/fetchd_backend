@@ -12,6 +12,31 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.17] — 2026-12-28
+
+ADDITIVE. O-REQ-EDIT-ORDER (`designs/req-edit-order.md`, Revision 3 with 3a to 3c and Note 3d; build DECISIONS 1271, 1304,
+1335, 1339, 1347-1375, 1691). Builds on 9.3.0-pre.16 (backend `1ed4c46`, landed). Label provisional: assigned by main Session
+12.95 (DECISIONS 1710); main confirms it at landing. A request carries the version it was read at, and every answer and edit
+can send it back; a lesson is booked only at the price the desk showed.
+
+- Added `PendingRequestWire.revision` (every request read and every request verb's answer). It moves when what a person
+  decides on moves (what she asked, the school's answer, the status: a move accepted and the clock's close included), equal
+  values included; bookkeeping (when she is told, the late mark) does not move it.
+- Added optional `revision` to `PatchRequestsRequest`, `PostStaffRequestsApproveRequest`, `PostStaffRequestsCounterRequest`,
+  `PostStaffRequestsDenyRequest`: another is 409 `stale_revision`. Omitted: no check. Checked after the clock: a request that
+  ran out still answers its 409 `conflict`.
+- Added optional `quoted_price_cents` to `PostStaffRequestsApproveRequest` and `PostStaffOwnerLessonsRequest`: another price
+  than the one the route would book is 409 `lesson_price_changed` (`LessonPriceChangedDetails`), nothing booked; omitted, no
+  check; refused 422 on a board-and-train or boarding approve.
+- Added `ApiErrorCode` `'stale_revision'` (409) and `RequestChangedDetails`; added `ApiErrorCode` `'lesson_price_changed'`
+  (409, after `'stale_revision'`) and `LessonPriceChangedDetails`; added `DatePassedDetails` (a passed date: 422 on a send, an
+  edit, a counter, an approve or a staff book; 409 on her yes).
+- `revision` alone, like `{}`, names nothing on `PATCH /requests/:id`: no suggestion cleared, no clock restarted.
+
+No route charges anything; a lesson's booked price, billed after it, is now checked against the price the desk showed.
+Migration `M5.52` in `migrations/rs16/` (one column, `pending_requests.revision`). The backend lands first, alone: its body
+schemas are strict, so a client sending a new key to an older backend is 400. Resync both clients; both clients need code.
+
 ## [9.3.0-pre.18] — 2026-12-28
 
 ADDITIVE. Her #132 (*"for staff portal we also need there to be numbers on the titles tab"*), plan one-off
@@ -1300,7 +1325,6 @@ the removal of the cancel window; P22's refunds; P26's walk-in; design 8.0.0's
 - Doc only: `BookingWire.date` is documented as the session's scheduled start, an ISO instant (it always
   was; the portal had read it as a calendar day). The order cancel's `session_checked_in` names every day
   the desk recorded, a turn-away and a *Didn't come* included.
-
 
 ## [5.0.0] — 2026-11-10
 
