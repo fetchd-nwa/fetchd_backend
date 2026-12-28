@@ -740,6 +740,8 @@ export const pendingRequests = pgTable("pending_requests", {
 	staffNote: text("staff_note"),
 	closedBy: text("closed_by").$type<'school' | 'family' | 'clock'>(),
 	noticeSeq: integer("notice_seq").default(0).notNull(),
+	// M5.52 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17): the request's version, moved by the repository's writers.
+	revision: integer("revision").default(0).notNull(),
 	// M5.47 (item 103, Slice 2; wire 9.3.0-pre.15): the request clock and "move my lesson".
 	// `waiting_since` is server-only.
 	replyBy: timestamp("reply_by", { withTimezone: true, mode: 'string' }),

@@ -1131,6 +1131,11 @@ CREATE TABLE pending_requests (
   closed_by                 text CONSTRAINT pending_requests_closed_by_check
                               CHECK (closed_by IN ('school', 'family', 'clock')),
   notice_seq                integer NOT NULL DEFAULT 0,
+  -- M5.52 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3): the request's
+  -- version. Every write of what a person decides on (what she asked, the school's answer, the
+  -- status) moves it, in the repository's writers; bookkeeping (`notice_seq`) does not.
+  revision                  integer NOT NULL DEFAULT 0
+                              CONSTRAINT pending_requests_revision_check CHECK (revision >= 0),
   -- #45: line 1 is the anchor: no part without it. Which other parts a place needs is the
   -- route's rule (`lib/lessonAddress.ts`), not the database's, so a product change there needs
   -- no migration step. A place is a private lesson's, with its setting. Named, so a database
