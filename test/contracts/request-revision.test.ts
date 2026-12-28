@@ -420,6 +420,7 @@ describe('B14: her edit restarts the 48 hours, and `revision` alone does not', (
   test('on a Board & Train the school set up, with no dates of hers, PATCH {revision} is 200, not 422', SKIP_WHEN_NO_DB, async () => {
     const setUp = await schoolSetsUp();
     assert.deepEqual(setUp.preferred_dates, []);
+    assert.equal(setUp.revision, 1);
     const same = rs.answered(await rs.editRequest(setUp.id, { revision: setUp.revision }));
     assert.deepEqual(same, setUp);
   });
