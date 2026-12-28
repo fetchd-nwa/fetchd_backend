@@ -243,6 +243,7 @@ async function bookStay(
     throw new ApiError(
       'conflict',
       `the approved drop-off of pending request ${row.id} has passed`,
+      { kind: 'date_passed', field: 'approved_dropoff_at', at: dropoffAt.toISOString() },
     );
   }
   const trainer = await assertStillServes(tx, row.id, row.approvedTrainerStaffId, 'board-and-train');
@@ -304,7 +305,11 @@ async function bookLesson(
   }
   const scheduledAt = pgTimestampToDate(row.approvedScheduledAt);
   if (scheduledAt.getTime() <= now.getTime()) {
-    throw new ApiError('conflict', 'This time has passed. Ask for other times, or withdraw.');
+    throw new ApiError('conflict', 'This time has passed. Ask for other times, or withdraw.', {
+      kind: 'date_passed',
+      field: 'approved_scheduled_at',
+      at: scheduledAt.toISOString(),
+    });
   }
   const trainer = await assertStillServes(tx, row.id, row.approvedTrainerStaffId, 'private-lesson');
   const dogIds = [dogs.lead, ...dogs.additional];

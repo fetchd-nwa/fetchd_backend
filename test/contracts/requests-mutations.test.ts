@@ -29,6 +29,7 @@ import {
   registerRequestServicesOn,
 } from './_harness.js';
 import { deliverQueuedNotices } from './_requestServices.js';
+import { FAMILY_A, TRAINER_A, lessonBody as staffLessonBody, postBoardTrain, postLesson, staffServiceApp } from './_staffServiceBook.js';
 import {
   DICKSON_APT_5,
   WILSON_PARK,
@@ -1393,3 +1394,184 @@ test(
     assert.equal('lesson_address' in body, false, res.body);
   },
 );
+
+// ──────────────────────────────────────────────────────────────────────────
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4, pins B7 and B9)
+// ──────────────────────────────────────────────────────────────────────────
+
+/** The error envelope of a refusal. */
+const errorOf = (res: { body: string }) =>
+  (JSON.parse(res.body) as { error: { code: string; message: string; details?: unknown } }).error;
+
+async function suggestLesson(id: string, payload: Record<string, unknown>) {
+  return requestsApp(FIXTURE_STAFF_PRINCIPAL).app.inject({
+    method: 'POST',
+    url: `/staff/requests/${id}/counter`,
+    headers: { 'idempotency-key': `pr-counter-${randomUUID()}` },
+    payload: {
+      scheduled_at: APPROVE_SCHEDULED_AT,
+      location: 'fayetteville',
+      trainer_staff_id: FIXTURE_IDS.staffRachelId,
+      ...payload,
+    },
+  });
+}
+
+/** The approve of one of her times, opened at revision 0, is 409 `stale_revision` and books nothing. */
+async function staleApproveBooksNothing(id: string, details: Record<string, unknown>): Promise<void> {
+  const bookingIds = async () =>
+    (await db.select({ id: bookingsTable.id }).from(bookingsTable)).map((b) => b.id).sort();
+  const before = await bookingIds();
+  const res = await approveRequest({
+    app: requestsApp(FIXTURE_STAFF_PRINCIPAL).app,
+    id,
+    idempotencyKey: `pr-stale-${randomUUID()}`,
+    payload: { ...LESSON_APPROVAL, revision: 0 },
+  });
+  assert.equal(res.statusCode, 409, res.body);
+  assert.deepEqual(errorOf(res), {
+    code: 'stale_revision',
+    message: 'This request changed after you opened it, so nothing was done. Read it again.',
+    details: { kind: 'request_changed', ...details },
+  });
+  assert.deepEqual(await bookingIds(), before, 'a stale approve booked');
+}
+
+test('edit order B7: she adds a note while the approve is open → 409 stale_revision, nothing booked', SKIP_WHEN_NO_DB, async () => {
+  const id = await seedSubmittedRequest({ category: 'private-lesson' });
+  const edit = await patchRequest({
+    app: requestsApp().app,
+    id,
+    idempotencyKey: `pr-note-${randomUUID()}`,
+    payload: { notes: { joint: 'Waffles lunges at bikes' } },
+  });
+  assert.equal(edit.statusCode, 200, edit.body);
+  await staleApproveBooksNothing(id, {
+    revision: (edit.json() as { revision: number }).revision,
+    status: 'submitted',
+  });
+});
+
+test('edit order B7 case 2: another desk suggests a time while the approve is open → stale_revision, not the state conflict', SKIP_WHEN_NO_DB, async () => {
+  const id = await seedSubmittedRequest({ category: 'private-lesson' });
+  const suggested = await suggestLesson(id, {});
+  assert.equal(suggested.statusCode, 200, suggested.body);
+  await staleApproveBooksNothing(id, { revision: 1, status: 'approved-awaiting-payment' });
+});
+
+/** Tue 19 May 2026, 11:55 AM Chicago, five minutes before the fixture clock, with its offset. */
+const JUST_PASSED = '2026-05-19T11:55:00-05:00';
+const JUST_PASSED_UTC = '2026-05-19T16:55:00.000Z';
+
+/** 422 `invalid_payload` + `DatePassedDetails`, whole. */
+function datePassed(
+  res: { statusCode: number; body: string },
+  message: string,
+  details: Record<string, unknown>,
+): void {
+  assert.equal(res.statusCode, 422, res.body);
+  assert.deepEqual(errorOf(res), {
+    code: 'invalid_payload',
+    message,
+    details: { kind: 'date_passed', ...details },
+  });
+}
+
+for (const [where, suggested] of [
+  ['on New', false],
+  ['on a suggestion (the Ask road)', true],
+] as const) {
+  test(`edit order B9: her PATCH with a passed time names which, ${where}`, SKIP_WHEN_NO_DB, async () => {
+    const id = await seedSubmittedRequest({ category: 'private-lesson' });
+    if (suggested) assert.equal((await suggestLesson(id, {})).statusCode, 200);
+    for (const [index, dates] of [
+      [0, [JUST_PASSED, PREFERRED_1, PREFERRED_2]],
+      [2, [PREFERRED_1, PREFERRED_2, JUST_PASSED]],
+    ] as const) {
+      const res = await patchRequest({
+        app: requestsApp().app,
+        id,
+        idempotencyKey: `pr-passed-${randomUUID()}`,
+        payload: { preferred_dates: dates },
+      });
+      datePassed(res, `preferred_dates entry ${JUST_PASSED} is in the past`, {
+        field: 'preferred_dates',
+        index,
+        at: JUST_PASSED_UTC,
+      });
+    }
+  });
+}
+
+test('edit order B9: her send, the suggestion and the approve carry the passed date too', SKIP_WHEN_NO_DB, async () => {
+  await clearOpenRequestsForDogs([FIXTURE_IDS.dog1Id]);
+  datePassed(
+    await postRequest({
+      app: requestsApp().app,
+      idempotencyKey: `pr-send-passed-${randomUUID()}`,
+      payload: {
+        category: 'private-lesson',
+        lead_dog_id: FIXTURE_IDS.dog1Id,
+        preferred_dates: [PREFERRED_1, JUST_PASSED],
+      },
+    }),
+    `preferred_dates entry ${JUST_PASSED} is in the past`,
+    { field: 'preferred_dates', index: 1, at: JUST_PASSED_UTC },
+  );
+
+  const lesson = await seedSubmittedRequest({ category: 'private-lesson' });
+  datePassed(
+    await suggestLesson(lesson, { scheduled_at: JUST_PASSED }),
+    `scheduled_at ${JUST_PASSED} is in the past`,
+    { field: 'scheduled_at', at: JUST_PASSED_UTC },
+  );
+  // Her own first time and start, passed since she sent them.
+  const stay = await seedSubmittedRequest({ category: 'board-and-train', lengthWeeks: 2 });
+  await db
+    .update(pendingRequestPreferredDatesTable)
+    .set({ preferredAt: JUST_PASSED_UTC })
+    .where(
+      and(
+        inArray(pendingRequestPreferredDatesTable.requestId, [lesson, stay]),
+        eq(pendingRequestPreferredDatesTable.ordinal, 1),
+      ),
+    );
+  for (const [id, field, payload] of [
+    [lesson, 'scheduled_at', { ...LESSON_APPROVAL, scheduled_at: JUST_PASSED }],
+    [
+      stay,
+      'dropoff_at',
+      { dropoff_at: JUST_PASSED, pickup_at: APPROVE_PICKUP_AT, trainer_staff_id: FIXTURE_IDS.staffRachelId },
+    ],
+  ] as const) {
+    datePassed(
+      await approveRequest({
+        app: requestsApp(FIXTURE_STAFF_PRINCIPAL).app,
+        id,
+        idempotencyKey: `pr-approve-passed-${randomUUID()}`,
+        payload,
+      }),
+      `${field} ${JUST_PASSED_UTC} has already passed; approve a time still ahead`,
+      { field, at: JUST_PASSED_UTC },
+    );
+  }
+});
+
+test('edit order B9: the two staff books carry it too: a drop-off, and a lesson, five minutes gone', SKIP_WHEN_NO_DB, async () => {
+  const { app } = staffServiceApp();
+  datePassed(
+    await postBoardTrain(app, FAMILY_A, {
+      dog_id: FIXTURE_IDS.dog1Id,
+      dropoff_at: JUST_PASSED,
+      pickup_at: APPROVE_PICKUP_AT,
+      trainer_staff_id: TRAINER_A,
+    }),
+    `dropoff_at ${JUST_PASSED} is in the past`,
+    { field: 'dropoff_at', at: JUST_PASSED_UTC },
+  );
+  datePassed(
+    await postLesson(app, FAMILY_A, staffLessonBody({ scheduled_at: JUST_PASSED })),
+    `scheduled_at ${JUST_PASSED} is in the past`,
+    { field: 'scheduled_at', at: JUST_PASSED_UTC },
+  );
+});

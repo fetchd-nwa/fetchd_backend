@@ -875,3 +875,43 @@ describe('her yes to a suggested lesson, through the shared core', () => {
     assert.equal(row?.bookedByStaffId, null);
   });
 });
+
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4 B10). An ordinary lesson's
+// suggestion sets no clock, so her late yes meets the passed time and not the ran-out 409.
+describe('edit order B10: her yes to a start that has passed names it', () => {
+  const envelope = (res: { body: string }) =>
+    (JSON.parse(res.body) as { error: Record<string, unknown> }).error;
+
+  test('a lesson: approved_scheduled_at, in the same words', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    const late = ownerApp(() => new Date(Date.parse(SUGGESTED_TIME) + 60_000));
+    const res = await confirm(id, { app: late, payload: { countered_at } });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.deepEqual(envelope(res), {
+      code: 'conflict',
+      message: 'This time has passed. Ask for other times, or withdraw.',
+      details: { kind: 'date_passed', field: 'approved_scheduled_at', at: SUGGESTED_TIME },
+    });
+  });
+
+  test('a Board & Train: approved_dropoff_at, in the same words', SKIP_WHEN_NO_DB, async () => {
+    const id = await approvedBoardTrain();
+    const late = ownerApp(() => new Date(Date.parse(BT_STARTS[0]) + 60_000));
+    const res = await confirm(id, { app: late });
+    assert.equal(res.statusCode, 409, res.body);
+    assert.deepEqual(envelope(res), {
+      code: 'conflict',
+      message: `the approved drop-off of pending request ${id} has passed`,
+      details: { kind: 'date_passed', field: 'approved_dropoff_at', at: BT_STARTS[0] },
+    });
+  });
+
+  test('a trainer who no longer teaches is still a 409 with no details', SKIP_WHEN_NO_DB, async () => {
+    const { id, countered_at } = await suggestedLesson();
+    await withStaff(FIXTURE_IDS.staffRachelId, { lessonPriceCents: null }, async () => {
+      const res = await confirm(id, { payload: { countered_at } });
+      refused(res, 409, 'conflict');
+      assert.equal('details' in envelope(res), false, res.body);
+    });
+  });
+});

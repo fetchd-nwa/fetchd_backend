@@ -712,7 +712,11 @@ async function assertOneOfHerTimes(
     refuse(`${key} must be one of the family's preferred_dates`);
   }
   if (at.getTime() <= now.getTime()) {
-    refuse(`${key} ${at.toISOString()} has already passed; approve a time still ahead`);
+    throw new ApiError(
+      'invalid_payload',
+      `${key} ${at.toISOString()} has already passed; approve a time still ahead`,
+      { kind: 'date_passed', field: key, at: at.toISOString() },
+    );
   }
 }
 
