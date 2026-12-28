@@ -23,6 +23,7 @@ import type { Tx } from '../db/tx.js';
 import { boardTrainPriceCentsForLengthWeeks } from '../lib/boardTrainPricing.js';
 import { ApiError } from '../lib/errors.js';
 import { assertNotRanOut, stampOnMoveSuggestion } from '../lib/requestClock.js';
+import { assertOpenedOn } from '../lib/requestRevision.js';
 import { isGone, moveBookingInTx, moveGone } from '../lib/moveBooking.js';
 import {
   NO_LESSON_ADDRESS,
@@ -164,6 +165,8 @@ const approveBodySchema = z
     trainer_staff_id: uuidId().optional(),
     dropoff_at: isoDateTimeSchema.optional(),
     duration_minutes: z.number().int().min(15).max(240).optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    revision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -188,6 +191,8 @@ const counterBodySchema = z
     pickup_at: isoDateTimeSchema.optional(),
     trainer_staff_id: uuidId().optional(),
     notes: z.string().max(2000).optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    revision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -200,7 +205,13 @@ export type PostStaffRequestsCounterBodyConformance = Expect<
 
 /** `reason` is kept as the request's `staff_note` and told to the family (9.3.0-pre.3; it was
  *  dropped before: DISCREPANCIES NOTE-5). */
-const denyBodySchema = z.object({ reason: z.string().max(500).optional() }).strict();
+const denyBodySchema = z
+  .object({
+    reason: z.string().max(500).optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    revision: z.number().int().nonnegative().optional(),
+  })
+  .strict();
 
 /** §5.1.3 pin. */
 export type PostStaffRequestsDenyBodyConformance = Expect<
@@ -278,6 +289,8 @@ export function registerStaffRequestsRoute(
           // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
           const now = nowFactory();
           assertNotRanOut(row, now);
+          // O-REQ-EDIT-ORDER: changed since the desk opened it (409 `stale_revision`).
+          assertOpenedOn(row, body.revision);
           if (row.status !== 'submitted') {
             throw new ApiError(
               'conflict',
@@ -449,6 +462,8 @@ export function registerStaffRequestsRoute(
           // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
           const now = nowFactory();
           assertNotRanOut(row, now);
+          // O-REQ-EDIT-ORDER: changed since the desk opened it (409 `stale_revision`).
+          assertOpenedOn(row, body.revision);
           if (row.status !== 'submitted' && row.status !== 'approved-awaiting-payment') {
             throw new ApiError(
               'conflict',
@@ -587,6 +602,8 @@ export function registerStaffRequestsRoute(
           // Item 103 Slice 2: one past its `reply_by` ran out, ticked or not (409).
           const now = nowFactory();
           assertNotRanOut(row, now);
+          // O-REQ-EDIT-ORDER: changed since the desk opened it (409 `stale_revision`).
+          assertOpenedOn(row, body.revision);
           const takeBack = row.status === 'approved-awaiting-payment';
           if (row.status !== 'submitted' && !takeBack) {
             throw new ApiError(

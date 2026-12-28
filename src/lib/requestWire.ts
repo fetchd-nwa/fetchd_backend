@@ -98,6 +98,8 @@ export interface PendingRequestRowForWire extends LessonAddressColumns {
   lapsedAt: string | null;
   reschedulesBookingId: string | null;
   movePriceCents: number | null;
+  // M5.52 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17): the request's version.
+  revision: number;
 }
 
 /** Lead + additional dog ids for one request, sorted for snapshot stability. */
@@ -153,6 +155,7 @@ export function toRequestWire(
     preferred_dates: preferredDates,
     focus: buildFocus(row),
     status: standing.status,
+    revision: row.revision,
   };
   if (dogIds.additional.length > 0) wire.additional_dog_ids = dogIds.additional;
   const notes = buildNotes(row);

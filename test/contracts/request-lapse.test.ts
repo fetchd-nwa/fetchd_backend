@@ -347,3 +347,70 @@ describe('B8: the staff read of a lapsed, unticked request carries no address', 
     assert.equal(row?.status, 'submitted', 'unticked');
   });
 });
+
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3 §4 B13 and B17): the clock
+// is asked before the `revision` a verb was opened on, so a request that ran out says so in one
+// sentence, before the tick and after it. The design's Mon Dec 28, 9:00 AM is the fixture clock here.
+const stale = (id: string, verb: 'deny' | 'counter', now: Date, body: Record<string, unknown>) =>
+  rs.post(rs.staffApp(clock(now)), `/staff/requests/${id}/${verb}`, body);
+
+/** 409 `conflict`, in the clock's words, with no details. */
+function ranOut(res: Res, words: string): void {
+  assert.equal(res.statusCode, 409, res.body);
+  assert.deepEqual(error(res), { code: 'conflict', message: words });
+}
+
+describe('edit order B13: a stale decline of a request that ran out', () => {
+  test('the same ran-out 409 before the tick and after it; the tick moves revision to 1; no notice by either decline', SKIP_WHEN_NO_DB, async () => {
+    const sent = await sendLesson();
+    assert.equal(sent.revision, 0);
+    const late = at(REPLY_BY, 30_000);
+    ranOut(await stale(sent.id, 'deny', late, { revision: 0 }), RAN_OUT);
+    assert.deepEqual(await queued(sent.id), []);
+
+    assert.deepEqual(await tick(late), { scanned: 1, lapsed: 1, movesClosed: 0 });
+    const read = await staffRead(sent.id, late);
+    assert.deepEqual([read?.revision, read?.status, read?.closed_by], [1, 'cancelled', 'clock']);
+    const told = await queued(sent.id);
+    assert.deepEqual(told.map((r) => r.type), ['request-expired'], "the tick's own notice");
+
+    ranOut(await stale(sent.id, 'deny', late, { revision: 0 }), RAN_OUT);
+    assert.deepEqual(await queued(sent.id), told, 'a decline queued a notice');
+  });
+});
+
+describe('edit order B17: a suggestion on a move that runs out', () => {
+  test("the desk's change and her yes both read the ran-out 409; after the tick the change still does, at revision 2", SKIP_WHEN_NO_DB, async () => {
+    const lessonId = await rs.plantBooking({
+      category: 'private-lesson',
+      dogIds: [FIXTURE_IDS.dog1Id],
+      scheduledAt: '2026-06-10T20:00:00.000Z',
+    });
+    const move = await sendLesson(T0, { focus: undefined, reschedules_booking_id: lessonId });
+    const terms = {
+      scheduled_at: '2026-05-20T15:00:00.000Z',
+      location: 'fayetteville',
+      trainer_staff_id: FIXTURE_IDS.staffRachelId,
+    };
+    const suggested = rs.answered(
+      await stale(move.id, 'counter', at(T0, HOUR), { ...terms, revision: 0 }),
+    );
+    assert.equal(suggested.revision, 1);
+    assert.equal(suggested.reply_by, terms.scheduled_at);
+
+    const late = at(new Date(terms.scheduled_at), 30_000);
+    const words = 'This request ran out at Wed May 20, 10:00 AM and is closed.';
+    const change = { ...terms, scheduled_at: rs.SUGGESTED_TIME, revision: 1 };
+    ranOut(await stale(move.id, 'counter', late, change), words);
+    ranOut(
+      await rs.confirm(move.id, {
+        app: rs.ownerApp(clock(late)),
+        payload: { countered_at: suggested.countered_at },
+      }),
+      words,
+    );
+    assert.deepEqual(await tick(late), { scanned: 1, lapsed: 1, movesClosed: 0 });
+    assert.equal((await staffRead(move.id, late))?.revision, 2);
+    ranOut(await stale(move.id, 'counter', late, change), words);
+  });
+});

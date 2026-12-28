@@ -927,6 +927,120 @@ describe('two real connections: the accept against her cancel', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3 §4 B15 and B16, 3b
+// §4.2): a verb names the `revision` the move had when it was opened. The design's Mon Dec 28,
+// 10:00 AM is the fixture clock here, and its Wednesday 3:00 PM lesson is Wed Jun 10, 3:00 PM.
+// ---------------------------------------------------------------------------------------------
+
+/** 409 `stale_revision`, whole: its words and where the request stands now. */
+function changed(res: Res, details: Record<string, unknown>): void {
+  assert.equal(res.statusCode, 409, res.body);
+  assert.deepEqual(error(res), {
+    code: 'stale_revision',
+    message: 'This request changed after you opened it, so nothing was done. Read it again.',
+    details: { kind: 'request_changed', ...details },
+  });
+}
+
+/** The desk's Decline of a request opened at `revision`. */
+const denyOpenedOn = (id: string, revision: number, now: Date = T0) =>
+  rs.post(rs.staffApp(clock(now)), `/staff/requests/${id}/deny`, { revision });
+
+/** The lesson cancelled while the move stays open, as a cancel that skipped a held move leaves it. */
+async function lessonGoneUnder(lessonId: string): Promise<void> {
+  await db
+    .update(bookings)
+    .set({ status: 'cancelled', cancelledBy: 'owner', cancelledAt: T0.toISOString() })
+    .where(eq(bookings.id, lessonId));
+}
+
+describe('edit order B15: a move accepted while another desk has it open (money)', () => {
+  test('Rachel accepts, and Shanthi\'s decline, already waiting on another connection, is stale_revision converted; $0 moved', SKIP_WHEN_NO_DB, async () => {
+    const lessonId = await plantLesson();
+    const move = await sentMove(lessonId);
+    assert.equal(move.revision, 0);
+    await rs.movesNothing(async () => {
+      // Both verbs are in flight at once, each on its own connection, queued on the request's row
+      // in the order they came: a third connection holds the row until both wait on it.
+      const held = await rs.holdRequestLock(move.id);
+      const accept = rs.approveLesson(move.id, { revision: 0 }).then((r) => r);
+      let decline: Promise<Res> | undefined;
+      try {
+        await rs.blockedOrAnswered(1, accept);
+        decline = denyOpenedOn(move.id, 0).then((r) => r);
+        await rs.blockedOrAnswered(2, decline);
+        assert.equal((await rs.lockWaits()).length, 2, 'the two verbs were not in flight together');
+      } finally {
+        await held.release();
+      }
+      const accepted = rs.answered(await accept);
+      assert.equal(accepted.status, 'converted');
+      assert.equal(accepted.revision, 1);
+      changed(await decline, { revision: 1, status: 'converted' });
+    });
+    const b2 = await movedTo(lessonId);
+    assert.equal(b2.quotedPriceCents, 15000);
+    assert.deepEqual((await liveLessons()).map((b) => b.id), [b2.id]);
+    assert.deepEqual((await queued(move.id)).map((r) => r.type), ['booking-confirmed'], 'no decline was told');
+  });
+});
+
+describe('edit order B16: a move closed because its lesson went', () => {
+  test("case 1: her cancel closed it: the approve opened before is stale_revision, cancelled by the family, and books nothing", SKIP_WHEN_NO_DB, async () => {
+    const lessonId = await plantLesson();
+    const move = await sentMove(lessonId);
+    assert.equal((await herCancel(lessonId)).statusCode, 200);
+    const row = await rs.requestRow(move.id);
+    assert.deepEqual([row?.status, row?.closedBy, row?.revision], ['cancelled', 'family', 1]);
+    assert.deepEqual(await queued(move.id), []);
+    changed(await rs.approveLesson(move.id, { revision: 0 }), {
+      revision: 1,
+      status: 'cancelled',
+      closed_by: 'family',
+    });
+    assert.deepEqual(await liveLessons(), []);
+  });
+
+  test('case 2: the move still open: the approve is the lesson-gone 409, the decline closes it at revision 1, no notice', SKIP_WHEN_NO_DB, async () => {
+    const lessonId = await plantLesson();
+    const move = await sentMove(lessonId);
+    await lessonGoneUnder(lessonId);
+    const approve = await rs.approveLesson(move.id, { revision: 0 });
+    refused(approve, 409, 'conflict', 'The lesson this would move was cancelled.');
+    assert.deepEqual(error(approve).details, {
+      kind: 'conflict',
+      reason: 'moved_booking_gone',
+      booking_id: lessonId,
+    });
+    assert.equal((await staffRead(move.id)).revision, 0);
+    const denied = rs.answered(await denyOpenedOn(move.id, 0));
+    assert.equal(denied.closed_by, 'family');
+    assert.equal(denied.revision, 1);
+    assert.equal((await staffRead(move.id)).revision, 1);
+    assert.deepEqual(await queued(move.id), []);
+  });
+
+  test('case 3: past its reply_by it ran out until the worker closes it, and is stale_revision after', SKIP_WHEN_NO_DB, async () => {
+    const lessonId = await plantLesson();
+    const move = await sentMove(lessonId);
+    const replyBy = new Date(move.reply_by ?? '');
+    assert.equal(replyBy.toISOString(), at(T0, 48 * HOUR).toISOString());
+    await lessonGoneUnder(lessonId);
+    const late = at(replyBy, 20_000);
+    const before = await denyOpenedOn(move.id, 0, late);
+    refused(before, 409, 'conflict', 'This request ran out at Thu May 21, 12:00 PM and is closed.');
+    assert.equal('details' in error(before), false, before.body);
+    assert.deepEqual(await tick(late), { scanned: 1, lapsed: 0, movesClosed: 1 });
+    changed(await denyOpenedOn(move.id, 0, late), {
+      revision: 1,
+      status: 'cancelled',
+      closed_by: 'family',
+    });
+    assert.deepEqual(await queued(move.id), []);
+  });
+});
+
 describe('B21: the lapse pass never waits on a lesson (Fable L3)', () => {
   test('a held lesson: the tick returns within 2 s with Lola\'s lapse only; the next tick lapses the move with row 14', SKIP_WHEN_NO_DB, async () => {
     const lessonId = await plantLesson();

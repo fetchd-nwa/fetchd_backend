@@ -31,6 +31,7 @@ import { isGone, moveGone } from '../lib/moveBooking.js';
 import { pgTimestampToDate } from '../lib/pgTimestamp.js';
 import { assertNotRanOut, stampOnHerWrite } from '../lib/requestClock.js';
 import { requireOwner } from '../lib/principalNarrows.js';
+import { assertOpenedOn, namesAnEdit } from '../lib/requestRevision.js';
 import {
   BOARD_TRAIN_WEEKS,
   isRequestService,
@@ -193,6 +194,8 @@ const patchRequestBodySchema = z
     category: z.unknown().optional(),
     lead_dog_id: z.unknown().optional(),
     additional_dog_ids: z.unknown().optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's as she read it. It names no edit.
+    revision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -508,7 +511,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           //    approval of her own dates among them, are observable but immutable from her side.
           //    Item 103 Slice 2: read at the standing; one past its `reply_by` ran out (409).
           const now = nowFactory();
+          //     Then O-REQ-EDIT-ORDER: a request that changed since she read it is `stale_revision`.
           const standing = assertNotRanOut(row, now);
+          assertOpenedOn(row, body.revision);
           const suggested = standing.status === 'approved-awaiting-payment' && row.counteredAt !== null;
           if (standing.status !== 'submitted' && !suggested) {
             throw new ApiError(
@@ -525,9 +530,9 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
           // 2a. A request the school set up holds no dates of hers (item 85 part 2;
           //     designs/o-staff-book-2.md §2.4). Her edit clears the school's dates (2e), so an
           //     edit that names anything must bring hers: else a 'submitted' request with no
-          //     date at all, which staff could not approve. `{}` names nothing and passes.
+          //     date at all, which staff could not approve. `{}` and `{revision}` name nothing and pass.
           if (
-            Object.keys(body).length > 0 &&
+            namesAnEdit(body) &&
             parsed.preferredDates === undefined &&
             (await requestsRepository.findPreferredDatesByRequestIds([id], tx)).length === 0
           ) {
@@ -583,17 +588,17 @@ export function registerRequestsRoute(app: FastifyInstance, opts: RequestsRouteO
 
           // 2e. Her edit answers the suggestion: it goes, with its notice if the tick has not
           //     sent it, and the request waits for the school again. `{}` names nothing (her app's
-          //     Resubmit with nothing changed, #45), so it answers nothing: the suggestion waits.
-          if (suggested && Object.keys(body).length > 0) {
+          //     Resubmit with nothing changed, #45), nor does `{revision}`: the suggestion waits.
+          if (suggested && namesAnEdit(body)) {
             await requestsRepository.clearCounter(tx, id);
             await cancelApprovalNotice(tx, id);
           }
 
           // 2f. Item 103 Slice 2 (R5.1.5 rows 3, 5): an edit that names anything leaves the row
-          //     'submitted' (2e) and restamps the clock for its kind; `PATCH {}` stamps nothing,
-          //     in either status (Fable M1).
+          //     'submitted' (2e) and restamps the clock for its kind; `PATCH {}` and
+          //     `PATCH {revision}` stamp nothing, in either status (Fable M1).
           const clock =
-            Object.keys(body).length > 0
+            namesAnEdit(body)
               ? stampOnHerWrite({
                   kind:
                     row.reschedulesBookingId !== null

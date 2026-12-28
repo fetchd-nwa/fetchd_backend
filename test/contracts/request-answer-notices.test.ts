@@ -490,3 +490,24 @@ describe('every answer reaches her (R3.1)', () => {
     assert.deepEqual(await keysAndStatuses(id), [['1', 'cancelled']]);
   });
 });
+
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4 B6). Without `revision` the same
+// road pushes twice: "2. suggest, then suggest again" above.
+describe('edit order B6: one suggestion, reopened without a re-read, buzzes her once', () => {
+  test('her edit outdates the first send; the second lands and is pushed; the reopened one is 409; one push in all', SKIP_WHEN_NO_DB, async () => {
+    const token = await herPhone();
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const edited = rs.answered(await rs.editRequest(id, { preferred_dates: [rs.LESSON_TIMES[1]] }));
+    const stale = async (revision: number): Promise<void> => {
+      const res = await rs.counterLesson(id, { revision });
+      assert.equal(res.statusCode, 409, res.body);
+      assert.equal(rs.errorCode(res), 'stale_revision', res.body);
+    };
+    await stale(0);
+    rs.answered(await rs.counterLesson(id, { revision: edited.revision }));
+    const pushes = await tick(token);
+    await stale(edited.revision);
+    pushes.push(...(await tick(token)));
+    assert.deepEqual(pushes.map((p) => p.title), ['New time suggested']);
+  });
+});

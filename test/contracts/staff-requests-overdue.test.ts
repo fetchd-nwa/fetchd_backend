@@ -199,3 +199,26 @@ describe('B23: the staff Board & Train entry stamps no clock (Fable N3)', () => 
     assert.equal(new Date(edited?.waitingSince ?? '').toISOString(), edit.toISOString());
   });
 });
+
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3 §4, guard G4): the late
+// mark is read, never written, so it moves no request and refuses no answer.
+describe('edit order G4 (guard): the late mark moves nothing', () => {
+  test('the staff read carries one revision either side of the mark, and an approve opened before it books after it', SKIP_WHEN_NO_DB, async () => {
+    const sent = await sendLesson();
+    const readAt = async (now: Date) => (await staffList(now)).find((r) => r.id === sent.id);
+    const opened = await readAt(at(T0, 12 * HOUR - 5 * MINUTE));
+    const before = await readAt(at(T0, 12 * HOUR - MINUTE));
+    const late = await readAt(at(T0, 12 * HOUR + MINUTE));
+    assert.equal(before?.overdue, undefined);
+    assert.deepEqual(late?.overdue, { kind: 'waited', hours: 12 });
+    assert.deepEqual([opened?.revision, before?.revision, late?.revision], [0, 0, 0]);
+    const booked = rs.answered(
+      await rs.approveLesson(
+        sent.id,
+        { revision: opened?.revision },
+        { app: rs.staffApp(clock(at(T0, 12 * HOUR + MINUTE))) },
+      ),
+    );
+    assert.equal(booked.status, 'converted');
+  });
+});

@@ -117,7 +117,17 @@ const PENDING_REQUEST_PROJECTION = {
   lapsedAt: pendingRequests.lapsedAt,
   reschedulesBookingId: pendingRequests.reschedulesBookingId,
   movePriceCents: pendingRequests.movePriceCents,
+  // M5.52 (O-REQ-EDIT-ORDER): the request's version, on every read.
+  revision: pendingRequests.revision,
 } as const;
+
+/**
+ * What a write of a request sets `revision` to (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17). **The rule:
+ * `revision` moves when what a person decides on moves: what she asked, the school's answer, or the
+ * status; bookkeeping no reader decides on does not.** So every writer below spreads this but
+ * `create` (0, the column's default) and `bumpNoticeSeq` (when she is told). A new writer follows it.
+ */
+const MOVED = { revision: sql`${pendingRequests.revision} + 1` };
 
 const PENDING_REQUEST_FULL_PROJECTION = {
   ...PENDING_REQUEST_PROJECTION,
@@ -477,7 +487,7 @@ export const requestsRepository = {
     if (Object.keys(cleaned).length === 0) return;
     await tx
       .update(pendingRequests)
-      .set(cleaned)
+      .set({ ...cleaned, ...MOVED })
       .where(and(eq(pendingRequests.id, id), live(pendingRequests)));
   },
 
@@ -527,6 +537,9 @@ export const requestsRepository = {
           live(pendingRequestPreferredDates),
         ),
       );
+    // Her times are what the school decides on, and they live in the child rows, so this writer
+    // moves the parent itself: no route has to remember to.
+    await tx.update(pendingRequests).set(MOVED).where(eq(pendingRequests.id, requestId));
   },
 
   /**
@@ -546,6 +559,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'converted',
         ...(args.keepApprovedAt === true ? {} : { approvedAt: sql`now()` }),
         approvedByStaffId: args.approvedByStaffId,
@@ -578,6 +592,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'approved-awaiting-payment',
         counteredAt: args.counteredAt?.toISOString() ?? null,
         approvedAt: sql`now()`,
@@ -629,6 +644,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'approved-awaiting-payment',
         counteredAt: args.counteredAt.toISOString(),
         replyBy: args.replyBy?.toISOString() ?? null,
@@ -659,6 +675,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'submitted',
         counteredAt: null,
         approvedAt: null,
@@ -711,6 +728,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'cancelled',
         closedBy: args.closedBy,
         ...(args.closedBy === 'school'
@@ -733,7 +751,7 @@ export const requestsRepository = {
   async markLapsed(tx: Tx, id: string): Promise<void> {
     await tx
       .update(pendingRequests)
-      .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+      .set({ ...MOVED, status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
       .where(eq(pendingRequests.id, id));
   },
 
@@ -745,7 +763,7 @@ export const requestsRepository = {
   async closeOrphanMove(tx: Tx, id: string, args: { closedBy: 'family' | 'school' }): Promise<void> {
     await tx
       .update(pendingRequests)
-      .set({ status: 'cancelled', closedBy: args.closedBy })
+      .set({ ...MOVED, status: 'cancelled', closedBy: args.closedBy })
       .where(eq(pendingRequests.id, id));
     await cancelApprovalNotice(tx, id);
   },
@@ -776,7 +794,7 @@ export const requestsRepository = {
     for (const { id } of expired) {
       await tx
         .update(pendingRequests)
-        .set({ status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
+        .set({ ...MOVED, status: 'cancelled', closedBy: 'clock', lapsedAt: sql`${pendingRequests.replyBy}` })
         .where(eq(pendingRequests.id, id));
       await cancelApprovalNotice(tx, id);
     }
@@ -795,6 +813,7 @@ export const requestsRepository = {
     await tx
       .update(pendingRequests)
       .set({
+        ...MOVED,
         status: 'cancelled',
         closedBy: args.closedBy,
         approvedAt: sql`now()`,

@@ -471,3 +471,78 @@ describe('when a request takes no suggestion', () => {
     assert.equal(row?.status, 'approved-awaiting-payment');
   });
 });
+
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4, pins B3, B4, B5 and B8): a verb or
+// an edit names the `revision` the request had when it was opened, and another is 409. The design's
+// Amber suggests Sat 12 Dec 11:00; here Rachel's time is Fri 5 Jun 16:00, not one of hers either.
+describe('edit order: answered on the request as it was read', () => {
+  const READ_AGAIN =
+    'This request changed after you opened it, so nothing was done. Read it again.';
+
+  /** 409 `stale_revision`, whole, with the row as it was. */
+  async function changed(
+    id: string,
+    road: () => Promise<Res>,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    const before = await rs.requestRow(id);
+    const told = await rs.answersTold(id);
+    const res = await rs.movesNothing(road);
+    assert.equal(res.statusCode, 409, res.body);
+    assert.deepEqual(error(res), {
+      code: 'stale_revision',
+      message: READ_AGAIN,
+      details: { kind: 'request_changed', ...details },
+    });
+    assert.deepEqual(await rs.requestRow(id), before, 'the refusal wrote on the request');
+    assert.deepEqual(await rs.answersTold(id), told, 'the refusal told her something');
+  }
+
+  test('B3: her PATCH of revision alone names nothing: the suggestion, its countered_at and its notice stand', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const suggested = rs.answered(await rs.counterLesson(id, { revision: 0 }));
+    const before = await rs.requestRow(id);
+    const same = rs.answered(await rs.editRequest(id, { revision: suggested.revision }));
+    assert.deepEqual(same, suggested);
+    assert.deepEqual(await rs.requestRow(id), before);
+    assert.deepEqual((await rs.answersTold(id)).map((r) => r.status), ['pending']);
+  });
+
+  test("B4: a decline opened on New meets a suggestion sent since: 409, the suggestion still waits, no decline is told", SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    rs.answered(await rs.counterLesson(id, { revision: 0 }, { app: rs.staffApp(undefined, rs.AMBER) }));
+    await changed(
+      id,
+      () => rs.post(rs.staffApp(), `/staff/requests/${id}/deny`, { revision: 0, reason: 'Fully booked then' }),
+      { revision: 1, status: 'approved-awaiting-payment' },
+    );
+  });
+
+  test('B5: two suggestions opened on the same revision: the first is stored, the second 409; one notice', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const first = rs.answered(
+      await rs.counterLesson(id, { revision: 0 }, { app: rs.staffApp(undefined, rs.AMBER) }),
+    );
+    await changed(id, () => rs.counterLesson(id, { revision: 0, scheduled_at: '2026-06-04T21:00:00.000Z' }), {
+      revision: 1,
+      status: 'approved-awaiting-payment',
+    });
+    const row = await rs.requestRow(id);
+    assert.equal(new Date(row?.approvedScheduledAt ?? '').toISOString(), first.approved_scheduled_at);
+    assert.equal((await rs.answersTold(id)).length, 1);
+  });
+
+  test('B8: her save landed unheard, a suggestion followed: her retried save is 409, and the suggestion and its notice survive', SKIP_WHEN_NO_DB, async () => {
+    const id = await rs.plantRequest({ category: 'private-lesson' });
+    const save = { revision: 0, preferred_dates: [rs.LESSON_TIMES[2]] };
+    const saved = rs.answered(await rs.editRequest(id, save));
+    const suggested = rs.answered(await rs.counterLesson(id, { revision: saved.revision }));
+    await changed(id, () => rs.editRequest(id, save), {
+      revision: suggested.revision,
+      status: 'approved-awaiting-payment',
+    });
+    const read = rs.answered(await rs.editRequest(id, {}));
+    assert.equal(read.countered_at, suggested.countered_at);
+    assert.deepEqual((await rs.answersTold(id)).map((r) => r.status), ['pending']);
+  });
+});
