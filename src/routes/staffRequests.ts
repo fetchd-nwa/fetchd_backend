@@ -34,6 +34,7 @@ import {
   type LessonAddressColumns,
 } from '../lib/lessonAddress.js';
 import { checkBookingGates } from '../lib/bookingGatePreCheck.js';
+import { assertPriceShown } from '../lib/lessonPrice.js';
 import { enqueueApprovalNotice } from '../lib/enqueueApprovalNotice.js';
 import { enqueueBookingReminders } from '../lib/enqueueBookingReminders.js';
 import { insertBookingWithGateMapping } from '../lib/insertBookingWithGateMapping.js';
@@ -167,6 +168,8 @@ const approveBodySchema = z
     duration_minutes: z.number().int().min(15).max(240).optional(),
     // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
     revision: z.number().int().nonnegative().optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the lesson price the desk showed; a lesson only.
+    quoted_price_cents: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -336,6 +339,12 @@ export function registerStaffRequestsRoute(
             // Staff confirm one of her times, and that books it.
             const lesson = await validateLessonApproval(tx, body, row, now);
             const quotedPriceCents = lesson.trainer.lessonPriceCents as number;
+            // O-REQ-EDIT-ORDER: booked only at the price the desk showed: a move's is its own.
+            assertPriceShown(
+              lesson.trainer.id,
+              row.reschedulesBookingId !== null ? (row.movePriceCents as number) : quotedPriceCents,
+              body.quoted_price_cents,
+            );
             // #103: it refuses nothing new (a clash is the portal's warning, and staff may book
             // over it), but a suggestion or a yes judging this hour now waits for it.
             await lockTrainer(tx, lesson.trainer.id);
@@ -935,6 +944,13 @@ async function validateBoardTrainTerms(
 ): Promise<BoardTrainTerms> {
   refuseKeys(
     body,
+    ['quoted_price_cents'],
+    'board-and-train',
+    "its price is the two-week program's",
+    answer,
+  );
+  refuseKeys(
+    body,
     ['scheduled_at', 'location', 'duration_minutes', 'lesson_address'],
     'board-and-train',
     "the stay starts at dropoff_at, at the family's home campus, from their yes",
@@ -987,6 +1003,7 @@ interface BoardingApproval {
  * before; notes mechanic 4).
  */
 function validateBoardingApproval(body: ApproveBody, row: PendingRequestFullRow): BoardingApproval {
+  refuseKeys(body, ['quoted_price_cents'], 'boarding', 'a boarding approve books no price');
   refuseKeys(
     body,
     ['trainer_staff_id', 'dropoff_at', 'duration_minutes'],

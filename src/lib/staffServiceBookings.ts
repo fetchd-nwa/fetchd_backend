@@ -12,6 +12,7 @@ import { enqueueApprovalNotice, enqueueStaffLessonNotice } from './enqueueApprov
 import { ApiError } from './errors.js';
 import type { LessonAddressColumns } from './lessonAddress.js';
 import { bookLessonInTx } from './lessonBooking.js';
+import { assertPriceShown } from './lessonPrice.js';
 import { boardTrainOfferedNotice, staffLessonBookedNotice } from './requestNotices.js';
 import {
   BOARD_TRAIN_WEEKS,
@@ -51,6 +52,8 @@ export interface StaffLessonOrder {
   trainerStaffId: string;
   place: { lessonSetting: 'home' | 'public'; lessonAddress: LessonAddressColumns };
   notes: string | null;
+  /** The lesson price the desk showed; none: no check (9.3.0-pre.17). */
+  shownPriceCents: number | undefined;
 }
 
 /** The entry as the route checked it. */
@@ -121,6 +124,7 @@ export async function bookStaffLesson(
   await assertDatesWithinWindow(tx, 'scheduled_at', [lesson.scheduledAt], now);
   const trainer = await trainerFor(tx, lesson.trainerStaffId, 'private-lesson');
   const quotedPriceCents = trainer.lessonPriceCents as number;
+  assertPriceShown(trainer.id, quotedPriceCents, lesson.shownPriceCents);
   const scheduledAt = new Date(lesson.scheduledAt);
 
   // 4. Under the dogs' locks: removed since (404), and one dog, one lesson hour (409).

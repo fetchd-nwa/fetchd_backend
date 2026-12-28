@@ -114,6 +114,8 @@ const postStaffOwnerLessonsBodySchema = z
     lesson_setting: z.enum(['home', 'public']),
     lesson_address: lessonAddressBodySchema,
     notes: z.string().max(2000).optional(),
+    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the lesson price the desk showed.
+    quoted_price_cents: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -164,6 +166,7 @@ function validateLessonBody(
       lessonAddress: normalizeLessonAddress(body.lesson_address),
     },
     notes: noteOrNone(body.notes),
+    shownPriceCents: body.quoted_price_cents,
   };
 }
 
