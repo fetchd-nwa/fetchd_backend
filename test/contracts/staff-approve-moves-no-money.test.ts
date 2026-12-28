@@ -224,6 +224,8 @@ const PENDING_REQUEST_WIRE_KEYS = new Set([
   'reply_by',
   'lapsed_at',
   'move',
+  // 9.3.0-pre.17 (O-REQ-EDIT-ORDER)
+  'revision',
 ]);
 
 /** 9.0.0 (A7): the staff queue's row is `PendingRequestWire` plus three keys. */
