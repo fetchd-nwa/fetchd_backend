@@ -196,6 +196,35 @@ function scanned(scans: number): Buffer {
   return Buffer.concat([...parts, Buffer.from('ffd9', 'hex')]);
 }
 
+/** One WebP chunk: its name, its length, its body, and a byte more after an odd one. */
+function chunk(name: string, body: Buffer = Buffer.alloc(0)): Buffer {
+  const head = Buffer.alloc(8);
+  head.write(name, 'latin1');
+  head.writeUInt32LE(body.byteLength, 4);
+  return Buffer.concat([head, body, Buffer.alloc(body.byteLength % 2)]);
+}
+
+/** A WebP of these chunks. */
+function riff(...chunks: Buffer[]): Buffer {
+  return chunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]));
+}
+
+/** The picture chunk of a 1×1 WebP, and an animation's start and one frame made of it. */
+async function tinyFrame(): Promise<{ picture: Buffer; start: Buffer[]; frame: Buffer }> {
+  const still = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#c86432' } })
+    .webp({ lossless: true })
+    .toBuffer();
+  const picture = still.subarray(12);
+  return {
+    picture,
+    start: [
+      chunk('VP8X', Buffer.from([2, ...Array<number>(9).fill(0)])),
+      chunk('ANIM', Buffer.alloc(6)),
+    ],
+    frame: chunk('ANMF', Buffer.concat([Buffer.alloc(16), picture])),
+  };
+}
+
 /** `bytes` as the first part of an object of `total` bytes: a JPEG still opens with zeros after it. */
 function padded(bytes: Buffer, total: number): Buffer {
   return Buffer.concat([bytes, Buffer.alloc(total - bytes.byteLength)]);
@@ -1076,24 +1105,32 @@ describe(
       ]);
     });
 
-    test('PC19 a JPEG of more than 1,000 marker segments or 100 scans is 422 before sharp sees a byte, on both roads', async () => {
-      const files: Array<[name: string, bytes: Buffer, count: RegExp]> = [
-        ['markers', withParts(await tinyJpeg(), Array<Buffer>(5000).fill(APP1)), /50\d\d marker/],
-        ['scans', scanned(101), /101 scans/],
+    test('PC19 a JPEG of more than 1,000 marker segments or 100 scans, and a WebP of more than 10,000 chunks, is 422 before sharp sees a byte, on both roads', async () => {
+      const { start, frame } = await tinyFrame();
+      const film = riff(...start, ...Array<Buffer>(6000).fill(frame));
+      const files: Array<[name: string, type: string, bytes: Buffer, count: RegExp]> = [
+        [
+          'markers',
+          'image/jpeg',
+          withParts(await tinyJpeg(), Array<Buffer>(5000).fill(APP1)),
+          /50\d\d marker/,
+        ],
+        ['scans', 'image/jpeg', scanned(101), /101 scans/],
+        ['frames', 'image/webp', film, /12002 chunks/],
       ];
-      for (const [name, bytes, count] of files) {
+      for (const [name, type, bytes, count] of files) {
         const opened = mock.method(sharpMethods, 'metadata');
         try {
           const proxied = makeR2Stub();
           const landedIn = makeR2Stub();
           const key = landed(landedIn, 'message-attachment', OWNER_SCOPE, {
-            type: 'image/jpeg',
+            type,
             bytes,
           });
           const logs = [makeLogCapture(), makeLogCapture()] as const;
           const query = REPORT_PHOTO;
           const sent = [
-            [proxied, await upload(proxied, { query, type: 'image/jpeg', bytes, log: logs[0] })],
+            [proxied, await upload(proxied, { query, type, bytes, log: logs[0] })],
             [
               landedIn,
               await register(landedIn, { purpose: 'message-attachment', key, log: logs[1] }),
@@ -1189,6 +1226,73 @@ describe(
         );
         assert.equal(stages.length, took === null ? 0 : 1, `${name}: one line for a refusal`);
         got.push([name, stages[0] ?? null]);
+      }
+      assert.deepEqual(
+        got,
+        files.map(([name, , stage]) => [name, stage]),
+      );
+    });
+
+    test('PC19c a WebP’s limit to the one, frames’ own chunks counted, and what a real one has', async () => {
+      const { picture, start, frame } = await tinyFrame();
+      const none = chunk('none');
+      const many = Array<Buffer>(10_001).fill(none);
+      const frames = (n: number) => Array<Buffer>(n).fill(frame);
+      const drawn = halfClear();
+      const flat = sharp(await phoneJpeg()).keepMetadata();
+      // 300 frames, each another color.
+      const pixels = Buffer.alloc(300 * 16 * 12 * 3, 0);
+      for (let i = 0; i < pixels.byteLength; i += 1) pixels[i] = (Math.floor(i / 576) * 37) % 256;
+      const film = await sharp(pixels, {
+        raw: { width: 16, height: 12 * 300, channels: 3, pageHeight: 12 },
+      })
+        .webp()
+        .toBuffer();
+      assert.equal((await sharp(film).metadata()).pages, 300, 'instrument: 300 frames');
+      const canvas = chunk('VP8X', Buffer.alloc(10));
+      /** `bytes` with a chunk length written over its own. */
+      const saying = (bytes: Buffer, length: number) => {
+        const lie = Buffer.from(bytes);
+        lie.writeUInt32LE(length, 4);
+        return lie;
+      };
+
+      const files: Array<[name: string, bytes: Buffer, stage: string | null]> = [
+        ['lossy', await flat.clone().webp().toBuffer(), null], // its profile, EXIF and XMP kept
+        ['lossless', await flat.clone().webp({ lossless: true }).toBuffer(), null],
+        ['lossy, see-through', await drawn.clone().webp().toBuffer(), null],
+        ['lossless, see-through', await drawn.clone().webp({ lossless: true }).toBuffer(), null],
+        ['an animation of 300 frames', film, null],
+        ['10,000 chunks', riff(...start, ...frames(4999)), null],
+        ['10,001 chunks', riff(...start, ...frames(4999), none), 'structure'],
+        ['10,000 in a still', riff(canvas, picture, ...many.slice(3)), null],
+        ['10,001 in a still', riff(canvas, picture, ...many.slice(2)), 'structure'],
+        // What lies behind the end the file gives itself is never read.
+        ['zeros behind the end', Buffer.concat([riff(picture), Buffer.alloc(100_000)]), null],
+        // Shapes that would hide chunks from a count that reads less than the decoder does.
+        [
+          'hidden inside one frame',
+          riff(...start, chunk('ANMF', Buffer.concat([Buffer.alloc(16), picture, ...many]))),
+          'structure',
+        ],
+        [
+          'behind an odd length',
+          riff(canvas, picture, chunk('odd ', APP1.subarray(1, 4)), ...many),
+          'structure',
+        ],
+        ['behind a frame that says 0', riff(...start, saying(frame, 0), ...many), 'structure'],
+        // Cut or lying: sharp decides, as it did.
+        ['a length past the end', riff(canvas, saying(none, 0xffffffff), ...many), 'header'],
+        ['cut inside a chunk’s head', film.subarray(0, film.byteLength - 5), 'header'],
+        ['nothing after WEBP', Buffer.from('RIFF\x04\0\0\0WEBP'), 'header'],
+        ['a file that says it is empty', saying(film, 0), 'header'],
+      ];
+      const got = [];
+      for (const [name, bytes] of files) {
+        let stage: unknown = null;
+        const log = { warn: (line: Record<string, unknown>) => void (stage = line['stage']) };
+        await cleanPhoto(bytes, { log }).catch(() => undefined);
+        got.push([name, stage]);
       }
       assert.deepEqual(
         got,

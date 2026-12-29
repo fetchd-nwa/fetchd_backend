@@ -80,6 +80,35 @@ function jpegStructure(bytes: Uint8Array): { segments: number; scans: number } {
   return { segments, scans };
 }
 
+/**
+ * How many chunks a WebP may have. sharp's decoder reads an animation's whole list of frames, once
+ * more for each frame, though only the first is used: 5 MB of tiny frames held a photo's turn for
+ * 26 seconds, and twice the frames take four times as long. A frame is two chunks or three, so this
+ * is over 3,000 frames, minutes of film.
+ */
+const MAX_WEBP_CHUNKS = 10_000;
+
+/**
+ * Count a WebP's chunks, those inside its frames too. One pass, holding nothing. It steps as
+ * libwebp's demuxer does (demux.c), so that no chunk it reads is missed: into a frame (`ANMF`) and
+ * on from there, whatever length the frame gives; over the byte that pads an odd length; and to the
+ * end the file gives itself, since what lies behind it is never read. A length past that end ends
+ * the count.
+ */
+function webpChunks(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const end = Math.min(bytes.byteLength, 8 + view.getUint32(4, true));
+  let chunks = 0;
+  let at = 12; // past `RIFF`, its length and `WEBP`
+  while (at + 8 <= end) {
+    chunks += 1;
+    const isFrame = view.getUint32(at) === 0x414e4d46; // `ANMF`: 16 bytes, then its own chunks
+    const length = view.getUint32(at + 4, true);
+    at += 8 + (isFrame ? 16 : length + (length % 2));
+  }
+  return chunks;
+}
+
 /** No format and no next step: the clients say what to do, each in its own words. */
 export const PHOTO_UNREADABLE_MESSAGE = "This photo couldn't be opened, so it wasn't saved.";
 const VIDEO_UNREADABLE_MESSAGE = "This video couldn't be opened, so it wasn't saved.";
@@ -163,6 +192,10 @@ export async function cleanPhoto(
       if (segments > MAX_JPEG_SEGMENTS || scans > MAX_JPEG_SCANS) {
         throw new Error(`${segments} marker segments, ${scans} scans`);
       }
+    }
+    if (signature === 'webp') {
+      const chunks = webpChunks(bytes);
+      if (chunks > MAX_WEBP_CHUNKS) throw new Error(`${chunks} chunks`);
     }
     stage = 'header';
     metadata = await open().metadata();
