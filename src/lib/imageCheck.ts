@@ -39,6 +39,47 @@ function pixelLimit({ format, isProgressive, channels, depth, hasAlpha }: sharp.
   return 25_000_000;
 }
 
+/**
+ * How many marker segments, and how many scans, a JPEG may have. sharp's decoder keeps a record of
+ * each marker, and goes over the whole picture once a scan, before or whatever its pixels: 26 MB of
+ * tiny markers took the server to 2.2 GB, and 0.5 MB of scans took 18 seconds (O-HEIC part 2, round
+ * 3). Far over any real photo: a color profile is at most 255 segments, a depth photo's XMP about
+ * 200, and a progressive JPEG about 10 scans.
+ */
+const MAX_JPEG_SEGMENTS = 1_000;
+const MAX_JPEG_SCANS = 100;
+
+/**
+ * Count a JPEG's marker segments and scans, up to its end marker: a phone may put a second picture
+ * after it. One pass, holding nothing. It steps as libjpeg does (`next_marker` in jdmarker.c), so
+ * that no segment the decoder reads is missed: past stray and fill bytes, and past only the two
+ * bytes of a length that says less. A picture's data is read the same way: its `FF00` and restart
+ * markers are not segments. It ends where the file does, cut or not; whether that opens is sharp's
+ * to say.
+ */
+function jpegStructure(bytes: Uint8Array): { segments: number; scans: number } {
+  const end = bytes.byteLength;
+  let segments = 0;
+  let scans = 0;
+  let at = 2; // past the start marker
+  while (at < end) {
+    if (bytes[at] !== 0xff) {
+      at += 1;
+      continue;
+    }
+    while (bytes[at] === 0xff) at += 1;
+    const marker = bytes[at] ?? 0;
+    at += 1;
+    if (marker === 0xd9) break; // the end marker
+    // `FF00`, the restarts and the start marker have no length; below C0 there is nothing to read.
+    if (marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    segments += 1;
+    if (marker === 0xda) scans += 1;
+    at += Math.max(2, ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0));
+  }
+  return { segments, scans };
+}
+
 /** No format and no next step: the clients say what to do, each in its own words. */
 export const PHOTO_UNREADABLE_MESSAGE = "This photo couldn't be opened, so it wasn't saved.";
 const VIDEO_UNREADABLE_MESSAGE = "This video couldn't be opened, so it wasn't saved.";
@@ -110,11 +151,19 @@ export async function cleanPhoto(
   // `failOn: 'error'`: a photo that decodes whole is taken though the decoder warns, as every viewer
   // takes it. A cut one still fails.
   const open = () => sharp(bytes, { limitInputPixels: IMAGE_PIXEL_LIMIT, failOn: 'error' });
-  let stage: 'signature' | 'header' | 'format' | 'decode' = 'signature';
+  let stage: 'signature' | 'structure' | 'header' | 'format' | 'decode' = 'signature';
   let metadata: sharp.Metadata | null = null;
   try {
     // Not shaped like an upload type: no loader sees it.
-    if (imageSignature(bytes) === null) throw new Error('no photo signature');
+    const signature = imageSignature(bytes);
+    if (signature === null) throw new Error('no photo signature');
+    stage = 'structure';
+    if (signature === 'jpeg') {
+      const { segments, scans } = jpegStructure(bytes);
+      if (segments > MAX_JPEG_SEGMENTS || scans > MAX_JPEG_SCANS) {
+        throw new Error(`${segments} marker segments, ${scans} scans`);
+      }
+    }
     stage = 'header';
     metadata = await open().metadata();
     stage = 'format';

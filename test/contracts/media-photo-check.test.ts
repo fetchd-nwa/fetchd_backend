@@ -7,6 +7,7 @@ import type { LightMyRequestResponse } from 'fastify';
 import sharp from 'sharp';
 import { API_ERROR_CODES, API_ERROR_STATUS, type MediaWire } from '../../src/contracts/wire.js';
 import { pool } from '../../src/db/pool.js';
+import { cleanPhoto } from '../../src/lib/imageCheck.js';
 import { MAX_UPLOAD_BYTES } from '../../src/lib/mediaKeys.js';
 import { registerUploadsSignRoute } from '../../src/routes/uploadsSign.js';
 import { runMediaDerivativesOnce } from '../../src/workers/mediaDerivatives.js';
@@ -157,6 +158,42 @@ async function saying(
   webp.writeUInt16LE(width, frame + 14);
   webp.writeUInt16LE(height, frame + 16);
   return webp;
+}
+
+/** One JPEG segment: its marker, its length, its body. */
+function segment(marker: number, body: Buffer): Buffer {
+  const head = Buffer.from([0xff, marker, 0, 0]);
+  head.writeUInt16BE(body.byteLength + 2, 2);
+  return Buffer.concat([head, body]);
+}
+
+/** `jpeg` with `parts` put in straight after its start marker. */
+function withParts(jpeg: Buffer, parts: Buffer[]): Buffer {
+  return Buffer.concat([jpeg.subarray(0, 2), ...parts, jpeg.subarray(2)]);
+}
+
+const APP1 = segment(0xe1, Buffer.from('A'));
+
+/**
+ * An 8×8 gray JPEG of `scans` scans, each legal and empty: one for the block's average, then one a
+ * coefficient, from its highest bit down.
+ */
+function scanned(scans: number): Buffer {
+  const one = [1, ...Array<number>(15).fill(0), 0]; // a code table of one code, for "nothing here"
+  const parts = [
+    Buffer.from('ffd8', 'hex'),
+    segment(0xdb, Buffer.from([0, ...Array<number>(64).fill(1)])),
+    segment(0xc2, Buffer.from([8, 0, 8, 0, 8, 1, 1, 0x11, 0])),
+    segment(0xc4, Buffer.from([0x00, ...one, 0x10, ...one])),
+  ];
+  const empty = Buffer.from([0x7f]);
+  parts.push(segment(0xda, Buffer.from([1, 1, 0, 0, 0, 0])), empty);
+  for (let i = 0; i < scans - 1; i += 1) {
+    const [at, low] = [1 + (i % 63), 13 - Math.floor(i / 63)];
+    const bits = low === 13 ? low : ((low + 1) << 4) | low;
+    parts.push(segment(0xda, Buffer.from([1, 1, 0, at, at, bits])), empty);
+  }
+  return Buffer.concat([...parts, Buffer.from('ffd9', 'hex')]);
 }
 
 /** `bytes` as the first part of an object of `total` bytes: a JPEG still opens with zeros after it. */
@@ -1037,6 +1074,126 @@ describe(
         'feed 200x150',
         'lightbox 200x150',
       ]);
+    });
+
+    test('PC19 a JPEG of more than 1,000 marker segments or 100 scans is 422 before sharp sees a byte, on both roads', async () => {
+      const files: Array<[name: string, bytes: Buffer, count: RegExp]> = [
+        ['markers', withParts(await tinyJpeg(), Array<Buffer>(5000).fill(APP1)), /50\d\d marker/],
+        ['scans', scanned(101), /101 scans/],
+      ];
+      for (const [name, bytes, count] of files) {
+        const opened = mock.method(sharpMethods, 'metadata');
+        try {
+          const proxied = makeR2Stub();
+          const landedIn = makeR2Stub();
+          const key = landed(landedIn, 'message-attachment', OWNER_SCOPE, {
+            type: 'image/jpeg',
+            bytes,
+          });
+          const logs = [makeLogCapture(), makeLogCapture()] as const;
+          const query = REPORT_PHOTO;
+          const sent = [
+            [proxied, await upload(proxied, { query, type: 'image/jpeg', bytes, log: logs[0] })],
+            [
+              landedIn,
+              await register(landedIn, { purpose: 'message-attachment', key, log: logs[1] }),
+            ],
+          ] as const;
+          for (const [r2, res] of sent) {
+            await assertRefused(res, r2, { code: 'media_unreadable', message: UNREADABLE });
+          }
+          for (const log of logs) {
+            assert.deepEqual(photoLine(log), {
+              stage: 'structure',
+              format: null,
+              compression: null,
+            });
+            const line = log.lines.find((l) => l['photoCheck'] !== undefined);
+            assert.match(String(line?.['err']), count, `${name}: the line gives the count`);
+          }
+          assert.equal(opened.mock.callCount(), 0, `${name}: sharp never saw it`);
+        } finally {
+          opened.mock.restore();
+        }
+      }
+    });
+
+    test('PC19b the two limits to the one, what a count reads and what it does not, and the most a real photo has', async () => {
+      const jpeg = await tinyJpeg();
+      // Its own segments, to its one scan: each says how long it is.
+      let own = 1;
+      for (let at = 2; jpeg[at + 1] !== 0xda; at += 2 + jpeg.readUInt16BE(at + 2)) own += 1;
+      const plus = (n: number) => Array<Buffer>(n).fill(APP1);
+      const [full, over] = [plus(1000 - own), plus(1001 - own)];
+      const many = plus(1200);
+      const icc = (await sharp(await phoneJpeg()).metadata()).icc;
+      assert.ok(icc !== undefined && icc.byteLength > 255, 'instrument: a profile to cut in 255');
+      const slice = Math.ceil(icc.byteLength / 255);
+      const profile = Array.from({ length: 255 }, (_, i) => {
+        const part = icc.subarray(Math.min(i * slice, icc.byteLength - 255 + i));
+        const to = i === 254 ? part.byteLength : Math.min(slice, part.byteLength - (254 - i));
+        const head = Buffer.from([...Buffer.from('ICC_PROFILE\0'), i + 1, 255]);
+        return segment(0xe2, Buffer.concat([head, part.subarray(0, to)]));
+      });
+      const depth = Array.from({ length: 200 }, (_, i) => {
+        const head = Buffer.from(`http://ns.adobe.com/xmp/extension/\0${'0'.repeat(32)}`);
+        const place = Buffer.alloc(8);
+        place.writeUInt32BE(200 * 100, 0);
+        place.writeUInt32BE(i * 100, 4);
+        return segment(0xe1, Buffer.concat([head, place, Buffer.alloc(100, 65)]));
+      });
+      const inScan = (...parts: Buffer[]) =>
+        Buffer.concat([jpeg.subarray(0, -2), ...parts, jpeg.subarray(-2)]);
+      // Skipping what the last one says would jump the 1,200 behind it; the decoder reads them.
+      const lengthOf = (n: number) => Buffer.from([0xff, 0xe1, n >> 8, n & 255]);
+
+      const files: Array<[name: string, bytes: Buffer, stage: string | null]> = [
+        ['1,000 segments', withParts(jpeg, full), null],
+        ['1,001 segments', withParts(jpeg, over), 'structure'],
+        ['100 scans', scanned(100), null],
+        ['101 scans', scanned(101), 'structure'],
+        ['a progressive JPEG', await sharp(jpeg).jpeg({ progressive: true }).toBuffer(), null],
+        ['a profile in 255 parts', withParts(jpeg, profile), null],
+        ['a depth photo, XMP in 200 parts', withParts(jpeg, depth), null],
+        // Data, not segments: what follows each would read as a length of 2.
+        ['5,000 FF00 in the scan', inScan(Buffer.alloc(20_000, 'ff000002', 'hex')), null],
+        ['5,000 restarts', inScan(Buffer.alloc(20_000, 'ffd00002', 'hex')), null],
+        ['a second picture after the end', Buffer.concat([jpeg, ...many]), null],
+        // Shapes that would hide segments from a count that reads less than the decoder does.
+        ['1,200 after a length of 0', withParts(jpeg, [lengthOf(0), ...many]), 'structure'],
+        ['1,200 after a length of 1', withParts(jpeg, [lengthOf(1), ...many]), 'structure'],
+        [
+          '1,200 after stray bytes',
+          withParts(jpeg, [APP1, Buffer.from('abc'), ...many]),
+          'structure',
+        ],
+        ['1,200 with fill bytes', withParts(jpeg, [Buffer.alloc(99, 255), ...many]), 'structure'],
+        ['1,200 behind the scan', inScan(...many), 'structure'],
+        [
+          '1,200 after a marker with no length',
+          inScan(Buffer.from('ff01ffff', 'hex'), ...many),
+          'structure',
+        ],
+        // Cut or lying: sharp decides, as it did.
+        ['cut inside a length', withParts(jpeg, full).subarray(0, 2 + 5 * 9 + 3), 'header'],
+        ['a length past the end', withParts(jpeg, [lengthOf(0xffff)]), 'header'],
+        ['cut at half', jpeg.subarray(0, jpeg.byteLength >> 1), 'header'],
+      ];
+      const got = [];
+      for (const [name, bytes] of files) {
+        const stages: unknown[] = [];
+        const log = { warn: (line: Record<string, unknown>) => void stages.push(line['stage']) };
+        const took = await cleanPhoto(bytes, { log }).then(
+          () => null,
+          () => 'refused',
+        );
+        assert.equal(stages.length, took === null ? 0 : 1, `${name}: one line for a refusal`);
+        got.push([name, stages[0] ?? null]);
+      }
+      assert.deepEqual(
+        got,
+        files.map(([name, , stage]) => [name, stage]),
+      );
     });
 
     test('PC17 a type with a parameter or capitals is the same type; its bytes are still checked', async () => {
