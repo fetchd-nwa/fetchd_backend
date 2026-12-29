@@ -14,7 +14,7 @@ where one exists.
 
 ## [9.3.0-pre.19] — 2026-12-29
 
-ADDITIVE. O-REQ-EDIT-ORDER (`designs/req-edit-order.md`, Revision 3 with 3a to 3c and Note 3d; build DECISIONS 1271, 1304,
+ADDITIVE. O-REQ-EDIT-ORDER (`designs/req-edit-order.md`, Revision 3 with 3a to 3c and Notes 3d to 3f; build DECISIONS 1271, 1304,
 1335, 1339, 1347-1375, 1691). Builds on 9.3.0-pre.18 (backend `ebeea51`, landed). Label assigned by main
 Session 12.108 (its word of 01:26, 12-29). A request carries the version it was read at, and every answer and edit
 can send it back; a lesson is booked only at the price the desk showed.
