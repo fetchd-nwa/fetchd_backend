@@ -32,8 +32,8 @@ import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 
 /**
  * O-HEIC, Revision 2b point 2 and 2c point 1 (designs/o-heic.md §10): one uploaded photo is open at
- * a time, so that a family who taps *Pay* never waits behind them and the process never holds two;
- * the rest wait their turn. What is open is counted at the store's read (`POST /media`) and at
+ * a time, so that a family who taps *Pay* never waits behind them and no two uploads are held at
+ * once; the rest wait their turn. What is open is counted at the store's read (`POST /media`) and at
  * sharp's decode (the staff proxy), and each is held until the test lets it go, so nothing here is
  * proved by waiting.
  */
