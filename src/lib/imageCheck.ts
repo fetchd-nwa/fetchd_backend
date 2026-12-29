@@ -1,5 +1,5 @@
-import sharp from 'sharp';
 import { ApiError } from './errors.js';
+import sharp from './sharp.js';
 
 /**
  * The photo check (O-HEIC; designs/o-heic.md §2). Both upload roads in `routes/media.ts` run every
@@ -83,7 +83,8 @@ export async function cleanPhoto(
     stage = 'header';
     metadata = await open().metadata();
     stage = 'format';
-    // Shaped like one, read as another (an SVG can carry a HEIC's signature).
+    // Shaped like one, read as another (an SVG can carry a HEIC's signature). `./sharp.js` blocks
+    // those loaders, so the header read refuses first; this holds if a loader is ever let back in.
     if (!PHOTO_FORMATS.has(metadata.format)) throw new Error(`format ${metadata.format}`);
     stage = 'decode';
     const upright = open().rotate();

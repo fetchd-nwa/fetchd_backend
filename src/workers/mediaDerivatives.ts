@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { encode as encodeBlurhash } from 'blurhash';
-import sharp from 'sharp';
 import {
   mediaAssetsRepository,
   type MediaAssetRow,
@@ -13,6 +12,7 @@ import {
 import { withActor } from '../db/tx.js';
 import { IMAGE_PIXEL_LIMIT } from '../lib/imageCheck.js';
 import { defaultR2Client, type R2Client } from '../lib/r2.js';
+import sharp from '../lib/sharp.js';
 import type { WorkerLogger } from './workerLogger.js';
 
 /**

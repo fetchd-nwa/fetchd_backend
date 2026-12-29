@@ -678,7 +678,7 @@ describe(
       );
     });
 
-    test('PC15b an SVG shaped like a HEIC passes the sniff and is refused as an SVG, on both roads', async () => {
+    test('PC15b an SVG shaped like a HEIC passes the sniff and is refused before its parser runs, on both roads', async () => {
       const proxied = makeR2Stub();
       const proxyLog = makeLogCapture();
       await assertRefused(
@@ -702,8 +702,24 @@ describe(
         message: UNREADABLE,
       });
       for (const line of [photoLine(proxyLog), photoLine(log)]) {
-        assert.deepEqual(line, { stage: 'format', format: 'svg', compression: null });
+        assert.deepEqual(line, { stage: 'header', format: null, compression: null });
       }
+    });
+
+    test('PC15c with the SVG loader let back in, the same file is still refused, by its format', async () => {
+      const r2 = makeR2Stub();
+      const log = makeLogCapture();
+      sharp.unblock({ operation: ['VipsForeignLoadSvg'] });
+      try {
+        await assertRefused(
+          await upload(r2, { query: REPORT_PHOTO, type: 'image/jpeg', bytes: SVG_FTYP, log }),
+          r2,
+          { code: 'media_unreadable', message: UNREADABLE },
+        );
+      } finally {
+        sharp.block({ operation: ['VipsForeignLoadSvg'] });
+      }
+      assert.deepEqual(photoLine(log), { stage: 'format', format: 'svg', compression: null });
     });
 
     test('PC16 a 48-megapixel photo is 201; one over 64 megapixels is 422, and the worker makes no copies of one already stored', async () => {
