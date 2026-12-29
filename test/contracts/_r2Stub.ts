@@ -1,10 +1,11 @@
-import type {
-  R2Client,
-  SignPutUrlArgs,
-  SignPutUrlResult,
-  SignGetUrlArgs,
-  HeadObjectResult,
-  GetObjectBytesResult,
+import {
+  ObjectTooLargeError,
+  type R2Client,
+  type SignPutUrlArgs,
+  type SignPutUrlResult,
+  type SignGetUrlArgs,
+  type HeadObjectResult,
+  type GetObjectBytesResult,
 } from '../../src/lib/r2.js';
 
 /**
@@ -35,6 +36,12 @@ import type {
  *   - `seedObject({key, contentType, bytes})` — pre-populate the bucket
  *     with bytes (used by the worker test to seed a source image without
  *     going through the route).
+ *   - `replaceAfterHead({key, contentType, bytes})` — the next `headObject` of
+ *     that key answers for the object it finds, then the object is replaced: a
+ *     signed PUT URL outlives the check, so an upload can change after it (O-HEIC D3).
+ *
+ * `getObjectBytes` honours `maxBytes` as the real client does (over it, `ObjectTooLargeError`),
+ * and `calls` records the bound each read asked for.
  */
 
 export interface R2StubObject {
@@ -43,9 +50,17 @@ export interface R2StubObject {
 }
 
 export interface R2StubCall {
-  method: 'signPutUrl' | 'signGetUrl' | 'headObject' | 'getObjectBytes' | 'putObjectBytes';
+  method:
+    | 'signPutUrl'
+    | 'signGetUrl'
+    | 'headObject'
+    | 'getObjectBytes'
+    | 'getObjectPrefix'
+    | 'putObjectBytes';
   key: string;
   contentType?: string;
+  /** `getObjectBytes`: the bound the caller asked for; absent when it asked for none. */
+  maxBytes?: number;
 }
 
 export interface R2Stub extends R2Client {
@@ -55,6 +70,7 @@ export interface R2Stub extends R2Client {
   throwOnNextPutObject(): void;
   throwOnPutObjectAfter(n: number): void;
   seedObject(args: { key: string; contentType: string; bytes: Uint8Array }): void;
+  replaceAfterHead(args: { key: string; contentType: string; bytes: Uint8Array }): void;
 }
 
 export function makeR2Stub(): R2Stub {
@@ -65,6 +81,7 @@ export function makeR2Stub(): R2Stub {
   /** -1 = disabled; otherwise the count of remaining successful puts before
    *  the next put rejects. Decremented on every put. */
   let putsUntilThrow = -1;
+  let afterHead: ({ key: string } & R2StubObject) | null = null;
 
   return {
     calls,
@@ -80,6 +97,9 @@ export function makeR2Stub(): R2Stub {
     },
     seedObject({ key, contentType, bytes }) {
       objects.set(key, { contentType, bytes });
+    },
+    replaceAfterHead(replacement) {
+      afterHead = replacement;
     },
 
     async signPutUrl(args: SignPutUrlArgs): Promise<SignPutUrlResult> {
@@ -103,6 +123,10 @@ export function makeR2Stub(): R2Stub {
       }
       const obj = objects.get(key);
       if (obj === undefined) return null;
+      if (afterHead?.key === key) {
+        objects.set(key, { contentType: afterHead.contentType, bytes: afterHead.bytes });
+        afterHead = null;
+      }
       return {
         bytes: obj.bytes.byteLength,
         contentType: obj.contentType,
@@ -110,13 +134,29 @@ export function makeR2Stub(): R2Stub {
       };
     },
 
-    async getObjectBytes({ key }): Promise<GetObjectBytesResult> {
-      calls.push({ method: 'getObjectBytes', key });
+    async getObjectBytes({ key, maxBytes }): Promise<GetObjectBytesResult> {
+      calls.push({
+        method: 'getObjectBytes',
+        key,
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+      });
       const obj = objects.get(key);
       if (obj === undefined) {
         throw new Error(`stub: no object at ${key}`);
       }
+      if (maxBytes !== undefined && obj.bytes.byteLength > maxBytes) {
+        throw new ObjectTooLargeError(maxBytes);
+      }
       return { bytes: obj.bytes, contentType: obj.contentType };
+    },
+
+    async getObjectPrefix({ key, bytes }): Promise<Uint8Array> {
+      calls.push({ method: 'getObjectPrefix', key });
+      const obj = objects.get(key);
+      if (obj === undefined) {
+        throw new Error(`stub: no object at ${key}`);
+      }
+      return obj.bytes.subarray(0, bytes);
     },
 
     async putObjectBytes({ key, contentType, bytes }): Promise<void> {

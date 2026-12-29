@@ -21,10 +21,10 @@ import { env, type Env } from '../env.js';
  *   - **The bucket is private.** Reads + writes ALWAYS go through a
  *     short-lived presigned URL — there is no public-bucket fallback. This
  *     keeps photos owner-private without RLS (DATA-CONTRACT §C.2).
- *   - **The client never proxies bytes.** Owners upload directly to R2 via
- *     presigned PUT; the FE downloads directly via presigned GET. Node only
- *     issues the URLs and verifies via `headObject`. This is the only way to
- *     keep the API hot path off the byte stream.
+ *   - **Owners upload and everyone downloads directly**, via presigned PUT and
+ *     GET. The API reads an upload back once, when it is registered: a photo
+ *     whole and bounded, to open it and write its clean copy (`lib/imageCheck.ts`),
+ *     a video's first bytes only. Staff uploads arrive through the API's proxy.
  *   - **`deleteObject` is intentionally absent.** Per the never-delete
  *     invariant, the API soft-expires the `media_assets` row only; a Day-20+
  *     cleanup job sweeps long-expired R2 objects. Wiring delete here today
@@ -42,8 +42,8 @@ import { env, type Env } from '../env.js';
  *     options, so the boot line naming the override names what the client
  *     signs for. Pinned by `test/r2Endpoint.test.ts` (RE1–RE7).
  *
- * The interface is narrow — only the 3 verbs Day-17 actually calls. Adding a
- * method here when a future day needs it is the rule-of-two trigger.
+ * The interface is narrow — only the verbs the routes and the worker call. Adding
+ * a method here when a future day needs it is the rule-of-two trigger.
  */
 
 export interface SignPutUrlArgs {
@@ -57,9 +57,9 @@ export interface SignPutUrlResult {
   /** Presigned URL the client PUTs the bytes to. */
   url: string;
   /**
-   * Headers the client MUST send with the PUT. `Content-Type` is enforced
-   * by the SigV4 signature; mismatched values will reject. The FE forwards
-   * these verbatim to its upload step.
+   * Headers the client is asked to send with the PUT, verbatim. `Content-Type`
+   * is NOT signed (DECISIONS 1655): the store takes a PUT with any type, so
+   * `POST /media` checks the type that landed.
    */
   headers: Record<string, string>;
 }
@@ -72,7 +72,7 @@ export interface SignGetUrlArgs {
 export interface HeadObjectResult {
   /** Byte size of the object as reported by R2. */
   bytes: number;
-  /** Content-Type the client PUT with (R2 echoes what was signed). */
+  /** Content-Type the client PUT with, whatever was signed. */
   contentType: string;
   etag: string;
 }
@@ -82,16 +82,22 @@ export interface GetObjectBytesResult {
   contentType: string;
 }
 
+/** A read was given `maxBytes` and the object holds more. The route says which 422 that is. */
+export class ObjectTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`the object is over ${maxBytes} bytes`);
+    this.name = 'ObjectTooLargeError';
+  }
+}
+
 export interface R2Client {
   /**
-   * Sign a single-use PUT URL the client uploads bytes directly to. The
-   * server-generated `key` is what the client passes back to POST /media
-   * after the upload completes.
+   * Sign a PUT URL the client uploads bytes directly to. The server-generated
+   * `key` is what the client passes back to POST /media after the upload
+   * completes.
    *
-   * `Content-Type` is part of the signature (anti-tampering); a mismatched
-   * upload Content-Type will be rejected by R2 with 403. Tests that drive
-   * the route assert the route returns a `Content-Type` header so the FE
-   * can attach it on the actual PUT.
+   * The URL works until it expires, any number of times, and signs neither a
+   * length nor a `Content-Type`: what landed is known only by reading it back.
    */
   signPutUrl(args: SignPutUrlArgs): Promise<SignPutUrlResult>;
 
@@ -111,17 +117,21 @@ export interface R2Client {
   headObject(args: { key: string }): Promise<HeadObjectResult | null>;
 
   /**
-   * Fetch the raw bytes of an object. Used by the derivatives worker to
-   * read the source image, run sharp, and re-PUT each derivative. Worker-
-   * only — routes never call this (presigned GET is the answer for clients).
+   * Fetch the raw bytes of an object: the derivatives worker its source photo,
+   * and `POST /media` the photo it is about to open. With `maxBytes` the read is
+   * bounded by itself, whatever a `headObject` said before it: over it, the read
+   * stops and throws {@link ObjectTooLargeError}. An object emptied meanwhile is
+   * no bytes.
    */
-  getObjectBytes(args: { key: string }): Promise<GetObjectBytesResult>;
+  getObjectBytes(args: { key: string; maxBytes?: number }): Promise<GetObjectBytesResult>;
+
+  /** An object's first `bytes` bytes (fewer when it holds fewer): enough to tell a photo from a video. */
+  getObjectPrefix(args: { key: string; bytes: number }): Promise<Uint8Array>;
 
   /**
-   * Upload bytes directly (worker-side, no presign). The derivatives worker
-   * writes thumbnail/feed/lightbox WebPs straight to R2 — there's no client
-   * round-trip to presign for. The `key` is server-generated to live
-   * adjacent to the source (`derivative/<size>/<uuid>.webp`).
+   * Upload bytes directly (server-side, no presign): the staff proxy's files, a
+   * registered photo's clean copy, and the worker's thumb/feed/lightbox WebPs.
+   * The `key` is server-generated.
    */
   putObjectBytes(args: { key: string; contentType: string; bytes: Uint8Array }): Promise<void>;
 }
@@ -230,7 +240,12 @@ export const defaultR2Client: R2Client = {
     }
   },
 
-  async getObjectBytes({ key }) {
+  async getObjectBytes({ key, maxBytes }) {
+    if (maxBytes !== undefined) {
+      const { bytes, contentType } = await readFirstBytes(key, maxBytes + 1);
+      if (bytes.byteLength > maxBytes) throw new ObjectTooLargeError(maxBytes);
+      return { bytes, contentType };
+    }
     const out = await s3Singleton.send(
       new GetObjectCommand({
         Bucket: env.R2_BUCKET,
@@ -238,13 +253,17 @@ export const defaultR2Client: R2Client = {
       }),
     );
     if (out.Body === undefined) {
-      throw new Error(`R2 getObject ${key}: empty Body`);
+      throw new Error('R2 getObject: empty Body');
     }
     const bytes = await out.Body.transformToByteArray();
     return {
       bytes,
       contentType: out.ContentType ?? 'application/octet-stream',
     };
+  },
+
+  async getObjectPrefix({ key, bytes }) {
+    return (await readFirstBytes(key, bytes)).bytes;
   },
 
   async putObjectBytes({ key, contentType, bytes }) {
@@ -258,6 +277,37 @@ export const defaultR2Client: R2Client = {
     );
   },
 };
+
+/**
+ * An object's first `limit` bytes. The `Range` asks the store for no more; the count holds even if
+ * the store ignores it, and leaving the loop destroys the stream, so nothing past them is pulled.
+ * A `Range` on an empty object is a 416: no bytes.
+ */
+async function readFirstBytes(key: string, limit: number): Promise<GetObjectBytesResult> {
+  const out = await s3Singleton
+    .send(new GetObjectCommand({ Bucket: env.R2_BUCKET, Key: key, Range: `bytes=0-${limit - 1}` }))
+    .catch((err: unknown) => {
+      if (isEmptyRangeError(err)) return null;
+      throw err;
+    });
+  const chunks: Uint8Array[] = [];
+  let held = 0;
+  // In Node the SDK's body is a Readable; its type also covers a browser's.
+  for await (const chunk of (out?.Body ?? []) as AsyncIterable<Uint8Array>) {
+    chunks.push(chunk);
+    held += chunk.byteLength;
+    if (held >= limit) break;
+  }
+  return {
+    bytes: Buffer.concat(chunks).subarray(0, limit),
+    contentType: out?.ContentType ?? 'application/octet-stream',
+  };
+}
+
+function isEmptyRangeError(err: unknown): boolean {
+  const e = err as { name?: unknown; $metadata?: { httpStatusCode?: unknown } } | null;
+  return e?.name === 'InvalidRange' || e?.$metadata?.httpStatusCode === 416;
+}
 
 function isNotFoundError(err: unknown): boolean {
   if (err === null || typeof err !== 'object') return false;

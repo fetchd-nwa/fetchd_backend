@@ -12,6 +12,7 @@ import {
   makeContractApp,
   registerFixtureHooks,
 } from './_harness.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -135,7 +136,7 @@ async function expiredFamilyCase(t: TestContext): Promise<void> {
     method: 'POST',
     url: `/media/upload?purpose=message-attachment&thread_id=${C_LIVE_THREAD_ID}`,
     headers: { 'content-type': 'image/jpeg', 'idempotency-key': `p2a-fix1-upload-${randomUUID()}` },
-    payload: Buffer.from('fake-jpeg-bytes-for-an-expired-familys-thread'),
+    payload: await tinyJpeg(),
   });
 
   t.diagnostic(`staff reply ${reply.statusCode}; staff upload ${upload.statusCode}`);

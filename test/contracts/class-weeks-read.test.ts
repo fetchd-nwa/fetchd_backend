@@ -24,6 +24,7 @@ import {
   removeClassFamilies,
   type ClassRun,
 } from './_classRun.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -118,6 +119,8 @@ function weeks(app: ReturnType<typeof appFor>, runId: string) {
   return app.inject({ method: 'GET', url: `/cohorts/${runId}/weeks` });
 }
 
+const PHOTO = await tinyJpeg();
+
 function upload(
   query: string,
   contentType: string,
@@ -129,7 +132,10 @@ function upload(
     method: 'POST',
     url: `/media/upload?${query}`,
     headers: { 'idempotency-key': key, 'content-type': contentType },
-    payload: Buffer.alloc(bytes, 7),
+    // A photo must open (O-HEIC): a real one, zeros after it up to `bytes`.
+    payload: contentType.startsWith('image/')
+      ? Buffer.concat([PHOTO], bytes)
+      : Buffer.alloc(bytes, 7),
   });
 }
 

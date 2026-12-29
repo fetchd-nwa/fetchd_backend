@@ -15,6 +15,7 @@ import {
   makeContractApp,
   registerFixtureHooks,
 } from './_harness.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -39,21 +40,21 @@ import { withTestBus } from './_realtime.js';
 
 registerFixtureHooks();
 
-const OWNER_AVATAR_KEY_PREFIX = 'owner-avatar';
+// Each caller's own upload folder: a key anywhere else is a 400 (O-HEIC §2).
+const OWNER_SCOPE = `owner-${FIXTURE_IDS.ownerId}`;
+const STAFF_SCOPE = `staff-${FIXTURE_IDS.staffDonavanId}`;
 
+/** A landed upload: a real photo, since the server opens every photo (O-HEIC), or a video's made-up bytes. */
 async function seedR2Upload(args: {
   key: string;
   contentType?: string;
-  bytes?: number;
 }): Promise<ReturnType<typeof makeR2Stub>> {
   const r2 = makeR2Stub();
+  const contentType = args.contentType ?? 'image/jpeg';
   r2.seedObject({
     key: args.key,
-    contentType: args.contentType ?? 'image/jpeg',
-    // The stub's `headObject` reports `bytes.byteLength` so we shape the
-    // seeded array to match the byte count the test asserts on (some
-    // tests check media_assets.bytes against a known value).
-    bytes: new Uint8Array(args.bytes ?? 1024),
+    contentType,
+    bytes: contentType.startsWith('image/') ? await tinyJpeg() : new Uint8Array(1024),
   });
   return r2;
 }
@@ -64,8 +65,7 @@ test(
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
     const r2 = await seedR2Upload({
-      key: `${OWNER_AVATAR_KEY_PREFIX}/avatar-${randomUUID()}.jpg`,
-      bytes: 2048,
+      key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg`,
     });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
@@ -103,8 +103,10 @@ test(
     const row = await mediaAssetsRepository.findById(body.id);
     assert.ok(row, 'media_assets row should exist');
     assert.equal(row!.ownerId, FIXTURE_IDS.ownerId);
-    assert.equal(row!.objectKey, key);
-    assert.equal(row!.bytes, 2048);
+    // The row names the server's clean copy, beside the sent photo, and its size (O-HEIC §2).
+    const copyKey = key.replace(/\.jpg$/, '.clean.jpg');
+    assert.equal(row!.objectKey, copyKey);
+    assert.equal(row!.bytes, r2.objects.get(copyKey)!.bytes.byteLength);
 
     const job = await mediaDerivativeJobsRepository.findByMediaAssetId(db, body.id);
     assert.ok(job, 'media_derivative_jobs row should exist');
@@ -117,7 +119,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `dog-profile/owner-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `dog-profile/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -138,7 +140,7 @@ test(
 
 test('POST /media — dog-profile with not-owned dog → 404', SKIP_WHEN_NO_DB, async () => {
   const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-  const r2 = await seedR2Upload({ key: `dog-profile/owner-x/${randomUUID()}.jpg` });
+  const r2 = await seedR2Upload({ key: `dog-profile/${OWNER_SCOPE}/${randomUUID()}.jpg` });
   withTestBus(app);
   registerMediaRoute(app, { authenticate, r2 });
 
@@ -169,7 +171,7 @@ test('POST /media — missing R2 object → 422 invalid_payload', SKIP_WHEN_NO_D
     url: '/media',
     headers: { 'idempotency-key': `post-media-${randomUUID()}` },
     payload: {
-      key: 'owner-avatar/owner-x/ghost.jpg',
+      key: `owner-avatar/${OWNER_SCOPE}/ghost.jpg`,
       purpose: 'owner-avatar',
     },
   });
@@ -184,7 +186,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `report-photo/owner-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `report-photo/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -212,7 +214,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/staff-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${STAFF_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -234,7 +236,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/owner-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -257,7 +259,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/owner-y/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -322,7 +324,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/owner-z/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
     const created = await app.inject({
@@ -353,7 +355,7 @@ test('GET /media/:id — staff reads cross-owner media (Day-19c)', SKIP_WHEN_NO_
   // is cross-owner trusted — staffers review the dog's media regardless of
   // which owner authored it).
   const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-  const r2 = await seedR2Upload({ key: `owner-avatar/owner-cross/${randomUUID()}.jpg` });
+  const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
   withTestBus(app);
   registerMediaRoute(app, { authenticate, r2 });
   const created = await app.inject({
@@ -388,7 +390,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/owner-w/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -411,8 +413,9 @@ test(
     const subsequentGet = await app.inject({ method: 'GET', url: `/media/${mediaId}` });
     assert.equal(subsequentGet.statusCode, 404);
 
-    // R2 object retained — never-delete invariant.
+    // R2 objects retained — never-delete invariant: the sent photo and the row's own clean copy.
     assert.ok(r2.objects.has(key), 'R2 object must remain in bucket post-soft-expire');
+    assert.ok(r2.objects.has(key.replace(/\.jpg$/, '.clean.jpg')), 'and the clean copy with it');
 
     // Row exists but `expired_at` is set.
     const [rawRow] = await db
@@ -429,7 +432,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `owner-avatar/owner-q/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `owner-avatar/${OWNER_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -481,7 +484,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `report-photo/staff-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `report-photo/${STAFF_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -523,7 +526,7 @@ test(
 test('POST /media — staff report-video: 201 + kind=video', SKIP_WHEN_NO_DB, async () => {
   const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
   const r2 = await seedR2Upload({
-    key: `report-video/staff-x/${randomUUID()}.mp4`,
+    key: `report-video/${STAFF_SCOPE}/${randomUUID()}.mp4`,
     contentType: 'video/mp4',
   });
   withTestBus(app);
@@ -545,7 +548,7 @@ test('POST /media — staff report-video: 201 + kind=video', SKIP_WHEN_NO_DB, as
 
 test('POST /media — staff report-photo without report_id → 400', SKIP_WHEN_NO_DB, async () => {
   const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-  const r2 = await seedR2Upload({ key: `report-photo/staff-x/${randomUUID()}.jpg` });
+  const r2 = await seedR2Upload({ key: `report-photo/${STAFF_SCOPE}/${randomUUID()}.jpg` });
   withTestBus(app);
   registerMediaRoute(app, { authenticate, r2 });
 
@@ -561,7 +564,7 @@ test('POST /media — staff report-photo without report_id → 400', SKIP_WHEN_N
 
 test('POST /media — staff report-photo with unknown report_id → 404', SKIP_WHEN_NO_DB, async () => {
   const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-  const r2 = await seedR2Upload({ key: `report-photo/staff-x/${randomUUID()}.jpg` });
+  const r2 = await seedR2Upload({ key: `report-photo/${STAFF_SCOPE}/${randomUUID()}.jpg` });
   withTestBus(app);
   registerMediaRoute(app, { authenticate, r2 });
 
@@ -583,7 +586,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `report-photo/staff-x/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `report-photo/${STAFF_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -607,7 +610,7 @@ test(
   SKIP_WHEN_NO_DB,
   async () => {
     const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
-    const r2 = await seedR2Upload({ key: `report-photo/staff-del/${randomUUID()}.jpg` });
+    const r2 = await seedR2Upload({ key: `report-photo/${STAFF_SCOPE}/${randomUUID()}.jpg` });
     withTestBus(app);
     registerMediaRoute(app, { authenticate, r2 });
 
@@ -645,7 +648,7 @@ test(
 // Day-19c — POST /media/upload (the portal proxy: server streams bytes to R2).
 // ---------------------------------------------------------------------------
 
-const FAKE_PNG = Buffer.from('fake-png-bytes-for-proxy-upload');
+const PHOTO = await tinyJpeg();
 
 test(
   'POST /media/upload — staff report-photo: 201 + R2 object stored + owner resolved + owner can read',
@@ -659,8 +662,8 @@ test(
     const res = await app.inject({
       method: 'POST',
       url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
-      headers: { 'content-type': 'image/png', 'idempotency-key': `upload-${randomUUID()}` },
-      payload: FAKE_PNG,
+      headers: { 'content-type': 'image/jpeg', 'idempotency-key': `upload-${randomUUID()}` },
+      payload: PHOTO,
     });
 
     assert.equal(res.statusCode, 201, `unexpected: ${res.body}`);
@@ -676,13 +679,13 @@ test(
     assert.ok(putCall, 'putObjectBytes should have been called');
 
     // The row carries the dog's owner (resolved through the report), the FKs,
-    // and the real byte length.
+    // and the byte length of what was stored: the clean copy, not the sent bytes.
     const row = await mediaAssetsRepository.findById(body.id);
     assert.ok(row);
     assert.equal(row!.ownerId, FIXTURE_IDS.ownerId);
     assert.equal(row!.dogId, FIXTURE_IDS.dog1Id);
     assert.equal(row!.reportId, FIXTURE_IDS.reportFoundationId);
-    assert.equal(row!.bytes, FAKE_PNG.byteLength);
+    assert.equal(row!.bytes, r2.objects.get(putCall!.key)!.bytes.byteLength);
     assert.equal(row!.objectKey, putCall!.key);
 
     const [createdByRow] = await db
@@ -728,8 +731,8 @@ test('POST /media/upload — owner principal → 403 (staff-only)', SKIP_WHEN_NO
   const res = await app.inject({
     method: 'POST',
     url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
-    headers: { 'content-type': 'image/png', 'idempotency-key': `upload-${randomUUID()}` },
-    payload: FAKE_PNG,
+    headers: { 'content-type': 'image/jpeg', 'idempotency-key': `upload-${randomUUID()}` },
+    payload: PHOTO,
   });
   assert.equal(res.statusCode, 403);
   // R2 never touched on a rejected request.
@@ -745,8 +748,8 @@ test('POST /media/upload — missing report_id → 400', SKIP_WHEN_NO_DB, async 
   const res = await app.inject({
     method: 'POST',
     url: `/media/upload?purpose=report-photo`,
-    headers: { 'content-type': 'image/png', 'idempotency-key': `upload-${randomUUID()}` },
-    payload: FAKE_PNG,
+    headers: { 'content-type': 'image/jpeg', 'idempotency-key': `upload-${randomUUID()}` },
+    payload: PHOTO,
   });
   assert.equal(res.statusCode, 400);
 });
@@ -760,8 +763,8 @@ test('POST /media/upload — unknown report_id → 404', SKIP_WHEN_NO_DB, async 
   const res = await app.inject({
     method: 'POST',
     url: `/media/upload?purpose=report-photo&report_id=99999999-9999-4999-8999-999999999333`,
-    headers: { 'content-type': 'image/png', 'idempotency-key': `upload-${randomUUID()}` },
-    payload: FAKE_PNG,
+    headers: { 'content-type': 'image/jpeg', 'idempotency-key': `upload-${randomUUID()}` },
+    payload: PHOTO,
   });
   assert.equal(res.statusCode, 404);
 });
@@ -777,7 +780,7 @@ test('POST /media/upload — content-type/purpose mismatch → 400', SKIP_WHEN_N
     // report-photo wants an image content-type; send a video MIME.
     url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
     headers: { 'content-type': 'video/mp4', 'idempotency-key': `upload-${randomUUID()}` },
-    payload: FAKE_PNG,
+    payload: PHOTO,
   });
   assert.equal(res.statusCode, 400);
   assert.equal(r2.objects.size, 0);
@@ -792,7 +795,7 @@ test('POST /media/upload — empty body → 400', SKIP_WHEN_NO_DB, async () => {
   const res = await app.inject({
     method: 'POST',
     url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
-    headers: { 'content-type': 'image/png', 'idempotency-key': `upload-${randomUUID()}` },
+    headers: { 'content-type': 'image/jpeg', 'idempotency-key': `upload-${randomUUID()}` },
     payload: Buffer.alloc(0),
   });
   assert.equal(res.statusCode, 400);

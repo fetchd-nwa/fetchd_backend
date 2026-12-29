@@ -15,6 +15,7 @@ import {
   makeContractApp,
   registerFixtureHooks,
 } from './_harness.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -110,7 +111,7 @@ after(async () => {
   await db.delete(owners).where(eq(owners.id, OWNER_B_ID));
 });
 
-const JPEG = Buffer.from('fake-jpeg-bytes-for-a-staff-conversation-photo');
+const JPEG = await tinyJpeg();
 
 function staffApp(r2: R2Stub): ReturnType<typeof makeContractApp>['app'] {
   const { app, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
@@ -220,7 +221,7 @@ test(
       kind: 'image',
       createdBy: 'staff',
       objectKey: put.key,
-      bytes: JPEG.byteLength,
+      bytes: r2.objects.get(put.key)?.bytes.byteLength, // the clean copy's size (O-HEIC)
       expiredAt: null,
     });
     const jobs = await db
@@ -379,7 +380,7 @@ test(
 test('OL5: her own attachment still deletes — 204, expired', SKIP_WHEN_NO_DB, async () => {
   const r2 = makeDelayedR2();
   const key = `message-attachment/owner-${FIXTURE_IDS.ownerId}/${randomUUID()}.jpg`;
-  r2.seedObject({ key, contentType: 'image/jpeg', bytes: new Uint8Array(2048) });
+  r2.seedObject({ key, contentType: 'image/jpeg', bytes: JPEG });
   const created = await ownerApp(r2).inject({
     method: 'POST',
     url: '/media',

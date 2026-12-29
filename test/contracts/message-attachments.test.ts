@@ -10,6 +10,7 @@ import {
   makeContractApp,
   registerFixtureHooks,
 } from './_harness.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -39,7 +40,9 @@ async function createOwnerMedia(
   contentType: string,
 ): Promise<string> {
   const key = `${payload.purpose}/owner-${FIXTURE_IDS.ownerId}/${randomUUID()}`;
-  r2.seedObject({ key, contentType, bytes: new Uint8Array(1024) });
+  // A photo must open (O-HEIC); a video's bytes are only checked for not being a photo.
+  const bytes = contentType.startsWith('image/') ? await tinyJpeg() : new Uint8Array(1024);
+  r2.seedObject({ key, contentType, bytes });
   const res = await app.inject({
     method: 'POST',
     url: '/media',

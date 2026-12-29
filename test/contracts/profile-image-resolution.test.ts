@@ -11,6 +11,7 @@ import {
   makeContractApp,
   registerFixtureHooks,
 } from './_harness.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -30,7 +31,7 @@ async function createOwnerMedia(
   payload: { purpose: string; dog_id?: string },
 ): Promise<string> {
   const key = `${payload.purpose}/owner-${FIXTURE_IDS.ownerId}/${randomUUID()}`;
-  r2.seedObject({ key, contentType: 'image/jpeg', bytes: new Uint8Array(1024) });
+  r2.seedObject({ key, contentType: 'image/jpeg', bytes: await tinyJpeg() });
   const res = await app.inject({
     method: 'POST',
     url: '/media',

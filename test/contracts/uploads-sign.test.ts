@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MAX_UPLOAD_BYTES } from '../../src/lib/mediaKeys.js';
 import { registerUploadsSignRoute } from '../../src/routes/uploadsSign.js';
-import { FIXTURE_OWNER_PRINCIPAL, SKIP_WHEN_NO_DB, makeContractApp } from './_harness.js';
+import {
+  FIXTURE_OWNER_PRINCIPAL,
+  SKIP_WHEN_NO_DB,
+  makeContractApp,
+  makeLogCapture,
+} from './_harness.js';
 import { makeR2Stub } from './_r2Stub.js';
 
 /**
@@ -103,21 +109,103 @@ test(
   },
 );
 
-test('POST /uploads/sign — byte_size over 25MB cap → 400', SKIP_WHEN_NO_DB, async () => {
-  const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
-  registerUploadsSignRoute(app, { authenticate, r2: makeR2Stub() });
+test(
+  'SG1 (#135) POST /uploads/sign — over 25 MB is 422 media_too_large and nothing is signed; at the cap 200; a wrong purpose or type is answered first; a byte_size that is no size is 400',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);
+    const r2 = makeR2Stub();
+    registerUploadsSignRoute(app, { authenticate, r2 });
+    const sign = async (purpose: string, content_type: string, byte_size: unknown) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/uploads/sign',
+        payload: { purpose, content_type, byte_size },
+      });
+      return [res.statusCode, res.json<{ error?: { code: string } }>().error?.code];
+    };
 
-  const res = await app.inject({
-    method: 'POST',
-    url: '/uploads/sign',
-    payload: {
-      purpose: 'dog-profile',
-      content_type: 'image/jpeg',
-      byte_size: 26 * 1024 * 1024,
-    },
-  });
-  assert.equal(res.statusCode, 400);
-});
+    assert.deepEqual(await sign('message-attachment', 'video/quicktime', MAX_UPLOAD_BYTES + 1), [
+      422,
+      'media_too_large',
+    ]);
+    assert.deepEqual(await sign('dog-profile', 'image/jpeg', MAX_UPLOAD_BYTES + 1), [
+      422,
+      'media_too_large',
+    ]);
+    // The order: who may use the purpose, then the type, then the size (O-HEIC r2 NIT 3).
+    assert.deepEqual(await sign('class-week', 'image/jpeg', MAX_UPLOAD_BYTES + 1), [
+      403,
+      'forbidden',
+    ]);
+    assert.deepEqual(await sign('dog-profile', 'video/mp4', MAX_UPLOAD_BYTES + 1), [
+      400,
+      'bad_request',
+    ]);
+    for (const size of [0, '1024', 1.5]) {
+      assert.deepEqual(await sign('dog-profile', 'image/jpeg', size), [400, 'bad_request']);
+    }
+    assert.deepEqual(r2.calls, [], 'nothing signed');
+
+    assert.deepEqual(await sign('dog-profile', 'image/jpeg', MAX_UPLOAD_BYTES), [200, undefined]);
+  },
+);
+
+test(
+  'SG2 (#135) POST /uploads/sign — every 400 and 422 writes one warn line saying what was refused and why, and no line names a key',
+  SKIP_WHEN_NO_DB,
+  async () => {
+    const refusal = async (payload: Record<string, unknown>) => {
+      const log = makeLogCapture();
+      const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL, log);
+      registerUploadsSignRoute(app, { authenticate, r2: makeR2Stub() });
+      await app.inject({ method: 'POST', url: '/uploads/sign', payload });
+      return log.lines
+        .filter((l) => l['uploadCheck'] !== undefined)
+        .map((l) => [l['level'], l['reason'], l['purpose'], l['contentType'], l['byteSize']]);
+    };
+    const video = { purpose: 'message-attachment', content_type: 'video/quicktime' };
+    const over = MAX_UPLOAD_BYTES + 1;
+    assert.deepEqual(await refusal({ ...video, byte_size: over }), [
+      [40, 'size', 'message-attachment', 'video/quicktime', over],
+    ]);
+    assert.deepEqual(await refusal({ ...video, purpose: 'dog-profile', byte_size: 100 }), [
+      [40, 'type', 'dog-profile', 'video/quicktime', 100],
+    ]);
+    assert.deepEqual(await refusal({ ...video, byte_size: 0 }), [
+      [40, 'schema: byte_size', 'message-attachment', 'video/quicktime', 0],
+    ]);
+    // A field the contract does not have is refused at the root: neither its name nor its value is logged.
+    const log = makeLogCapture();
+    const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL, log);
+    registerUploadsSignRoute(app, { authenticate, r2: makeR2Stub() });
+    await app.inject({
+      method: 'POST',
+      url: '/uploads/sign',
+      payload: { ...video, byte_size: 100, file_name: 'IMG_1234.MOV' },
+    });
+    const refused = log.lines.filter((l) => l['uploadCheck'] !== undefined);
+    assert.deepEqual(
+      refused.map((l) => l['reason']),
+      ['schema: (root)'],
+    );
+    assert.ok(!JSON.stringify(log.lines).includes('IMG_1234'), 'no file name');
+
+    // An upload that is signed writes no refusal, and its line names no key either.
+    const signed = await app.inject({
+      method: 'POST',
+      url: '/uploads/sign',
+      payload: { ...video, byte_size: 100 },
+    });
+    assert.equal(signed.statusCode, 200, signed.body);
+    assert.equal(log.lines.filter((l) => l['uploadCheck'] !== undefined).length, 1);
+    assert.ok(
+      log.lines.some((l) => l['msg'] === 'r2 upload signed'),
+      'the signed line is recorded',
+    );
+    assert.ok(!JSON.stringify(log.lines).includes(signed.json<{ key: string }>().key), 'no key');
+  },
+);
 
 test('POST /uploads/sign — unknown purpose enum → 400', SKIP_WHEN_NO_DB, async () => {
   const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL);

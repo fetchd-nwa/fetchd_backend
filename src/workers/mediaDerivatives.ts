@@ -11,6 +11,7 @@ import {
   type MediaDerivativeJobRow,
 } from '../db/repositories/mediaDerivativeJobsRepository.js';
 import { withActor } from '../db/tx.js';
+import { IMAGE_PIXEL_LIMIT } from '../lib/imageCheck.js';
 import { defaultR2Client, type R2Client } from '../lib/r2.js';
 import type { WorkerLogger } from './workerLogger.js';
 
@@ -210,9 +211,12 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
   const { bytes } = await r2.getObjectBytes({ key: asset.objectKey });
   const sourceBuffer = Buffer.from(bytes);
 
-  // sharp().metadata() reads the header only — cheap. Validates that the
-  // bytes are a parseable image before we kick off three resize pipelines.
-  const metadata = await sharp(sourceBuffer).metadata();
+  // sharp().metadata() reads the header only — cheap, and all it proves: a photo sharp
+  // cannot decode still answers it. The upload road (`lib/imageCheck.ts`) is what opens a
+  // photo; a row from before it can fail in the pipelines below.
+  const metadata = await sharp(sourceBuffer, {
+    limitInputPixels: IMAGE_PIXEL_LIMIT,
+  }).metadata();
   const sourceWidth = metadata.width ?? 0;
   const sourceHeight = metadata.height ?? 0;
   if (sourceWidth === 0 || sourceHeight === 0) {
@@ -224,7 +228,7 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
     // `withoutEnlargement` so a 200×150 source stays its native size for
     // the 'feed' (600) and 'lightbox' (1200) variants — no point upscaling
     // pixels we don't have. The thumb is always produced.
-    const pipeline = sharp(sourceBuffer)
+    const pipeline = sharp(sourceBuffer, { limitInputPixels: IMAGE_PIXEL_LIMIT })
       .rotate() // honor EXIF orientation; iPhone uploads often arrive sideways
       .resize({ width: size.width, withoutEnlargement: true })
       .webp({ quality: WEBP_QUALITY });
@@ -252,7 +256,7 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
 async function computeBlurhash(sourceBuffer: Buffer): Promise<string> {
   // Blurhash needs raw RGBA pixels in a small grid. Resize to a fixed size
   // first so the encode is fast regardless of source resolution.
-  const { data, info } = await sharp(sourceBuffer)
+  const { data, info } = await sharp(sourceBuffer, { limitInputPixels: IMAGE_PIXEL_LIMIT })
     .rotate()
     .resize({ width: BLURHASH_SAMPLE_SIZE, height: BLURHASH_SAMPLE_SIZE, fit: 'inside' })
     .ensureAlpha()

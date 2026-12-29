@@ -30,6 +30,7 @@ import {
   nulMessage,
   tableSnapshot,
 } from './_nulGuard.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 import * as rs from './_requestServices.js';
@@ -241,7 +242,8 @@ describe('P-S6-1: a NUL anywhere in a request is 400 naming its path, before aut
     const { app: portal, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
     withTestBus(portal);
     registerMediaRoute(portal, { authenticate, r2: makeR2Stub() });
-    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0x00, 0x0d, 0x00]);
+    const bytes = await tinyJpeg();
+    assert.ok(bytes.includes(0x00), 'the photo holds a zero byte');
     const res = await portal.inject({
       method: 'POST',
       url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
@@ -539,7 +541,7 @@ describe('P-S6-5: the NUL walker reads at most 1 MiB; only a file uploads up to 
     ]);
   });
 
-  test('(ii) staff, an image/png body just under 25 MiB uploads: 201, the R2 fake holds exactly those bytes; one byte over 25 MiB is 413', SKIP_WHEN_NO_DB, async () => {
+  test('(ii) staff, a video/mp4 body just under 25 MiB uploads: 201, the R2 fake holds exactly those bytes; one byte over 25 MiB is 413', SKIP_WHEN_NO_DB, async () => {
     const { app: portal, authenticate } = makeContractApp(FIXTURE_STAFF_PRINCIPAL);
     withTestBus(portal);
     const r2 = makeR2Stub();
@@ -547,21 +549,23 @@ describe('P-S6-5: the NUL walker reads at most 1 MiB; only a file uploads up to 
     const upload = (payload: Buffer) =>
       portal.inject({
         method: 'POST',
-        url: `/media/upload?purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`,
-        headers: { 'content-type': 'image/png', 'idempotency-key': `s6-25mib-${randomUUID()}` },
+        // A video: the server stores its bytes as sent, and a photo as its own clean copy (O-HEIC).
+        url: `/media/upload?purpose=report-video&report_id=${FIXTURE_IDS.reportFoundationId}`,
+        headers: { 'content-type': 'video/mp4', 'idempotency-key': `s6-25mib-${randomUUID()}` },
         payload,
       });
     const puts = () => r2.calls.filter((call) => call.method === 'putObjectBytes');
 
     const bytes = randomBytes(MAX_UPLOAD_BYTES - 1);
+    bytes.write('\0\0\0\x18ftypmp42', 'latin1'); // an MP4's first bytes, so chance never spells a photo's
     const res = await upload(bytes);
     assert.equal(res.statusCode, 201, res.body.slice(0, 300));
     const media = res.json() as { purpose: string; kind: string };
-    assert.deepEqual([media.purpose, media.kind], ['report-photo', 'image']);
+    assert.deepEqual([media.purpose, media.kind], ['report-video', 'video']);
     assert.equal(puts().length, 1, 'one PUT to R2');
     const stored = r2.objects.get(puts()[0]!.key);
     assert.ok(stored !== undefined, 'the object is in the R2 fake');
-    assert.equal(stored.contentType, 'image/png');
+    assert.equal(stored.contentType, 'video/mp4');
     assert.equal(stored.bytes.byteLength, MAX_UPLOAD_BYTES - 1);
     assert.ok(Buffer.from(stored.bytes).equals(bytes), 'the R2 fake holds exactly the bytes sent');
 

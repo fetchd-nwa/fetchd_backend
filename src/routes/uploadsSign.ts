@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requirePrincipal, resolveAuthHook, type AuthRouteOptions } from '../auth/plugin.js';
 import {
@@ -13,6 +13,8 @@ import {
   assertContentTypeMatchesPurpose,
   assertNotProxyOnly,
   mediaObjectKey,
+  uploadScope,
+  uploadTooLarge,
 } from '../lib/mediaKeys.js';
 import { defaultR2Client, type R2Client } from '../lib/r2.js';
 import { formatZodIssues } from '../lib/zodIssues.js';
@@ -26,9 +28,14 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  * (DATA-CONTRACT §C.2).
  *
  * Auth: any authenticated principal (owner or staff). The signed URL is
- * single-use and short-lived; abuse vectors are bounded by the TTL. The
- * server generates the key under `{purpose}/{owner_id-or-staff_id}/{uuid}`
- * so a leaked credential can't write to another principal's path namespace.
+ * short-lived; abuse vectors are bounded by the TTL. The server generates the
+ * key under `{purpose}/{owner_id-or-staff_id}/{uuid}` so a leaked credential
+ * can't write to another principal's path namespace.
+ *
+ * Refusals, in order: a malformed payload 400; a purpose only the staff proxy
+ * takes 403; a type the purpose does not take 400; a claimed size over the cap
+ * 422. Each 400 and 422 leaves one warn line saying why: her video's refusal
+ * left none (#135).
  *
  * No `Idempotency-Key` required — this route doesn't write to the DB.
  * A client retry just gets a new presigned URL + new key; orphan keys
@@ -47,7 +54,8 @@ const bodySchema = z
   .object({
     purpose: mediaPurposeSchema,
     content_type: z.string().min(1),
-    byte_size: z.number().int().positive().max(MAX_UPLOAD_BYTES),
+    // The cap is the handler's: over it is 422 `media_too_large`, not a malformed payload (#135).
+    byte_size: z.number().int().positive(),
   })
   .strict();
 
@@ -81,6 +89,8 @@ export function registerUploadsSignRoute(
       const principal = requirePrincipal(request);
       const parsed = bodySchema.safeParse(request.body);
       if (!parsed.success) {
+        const paths = parsed.error.issues.map((issue) => issue.path.join('.') || '(root)');
+        logRefusal(request.log, `schema: ${paths.join(', ')}`, request.body);
         throw new ApiError(
           'bad_request',
           `invalid upload sign payload: ${formatZodIssues(parsed.error)}`,
@@ -91,11 +101,18 @@ export function registerUploadsSignRoute(
       // Item 110 Slice 2: a purpose staff upload only through `POST /media/upload` is 403 for
       // any caller, before the content-type check and before anything is signed.
       assertNotProxyOnly(purpose);
-      assertContentTypeMatchesPurpose(purpose, content_type);
+      try {
+        assertContentTypeMatchesPurpose(purpose, content_type);
+      } catch (err) {
+        logRefusal(request.log, 'type', parsed.data);
+        throw err;
+      }
+      if (byte_size > MAX_UPLOAD_BYTES) {
+        logRefusal(request.log, 'size', parsed.data);
+        throw uploadTooLarge();
+      }
 
-      const principalScope =
-        principal.kind === 'owner' ? `owner-${principal.ownerId}` : `staff-${principal.staffId}`;
-      const key = mediaObjectKey(purpose, principalScope, content_type);
+      const key = mediaObjectKey(purpose, uploadScope(principal), content_type);
 
       const { url, headers } = await r2.signPutUrl({
         key,
@@ -105,12 +122,35 @@ export function registerUploadsSignRoute(
 
       const expiresAt = new Date(Date.now() + PUT_URL_TTL_SECONDS * 1000).toISOString();
 
-      // Byte-size is informational at sign-time (R2 will enforce on PUT
-      // via the actual content-length); we log it for observability so
-      // an attacker-claimed small upload that arrives large is visible.
-      request.log.info({ purpose, key, byteSize: byte_size }, 'r2 upload signed');
+      // The claimed size is only a claim: the URL signs no length, so `POST /media`
+      // measures what landed. Logged so a small claim that arrives large is visible.
+      request.log.info({ purpose, byteSize: byte_size }, 'r2 upload signed');
 
       return { url, headers, key, expires_at: expiresAt };
     },
+  );
+}
+
+/**
+ * The one line a refused sign leaves. `body` may be anything a client sent, so only the three
+ * fields that say what was refused are read, and only a short string or a number is logged.
+ */
+function logRefusal(log: FastifyBaseLogger, reason: string, body: unknown): void {
+  const sent = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const loggable = (value: unknown): string | number =>
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string'
+        ? value.slice(0, 100)
+        : typeof value;
+  log.warn(
+    {
+      uploadCheck: 'refused',
+      reason,
+      purpose: loggable(sent['purpose']),
+      contentType: loggable(sent['content_type']),
+      byteSize: loggable(sent['byte_size']),
+    },
+    'upload refused at sign',
   );
 }

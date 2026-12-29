@@ -26,6 +26,7 @@ import {
   staffReply,
   startThread,
 } from './_messaging.js';
+import { tinyJpeg } from './_photoBytes.js';
 import { makeR2Stub } from './_r2Stub.js';
 import { withTestBus } from './_realtime.js';
 
@@ -68,7 +69,7 @@ type Msg = {
   attachments?: Array<{ media_id: string; kind: string; url: string }>;
 };
 
-const JPEG = Buffer.from('a staff photo of a scrape on Waffles’ paw');
+const JPEG = await tinyJpeg();
 
 /** A staff photo through the real upload arm (the p2a lane's), stamped for `threadId`'s family. */
 async function uploadStaffPhoto(threadId: string, contentType = 'image/jpeg'): Promise<string> {
@@ -79,7 +80,8 @@ async function uploadStaffPhoto(threadId: string, contentType = 'image/jpeg'): P
     method: 'POST',
     url: `/media/upload?purpose=message-attachment&thread_id=${threadId}`,
     headers: { 'content-type': contentType, 'idempotency-key': `up-${randomUUID()}` },
-    payload: JPEG,
+    // Photo bytes sent as a video are refused (O-HEIC §2, L1).
+    payload: contentType.startsWith('image/') ? JPEG : Buffer.from('fake-mp4-bytes'),
   });
   assert.equal(res.statusCode, 201, res.body);
   const id = (res.json() as { id: string }).id;

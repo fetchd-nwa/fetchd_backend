@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Principal } from '../auth/principal.js';
 import type { MediaPurpose } from '../contracts/wire.js';
 import { ApiError } from './errors.js';
 
@@ -10,7 +11,8 @@ import { ApiError } from './errors.js';
  *
  * The R2 object key is always SERVER-generated (`{purpose}/{scope}/{uuid}.{ext}`)
  * so a client can't choose or collide a key, and a leaked credential can't
- * write outside its own scope namespace.
+ * write outside its own scope namespace. `POST /media` takes the key back from
+ * the client, so it asks {@link assertOwnUploadKey} before it reads anything.
  */
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB — generous for high-res phone photos
@@ -38,6 +40,20 @@ export const VIDEO_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * 422 `media_too_large`, with one sentence wherever it is refused: by the claim at
+ * `POST /uploads/sign`, or by what landed at `POST /media`.
+ */
+export function uploadTooLarge(): ApiError {
+  const megabytes = MAX_UPLOAD_BYTES / (1024 * 1024);
+  return new ApiError('media_too_large', `This file is over ${megabytes} MB, so it wasn't saved.`);
+}
+
+/** `Image/JPEG; charset=binary` is `image/jpeg`: a type's case and parameters carry nothing here. */
+function bareContentType(contentType: string): string {
+  return (contentType.split(';')[0] ?? '').trim().toLowerCase();
+}
+
+/**
  * Enforce the per-purpose content-type rule. Image purposes accept image/*;
  * `report-video` accepts video MIMEs; `message-attachment` accepts EITHER
  * (owners send both photos and videos in chat). Day-17 ships sharp-only — a
@@ -45,8 +61,8 @@ export const VIDEO_TYPES: ReadonlySet<string> = new Set([
  * stored + readable. Throws 400 on a mismatch.
  */
 export function assertContentTypeMatchesPurpose(purpose: MediaPurpose, contentType: string): void {
-  const isImage = IMAGE_TYPES.has(contentType);
-  const isVideo = VIDEO_TYPES.has(contentType);
+  const isImage = IMAGE_TYPES.has(bareContentType(contentType));
+  const isVideo = VIDEO_TYPES.has(bareContentType(contentType));
 
   // A class week's file (item 110 Slice 2) is a photo or a video, as a chat attachment is.
   if (purpose === 'message-attachment' || purpose === 'class-week') {
@@ -97,7 +113,12 @@ export function assertNotProxyOnly(purpose: MediaPurpose): void {
 
 /** Map a content type to its media kind. Videos are `video/*`; everything else image. */
 export function mediaKindForContentType(contentType: string): 'image' | 'video' {
-  return contentType.startsWith('video/') ? 'video' : 'image';
+  return bareContentType(contentType).startsWith('video/') ? 'video' : 'image';
+}
+
+/** The part of an upload key that names who signed it: only that principal may register it. */
+export function uploadScope(principal: Principal): string {
+  return principal.kind === 'owner' ? `owner-${principal.ownerId}` : `staff-${principal.staffId}`;
 }
 
 /** Server-generated R2 object key: `{purpose}/{principal-scope}/{uuid}.{ext}`. */
@@ -109,8 +130,29 @@ export function mediaObjectKey(
   return `${purpose}/${principalScope}/${randomUUID()}${extensionForContentType(contentType)}`;
 }
 
+/**
+ * 400 unless `key` is one `POST /uploads/sign` could have given this caller for this purpose:
+ * `{purpose}/{scope}/` and one plain name. The register road reads that object and writes the
+ * photo's clean copy beside it, so a key of another family's, or of another purpose, stops here.
+ */
+export function assertOwnUploadKey(key: string, purpose: MediaPurpose, scope: string): void {
+  const folder = `${purpose}/${scope}/`;
+  const name = key.startsWith(folder) ? key.slice(folder.length) : '';
+  if (!/^[\w-]+(\.[\w-]+)*$/.test(name)) {
+    throw new ApiError('bad_request', `key is not an upload of yours for purpose '${purpose}'`);
+  }
+}
+
+/**
+ * Where the clean copy of the photo sent at `key` lives: `…/<uuid>.clean.jpg`, beside it. The same
+ * key each time, so a replayed register rewrites the same object.
+ */
+export function cleanKey(key: string, contentType: string): string {
+  return `${key.replace(/\.[\w-]+$/, '')}.clean${extensionForContentType(contentType)}`;
+}
+
 function extensionForContentType(contentType: string): string {
-  switch (contentType) {
+  switch (bareContentType(contentType)) {
     case 'image/jpeg':
       return '.jpg';
     case 'image/png':

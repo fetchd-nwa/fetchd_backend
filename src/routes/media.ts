@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from 'fastify';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { requirePrincipal, resolveAuthHook, type AuthRouteOptions } from '../auth/plugin.js';
@@ -32,11 +32,21 @@ import { liveThreadsAttaching } from '../realtime/mediaThreads.js';
 import { threadPublisherFor } from '../realtime/publish.js';
 import { ApiError } from '../lib/errors.js';
 import {
+  IMAGE_SIGNATURE_BYTES,
+  cleanPhoto,
+  photoUnreadable,
+  refusePhotoSentAsVideo,
+} from '../lib/imageCheck.js';
+import {
   MAX_UPLOAD_BYTES,
   assertContentTypeMatchesPurpose,
   assertNotProxyOnly,
+  assertOwnUploadKey,
+  cleanKey,
   mediaKindForContentType,
   mediaObjectKey,
+  uploadScope,
+  uploadTooLarge,
 } from '../lib/mediaKeys.js';
 import {
   requireOwner,
@@ -44,7 +54,12 @@ import {
   type OwnerPrincipal,
   type StaffPrincipal,
 } from '../lib/principalNarrows.js';
-import { defaultR2Client, type HeadObjectResult, type R2Client } from '../lib/r2.js';
+import {
+  ObjectTooLargeError,
+  defaultR2Client,
+  type HeadObjectResult,
+  type R2Client,
+} from '../lib/r2.js';
 import { uuidId } from '../lib/uuidId.js';
 import { formatZodIssues } from '../lib/zodIssues.js';
 
@@ -94,12 +109,19 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  * may GET/DELETE any live media (reviewing a report needs the dog's photos
  * regardless of which owner authored them).
  *
+ * What is stored (O-HEIC, wire 9.3.0-pre.96): on both roads a photo is opened
+ * before anything is recorded, and the row names the server's own clean copy: a
+ * JPEG or PNG, upright, with no position. One that does not open is 422
+ * `media_unreadable`. So an image row exists only if its original opens. A video
+ * is stored as sent; a photo declared as a video is refused.
+ *
  * Lifecycle:
  *   1. `POST /uploads/sign` → PUT bytes directly to R2.
- *   2. `POST /media {key, purpose, dog_id?|report_id?}` → server
- *      `r2.headObject` to confirm the upload landed → INSERT media_assets row
- *      + enqueue a `media_derivative_jobs` row in the same tx (rolls back
- *      together on any post-insert failure).
+ *   2. `POST /media {key, purpose, dog_id?|report_id?}` → the landed object is
+ *      checked, and a photo's clean copy written beside it
+ *      ({@link checkLandedUpload}) → INSERT media_assets row + enqueue a
+ *      `media_derivative_jobs` row in the same tx (rolls back together on any
+ *      post-insert failure).
  *   3. Background: the derivatives worker (`runMediaDerivativesOnce`,
  *      composed into the scheduler tick) claims the job, runs sharp,
  *      writes thumb/feed/lightbox WebPs to R2, updates `media_assets.
@@ -269,10 +291,10 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     // runs before any R2 round-trip so a forbidden request never touches R2.
     if (body.purpose === 'report-photo' || body.purpose === 'report-video') {
       requireStaff(principal, 'author report media');
-      return authorStaffReportMedia(principal, body, idempotencyKey, r2, reply);
+      return authorStaffReportMedia(principal, body, idempotencyKey, r2, reply, request.log);
     }
     requireOwner(principal, 'upload media');
-    return uploadOwnerMedia(principal, body, idempotencyKey, r2, reply);
+    return uploadOwnerMedia(principal, body, idempotencyKey, r2, reply, request.log);
   });
 
   // -------------------------------------------------------------------------
@@ -424,14 +446,6 @@ function registerMediaUploadProxy(
           throw new ApiError('bad_request', 'empty upload body');
         }
 
-        // Stream the bytes to R2 server-side, then record the row. The PUT is
-        // before `withMutation` (third-party calls stay off the tx); a retry
-        // with the same Idempotency-Key replays the first row and leaves this
-        // PUT's object as a swept-later orphan — so the request hash is the
-        // STABLE metadata (not the per-call random key).
-        const key = mediaObjectKey(query.purpose, `staff-${principal.staffId}`, contentType);
-        await r2.putObjectBytes({ key, contentType, bytes: new Uint8Array(bytes) });
-
         // A conversation attachment or a class week's file is a photo OR a video, by what was sent.
         const kind: MediaKind =
           query.purpose === 'message-attachment' || query.purpose === 'class-week'
@@ -439,6 +453,20 @@ function registerMediaUploadProxy(
             : query.purpose === 'report-video'
               ? 'video'
               : 'image';
+        // Before the key and the PUT, so a refused file is never stored, and before
+        // `withMutation`, so it keeps no idempotency record.
+        if (kind === 'video') refusePhotoSentAsVideo(bytes, { log: request.log });
+        const file =
+          kind === 'image' ? await cleanPhoto(bytes, { log: request.log }) : { bytes, contentType };
+
+        // Stream the bytes to R2 server-side, then record the row. The PUT is
+        // before `withMutation` (third-party calls stay off the tx); a retry
+        // with the same Idempotency-Key replays the first row and leaves this
+        // PUT's object as a swept-later orphan — so the request hash is the
+        // STABLE metadata (not the per-call random key).
+        const key = mediaObjectKey(query.purpose, uploadScope(principal), file.contentType);
+        await r2.putObjectBytes({ key, contentType: file.contentType, bytes: file.bytes });
+
         const outcome = await withMutation<MediaAssetRow>(
           {
             principal,
@@ -468,8 +496,8 @@ function registerMediaUploadProxy(
               kind,
               purpose: query.purpose,
               objectKey: key,
-              contentType,
-              bytes: bytes.length,
+              contentType: file.contentType,
+              bytes: file.bytes.byteLength,
               createdBy: 'staff',
             });
             return { status: 201, body: row };
@@ -485,7 +513,7 @@ function registerMediaUploadProxy(
 /**
  * Owner upload arm: dog-profile / owner-avatar / message-attachment. Stamps
  * the principal's own owner_id; `dog-profile` additionally requires + verifies
- * ownership of the dog. Mirrors the staff arm's structure (verify upload →
+ * ownership of the dog. Mirrors the staff arm's structure (check the upload →
  * tx[create + enqueue] → sign), differing only in the linkage source.
  */
 async function uploadOwnerMedia(
@@ -494,12 +522,10 @@ async function uploadOwnerMedia(
   idempotencyKey: string,
   r2: R2Client,
   reply: FastifyReply,
+  log: FastifyBaseLogger,
 ): Promise<MediaWire> {
   const linkage = ownerUploadLinkage(body.purpose, body.dog_id ?? null, body.report_id ?? null);
-  const head = await verifyUploadLanded(r2, body.key);
-  // Kind follows the actual uploaded content type — a message-attachment can be
-  // a photo OR a video; dog-profile/owner-avatar are image-gated upstream.
-  const kind = mediaKindForContentType(head.contentType);
+  const file = await checkLandedUpload(r2, body, uploadScope(principal), log);
 
   const outcome = await withMutation<MediaAssetRow>(
     {
@@ -520,11 +546,11 @@ async function uploadOwnerMedia(
         ownerId: principal.ownerId,
         dogId: linkage.dogId,
         reportId: linkage.reportId,
-        kind,
+        kind: file.kind,
         purpose: body.purpose,
-        objectKey: body.key,
-        contentType: head.contentType,
-        bytes: head.bytes,
+        objectKey: file.objectKey,
+        contentType: file.contentType,
+        bytes: file.bytes,
         createdBy: 'owner',
       });
       return { status: 201, body: row };
@@ -547,6 +573,7 @@ async function authorStaffReportMedia(
   idempotencyKey: string,
   r2: R2Client,
   reply: FastifyReply,
+  log: FastifyBaseLogger,
 ): Promise<MediaWire> {
   const reportId = body.report_id ?? null;
   if (reportId === null || reportId === '') {
@@ -558,8 +585,7 @@ async function authorStaffReportMedia(
       `purpose '${body.purpose}' derives dog_id from the report; do not supply it`,
     );
   }
-  const kind: MediaKind = body.purpose === 'report-video' ? 'video' : 'image';
-  const head = await verifyUploadLanded(r2, body.key);
+  const file = await checkLandedUpload(r2, body, uploadScope(principal), log);
 
   const outcome = await withMutation<MediaAssetRow>(
     {
@@ -575,11 +601,11 @@ async function authorStaffReportMedia(
         ownerId: linkage.ownerId,
         dogId: linkage.dogId,
         reportId,
-        kind,
+        kind: file.kind,
         purpose: body.purpose,
-        objectKey: body.key,
-        contentType: head.contentType,
-        bytes: head.bytes,
+        objectKey: file.objectKey,
+        contentType: file.contentType,
+        bytes: file.bytes,
         createdBy: 'staff',
       });
       return { status: 201, body: row };
@@ -738,9 +764,56 @@ async function createMediaRow(
 }
 
 /**
+ * What `POST /media` may record, both arms: the object at `body.key` is the caller's own, landed,
+ * fits, is a type the purpose takes, and, for a photo, opens. The row then names the photo's clean
+ * copy, written here; the sent bytes stay in the store under a key no row names (never deleted, R24).
+ * All of it before `withMutation`: store calls stay off the tx, and a refusal keeps no idempotency
+ * record. Everything a signed PUT does not sign is checked here: the length and the type.
+ */
+async function checkLandedUpload(
+  r2: R2Client,
+  { key, purpose }: PostMediaBody,
+  scope: string,
+  log: FastifyBaseLogger,
+): Promise<{ objectKey: string; contentType: string; bytes: number; kind: MediaKind }> {
+  assertOwnUploadKey(key, purpose, scope);
+  const head = await verifyUploadLanded(r2, key);
+  if (head.bytes === 0) throw photoUnreadable();
+  if (head.bytes > MAX_UPLOAD_BYTES) throw uploadTooLarge();
+  assertContentTypeMatchesPurpose(purpose, head.contentType);
+
+  // Kind follows the type that landed: a message-attachment can be a photo OR a video; every other
+  // purpose takes one of the two, just checked.
+  if (mediaKindForContentType(head.contentType) === 'video') {
+    const firstBytes = await r2.getObjectPrefix({ key, bytes: IMAGE_SIGNATURE_BYTES });
+    refusePhotoSentAsVideo(firstBytes, { log });
+    return { objectKey: key, contentType: head.contentType, bytes: head.bytes, kind: 'video' };
+  }
+  const photo = await cleanPhoto(await readLandedPhoto(r2, key), { log });
+  const objectKey = cleanKey(key, photo.contentType);
+  await r2.putObjectBytes({ key: objectKey, contentType: photo.contentType, bytes: photo.bytes });
+  return {
+    objectKey,
+    contentType: photo.contentType,
+    bytes: photo.bytes.byteLength,
+    kind: 'image',
+  };
+}
+
+/** The photo's bytes, bounded by the read itself: its signed URL still works, so it can grow after the head. */
+async function readLandedPhoto(r2: R2Client, key: string): Promise<Uint8Array> {
+  try {
+    return (await r2.getObjectBytes({ key, maxBytes: MAX_UPLOAD_BYTES })).bytes;
+  } catch (err) {
+    if (err instanceof ObjectTooLargeError) throw uploadTooLarge();
+    throw err;
+  }
+}
+
+/**
  * Confirm the upload actually landed in R2 BEFORE inserting a row that
- * references the key. Returns the head (real bytes + content-type) so the row
- * records what landed, not the advisory sign-time `byte_size`. 422 if absent.
+ * references the key. Returns the head (real bytes + content-type), what the
+ * checks read, not the advisory sign-time `byte_size`. 422 if absent.
  */
 async function verifyUploadLanded(r2: R2Client, key: string): Promise<HeadObjectResult> {
   const head = await r2.headObject({ key });
