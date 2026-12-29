@@ -374,6 +374,8 @@ describe('O-HEIC part 2: one photo open at a time', SKIP_WHEN_NO_DB, () => {
     await until(() => photoTurns.waiting === 1 || methods(photo.r2).includes('getObjectBytes'));
     assert.deepEqual(methods(photo.r2), ['headObject'], 'the photo is not read yet');
 
+    assert.equal(connectionsHeld(), 0, 'neither holds a connection');
+
     // Every connection taken, for as long as it lasts: neither can get one until the end.
     const patience = pool.options.connectionTimeoutMillis;
     pool.options.connectionTimeoutMillis = 0;
