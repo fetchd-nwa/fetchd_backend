@@ -9,6 +9,7 @@ import {
   assertNoOtherPhones,
   cleanAnnouncementPush,
   clearFixtureOwnerQueue,
+  deleteAnnouncement,
   idsOf,
   makeFamilies,
   ownersWith,
@@ -34,6 +35,8 @@ import {
  * character, else 400 `bad_request` naming `place`, nothing written. PATCH `place: null` clears it. The family read
  * carries it when set and omits it when not; the staff row carries it raw (`null` = none). It is words only: no
  * audience, no notification words, no re-plan and no one-action count. The audit trigger keeps it like any column.
+ * A PATCH that does not name it keeps it, a new kind included, and so does a removal (Revision 3.10c, item 7): the
+ * portal's *Used before* offers a deleted post's place from `GET /staff/announcements?state=removed`.
  *
  * The route runs on a contract app whose clock this file holds (`staffApp`, Tue 12 Jan 2027 14:00 CST, outside the
  * quiet hours, so a post's rows wait at once). No Expo request is made: a post only queues rows.
@@ -81,9 +84,13 @@ async function familyRow(id: string): Promise<AnnouncementWire | undefined> {
   return res.json<AnnouncementWire[]>().find((row) => row.id === id);
 }
 
-/** The staff list's row (`GET /staff/announcements`). */
-async function staffRow(app: ReturnType<typeof staffApp>, id: string): Promise<StaffAnnouncementWire | undefined> {
-  const res = await app.inject({ method: 'GET', url: '/staff/announcements' });
+/** The staff list's row (`GET /staff/announcements`; the removed list with `?state=removed`). */
+async function staffRow(
+  app: ReturnType<typeof staffApp>,
+  id: string,
+  query: '' | '?state=removed' = '',
+): Promise<StaffAnnouncementWire | undefined> {
+  const res = await app.inject({ method: 'GET', url: `/staff/announcements${query}` });
   assert.equal(res.statusCode, 200, res.body);
   return res.json<StaffAnnouncementWire[]>().find((row) => row.id === id);
 }
@@ -252,17 +259,25 @@ test(
 );
 
 test(
-  'P-S7-1 (g) a PATCH that does not name place leaves it: a new title, then a new message, and the place stands in the column, the staff row and the family read',
+  'P-S7-1 (g) a PATCH that does not name place leaves it: a new title, a new message, then a new kind, and the place stands in the column, the staff row and the family read; then a removal leaves it, in the column and in the removed list',
   SKIP_WHEN_NO_DB,
   async () => {
     const app = staffApp({ at: T0 });
     const post = await postAnnouncement(app, { ...GENERAL, place: PARK });
-    for (const body of [{ title: 'Pack walk moved to 10 AM' }, { body: 'Meet by the big oak.' }]) {
+    for (const body of [
+      { title: 'Pack walk moved to 10 AM' },
+      { body: 'Meet by the big oak.' },
+      { category: 'promo' },
+    ]) {
       const patched = await patchAnnouncement(app, post.id, body);
       const what = `after ${Object.keys(body).join()}`;
       assert.equal(patched.place, PARK, `the staff row, ${what}`);
       assert.equal(await storedPlace(post.id), PARK, `the column, ${what}`);
       assert.equal((await familyRow(post.id))?.place, PARK, `the family read, ${what}`);
     }
+
+    await deleteAnnouncement(app, post.id);
+    assert.equal(await storedPlace(post.id), PARK, 'the column, after the removal');
+    assert.equal((await staffRow(app, post.id, '?state=removed'))?.place, PARK, 'the removed list, after the removal');
   },
 );
