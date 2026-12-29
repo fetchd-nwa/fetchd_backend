@@ -19,13 +19,16 @@ import { headerReverse, reverseDropsColumns, stepBytes } from './_stepReverse.js
 /**
  * O-PORTAL-BADGES' own steps test for its group `rs95` (her #132; designs/o-portal-badges.md §5; the
  * shape of rs15's P-S3-10 (c)). M5.95 gives `bookings` the staffer who made each row and an index on
- * `created_at`, and adds `staff_seen` with every live staffer marked as having looked just now.
+ * `created_at`, and adds `staff_seen` with every staffer on file marked as having looked just now,
+ * one who has left included: a rehire clears `expired_at` on the same row (`staffProvision.ts`), so
+ * without a mark every booking since their first day would be new to them.
  *
  * It is replayed in one transaction rolled back: born from schema.sql → a stamped booking, a mark, an
  * expired staffer planted → M5.95's reverse, read from its header (`_stepReverse.ts`): schema.sql's
  * structure less one table and one column, every booking kept → M5.95's bytes, as production receives
  * them: born's fingerprint (`scripts/db/fingerprint.sql`) and shapes, every booking kept and made by
- * no staffer, the marks exactly the live staffers' → the reverse again: the base, object for object.
+ * no staffer, the marks exactly every staffer's but the school's → the reverse again: the base,
+ * object for object.
  */
 
 registerFixtureHooks();
@@ -142,7 +145,7 @@ test("M5.95 (a) runs inside the runner's transaction: its id, no directive, no c
 });
 
 test(
-  "M5.95 (b) on the database it meets, in one rolled-back transaction: its reverse gives schema.sql's structure less its table and column, every booking kept; its bytes give born's fingerprint and shapes, every booking kept and made by no staffer, and a mark at now() for every live staffer, screen and campus alone; the reverse again gives the base",
+  "M5.95 (b) on the database it meets, in one rolled-back transaction: its reverse gives schema.sql's structure less its table and column, every booking kept; its bytes give born's fingerprint and shapes, every booking kept and made by no staffer, and a mark at now() for every staffer but the school's row, one who has left too, at each screen and campus; the reverse again gives the base",
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {
@@ -227,10 +230,12 @@ test(
         'no row on file is stamped',
       );
 
-      // Every live staffer × screen × campus, at the step's now(): not Rachel, who left, nor the school's row.
-      const live = [
+      // Every staffer × screen × campus, at the step's now(): Rachel too, who left and may be rehired
+      // on this row; not the school's row.
+      const marked = [
         FIXTURE_IDS.staffAmberId,
         FIXTURE_IDS.staffDonavanId,
+        FIXTURE_IDS.staffRachelId,
         FIXTURE_IDS.staffShanthiId,
       ];
       assert.deepEqual(
@@ -239,7 +244,7 @@ test(
           `SELECT staff_id || ' ' || screen || ' ' || location || CASE WHEN seen_at = now() THEN '' ELSE ' not now()' END
                   AS line FROM staff_seen ORDER BY 1`,
         ),
-        live
+        marked
           .flatMap((id) =>
             STAFF_SEEN_SCREENS.flatMap((s) => LOCATIONS.map((l) => `${id} ${s} ${l}`)),
           )

@@ -8,13 +8,17 @@
 -- row on file keeps NULL: each is older than every mark below, so none is counted.
 --
 -- The last look. `staff_seen` holds one mark per staffer, portal screen and campus, moved by `POST /staff/seen` and
--- never back. Every live staffer but the school's system row is marked here at this step's now(), so day one shows
--- nothing old; a staffer added later counts from their own `created_at` until a first look.
+-- never back. Every staffer but the school's system row is marked here at this step's now(), so day one shows
+-- nothing old. One who has left is marked too: a rehire clears `expired_at` on the same row, whose `created_at` is
+-- their first day, so with no mark every booking since then would be new to them. A staffer added later counts from
+-- their own `created_at` until a first look.
 --
 -- `bookings_created_at_idx` serves the bell's one aggregate per call.
 --
--- Additive: no existing row changes. The ADD COLUMN is nullable with no default (metadata only); the CREATE INDEX
--- holds writes to `bookings` while it builds (seconds at pilot size).
+-- Additive: no existing row changes. What it holds until the step commits: `bookings` whole, reads too (the ADD COLUMN
+-- takes ACCESS EXCLUSIVE, and the CREATE INDEX builds under it), and writes, not reads, to `staff` and `locations` (the
+-- foreign keys' SHARE ROW EXCLUSIVE). The column is nullable with no default, so metadata only; the index is the part
+-- that grows with the table (10 ms measured at 59,990 rows). `lock_timeout` bounds the wait for a lock, not the hold.
 --
 -- Rev. (1518 (5)), in this order:
 --   DROP TABLE staff_seen;
@@ -46,5 +50,4 @@ SELECT s.id, screen, l.slug
   FROM staff s
  CROSS JOIN unnest(ARRAY['bookings', 'lodging', 'lessons']) AS screen
  CROSS JOIN locations l
- WHERE s.expired_at IS NULL
-   AND NOT s.is_system_account;
+ WHERE NOT s.is_system_account;

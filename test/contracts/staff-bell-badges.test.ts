@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { sql } from 'drizzle-orm';
+import pg from 'pg';
 import type { Principal } from '../../src/auth/principal.js';
 import type {
   ApiErrorEnvelope,
@@ -10,15 +11,19 @@ import type {
   PostBookingOrdersResponse,
 } from '../../src/contracts/wire.js';
 import { db } from '../../src/db/client.js';
+import { registerStaffBookingsRoute } from '../../src/routes/staffBookings.js';
 import { restoreDaySeeds } from './_dayFixture.js';
+import { FIXTURE_NOW } from './_fixture.js';
 import {
   FIXTURE_OWNER_PRINCIPAL,
   SKIP_WHEN_NO_DB,
+  makeContractApp,
   plantFamily as plantContactFamily,
   registerFixtureHooks,
   removeFamilies,
 } from './_harness.js';
 import { ownerApp, removeSchoolThreads, startThread } from './_messaging.js';
+import { waitForBlockedBackends } from './_poolFixture.js';
 import { plantRequest } from './_requestServices.js';
 import {
   DAY,
@@ -337,6 +342,32 @@ describe('the `new_*` counts', () => {
       assert.deepEqual((await newFor(AMBER)).all, [2, 0, 0]);
     },
   );
+
+  test(
+    'B4 a booking made at the mark’s own instant is old, one microsecond later is new: at a campus, and with none',
+    SKIP_WHEN_NO_DB,
+    async () => {
+      await look(AMBER, 'lodging', [F, B]);
+      const marks = await marksOf(AMBER.staffId);
+      const mark = marks['lodging/fayetteville'] as string;
+      assert.equal(marks['lodging/bentonville'], mark, 'one look, one instant');
+      await plant({ category: 'boarding', location: F, createdAt: mark });
+      await plant({ category: 'boarding', location: null, createdAt: mark });
+      assert.deepEqual((await newFor(AMBER)).all, [0, 0, 0], 'at the mark');
+
+      const { rows } = await db.execute<{ at: string }>(
+        sql`SELECT (${mark}::timestamptz + interval '1 microsecond')::text AS at`,
+      );
+      const after = rows[0]?.at as string;
+      const atF = await plant({ category: 'boarding', location: F, createdAt: after });
+      const noCampus = await plant({ category: 'boarding', location: null, createdAt: after });
+      assert.deepEqual((await newFor(AMBER)).all, [0, 2, 0], 'one microsecond after');
+      assert.deepEqual(
+        idsOf((await look(AMBER, 'lodging', [F])).bookings).sort(),
+        [atF, noCampus].sort(),
+      );
+    },
+  );
 });
 
 describe('POST /staff/seen', () => {
@@ -572,6 +603,35 @@ describe('POST /staff/seen', () => {
   );
 
   test(
+    'B13 a listed row is the row GET /staff/bookings gives: who booked it and a lesson’s home address with it',
+    SKIP_WHEN_NO_DB,
+    async () => {
+      const id = await plant({
+        category: 'private-lesson',
+        location: F,
+        madeBy: SHANTHI.staffId,
+      });
+      await db.execute(sql`
+      UPDATE bookings
+         SET booked_by_staff_id = ${SHANTHI.staffId}, lesson_setting = 'home',
+             lesson_address_line1 = '1 Test Way', lesson_address_city = 'Rogers',
+             lesson_address_state = 'AR', lesson_address_zip = '72756'
+       WHERE id = ${id}`);
+      const { app, authenticate } = makeContractApp(AMBER);
+      registerStaffBookingsRoute(app, { authenticate, now: FIXTURE_NOW });
+      const res = await app.inject({
+        method: 'GET',
+        url: '/staff/bookings?category=private-lesson',
+      });
+      assert.equal(res.statusCode, 200, res.body);
+      const theirs = (JSON.parse(res.body) as BookingWire[]).find((row) => row.id === id);
+      assert.equal(theirs?.booked_by_staff?.name, 'Shanthi');
+      assert.equal(theirs?.lesson_address?.line1, '1 Test Way');
+      assert.deepEqual((await look(AMBER, 'lessons', [F])).bookings, [theirs]);
+    },
+  );
+
+  test(
     'B14 a replay answers the stored body and moves no mark; another staffer’s use of the key is 422, and their marks stand',
     SKIP_WHEN_NO_DB,
     async () => {
@@ -602,6 +662,54 @@ describe('POST /staff/seen', () => {
       assert.ok(!stolen.body.includes(first), 'nothing of Amber’s answer');
       assert.deepEqual(await marksOf(SHANTHI.staffId), hers, 'Shanthi’s marks are unwritten');
       assert.deepEqual((await newFor(SHANTHI))[F], [2, 0, 0]);
+    },
+  );
+
+  test(
+    'B14 one key sent again for another screen or another campus is 422, never the first answer; no mark moves',
+    SKIP_WHEN_NO_DB,
+    async () => {
+      await plant({ category: 'day-care', location: F });
+      const key = seenKey();
+      await look(AMBER, 'bookings', [F], { key });
+      const marks = await marksOf(AMBER.staffId);
+      for (const [why, body] of [
+        ['another screen', { screen: 'lodging', locations: [F] }],
+        ['another campus', { screen: 'bookings', locations: [B] }],
+        ['both campuses', { screen: 'bookings', locations: [F, B] }],
+      ] as const) {
+        const res = await postSeen(AMBER, body, { key });
+        assert.equal(res.statusCode, 422, `${why}: ${res.body}`);
+        assert.equal(
+          (JSON.parse(res.body) as ApiErrorEnvelope).error.code,
+          'idempotency_mismatch',
+          why,
+        );
+      }
+      assert.deepEqual(await marksOf(AMBER.staffId), marks);
+    },
+  );
+
+  test(
+    'B15 the mark is the instant the look began: a booking made after its list was read, before its marks are written, still counts',
+    SKIP_WHEN_NO_DB,
+    async () => {
+      const holder = new pg.Client({ connectionString: process.env.DATABASE_URL });
+      await holder.connect();
+      try {
+        await holder.query('BEGIN');
+        // Reads pass and the upsert waits, so the look stands between its list and its marks.
+        await holder.query('LOCK TABLE staff_seen IN EXCLUSIVE MODE');
+        const pending = look(AMBER, 'bookings', [F]);
+        await waitForBlockedBackends(1);
+        const between = await plant({ category: 'day-care', location: F });
+        await holder.query('ROLLBACK');
+        assert.deepEqual(await pending, { bookings: [], more: 0 }, 'the look did not list it');
+        assert.deepEqual((await newFor(AMBER))[F], [1, 0, 0], 'so it still counts');
+        assert.deepEqual(idsOf((await look(AMBER, 'bookings', [F])).bookings), [between]);
+      } finally {
+        await holder.end();
+      }
     },
   );
 
