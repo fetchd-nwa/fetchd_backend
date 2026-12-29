@@ -12,6 +12,28 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.96] — 2026-12-28
+
+ADDITIVE BY TYPE; CHANGES MEANING. Her words of 12-23 (*"not everyone will want to do this, so how do we fix that?"*) and
+her #135, plan one-off O-HEIC, contract A (`designs/o-heic.md` Revision 2 §1; build DECISIONS 1732). Written on
+`9.3.0-pre.16` (`1ed4c46`). **Label provisional:** main names the version at landing. No migration, no new type or field.
+Resync both clients; an old app build shows both codes as today's *Not sent. Tap to try again.*
+
+### Added
+
+- `ApiErrorCode` `media_unreadable` (422): the photo's bytes can't be opened, or a photo was sent as a video. Nothing
+  recorded; sending it again gives the same answer. No `details`.
+- `ApiErrorCode` `media_too_large` (422): over `MAX_UPLOAD_BYTES`, by `UploadsSignRequest.byte_size` or by what landed.
+
+### Changed (meaning)
+
+- `POST /uploads/sign` over the cap: 400 `bad_request` → 422 `media_too_large`. Its other refusals stay.
+- `POST /media`: a `key` outside the caller's own scope, or a landed type the purpose does not take, is 400
+  `bad_request`; an empty object is 422 `media_unreadable`; too many bytes landed is 422 `media_too_large`.
+- `POST /media` and `POST /media/upload`: a photo that can't be opened was 201 with a row that never got its copies; it is
+  422 `media_unreadable`, nothing recorded. `POST /media/upload` over 25 MB stays 413 `internal`.
+- `MediaWire`: an image row's original is the server's clean copy (JPEG or PNG, upright, no metadata). Older rows and
+  videos keep what was sent.
 ## [9.3.0-pre.19] — 2026-12-29
 
 ADDITIVE. O-REQ-EDIT-ORDER (`designs/req-edit-order.md`, Revision 3 with 3a to 3c and Notes 3d to 3f; build DECISIONS 1271, 1304,
