@@ -293,7 +293,7 @@ describe('L3: every refusal, in the contract’s order, writes nothing', () => {
     refused(await postLesson(portal, 'not-a-uuid', lessonBody(), key), 400, 'bad_request');
     refused(await postLesson(portal, FAMILY_A, lessonBody(), null), 400, 'bad_request');
     refused(
-      await postLesson(portal, FAMILY_A, lessonBody({ quoted_price_cents: 100 }), key),
+      await postLesson(portal, FAMILY_A, lessonBody({ price_cents: 100 }), key),
       400,
       'bad_request',
     );
@@ -343,6 +343,15 @@ describe('L3: every refusal, in the contract’s order, writes nothing', () => {
 
     // The dog's own lesson: Dog A with Trainer C, 10:30–11:30.
     const dogsLesson = await plantLesson({ dogIds: [DOG_A], trainerStaffId: TRAINER_C, scheduledAt: SAT_1030 });
+    // O-REQ-EDIT-ORDER (9.3.0-pre.17): a price the desk showed that is not Trainer A's now is
+    // refused before the dogs are looked at (designs/req-edit-order.md 3b §3.2, 3d §2 row 7).
+    const oldPrice = await postLesson(portal, FAMILY_A, lessonBody({ quoted_price_cents: 100 }), key);
+    refused(oldPrice, 409, 'lesson_price_changed');
+    assert.deepEqual(errorDetails(oldPrice), {
+      kind: 'lesson_price_changed',
+      trainer_staff_id: TRAINER_A,
+      price_cents: 15000,
+    });
     const dogClash = await postLesson(portal, FAMILY_A, lessonBody(), key);
     refused(dogClash, 409, 'conflict');
     assert.equal(errorDetails(dogClash), undefined, 'no details');

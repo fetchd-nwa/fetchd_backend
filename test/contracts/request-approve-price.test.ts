@@ -32,8 +32,6 @@ const MINUTE = 60_000;
 /** The design's 9:30 AM plus `n` minutes. */
 const after = (n: number) => (): Date => new Date(FIXTURE_TODAY.getTime() + n * MINUTE);
 const RACHEL = FIXTURE_IDS.staffRachelId;
-const PRICE_WORDS =
-  "The trainer's lesson price changed to $175 after this was opened, so nothing was booked.";
 
 type Res = { statusCode: number; body: string };
 const error = (res: Res) => (JSON.parse(res.body) as ApiErrorEnvelope).error;
@@ -105,13 +103,17 @@ const staffLessonNotices = () =>
     .from(scheduledNotifications)
     .where(like(scheduledNotifications.dedupeKey, 'staff-booked-lesson:%'));
 
-/** 409 `lesson_price_changed`, whole: its words, and Rachel's price now. */
-function refusedOnPrice(res: Res): void {
+/** 409 `lesson_price_changed`, whole: its words, and what the road would book now. */
+function refusedOnPrice(res: Res, dollars = 175): void {
   assert.equal(res.statusCode, 409, res.body);
   assert.deepEqual(error(res), {
     code: 'lesson_price_changed',
-    message: PRICE_WORDS,
-    details: { kind: 'lesson_price_changed', trainer_staff_id: RACHEL, price_cents: 17500 },
+    message: `The trainer's lesson price changed to $${dollars} after this was opened, so nothing was booked.`,
+    details: {
+      kind: 'lesson_price_changed',
+      trainer_staff_id: RACHEL,
+      price_cents: dollars * 100,
+    },
   });
 }
 
@@ -197,6 +199,16 @@ describe('B18: the approve books at the price the desk showed, or not at all (mo
     const move = await herRequest({ focus: undefined, reschedules_booking_id: lessonId });
     assert.equal(move.move?.price_cents, 15000);
     await afterHerPriceMoves(async () => {
+      refusedOnPrice(
+        await wroteNothing(move.id, () =>
+          rs.approveLesson(
+            move.id,
+            { revision: 0, quoted_price_cents: 17500 },
+            { app: rs.staffApp(after(2)) },
+          ),
+        ),
+        150,
+      );
       const accepted = rs.answered(
         await rs.movesNothing(() =>
           rs.approveLesson(
