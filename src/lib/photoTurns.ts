@@ -1,0 +1,38 @@
+/**
+ * Photos are opened at most two at a time (O-HEIC; designs/o-heic.md §10, Revision 2b point 2);
+ * the rest wait, first come, first served.
+ *
+ * sharp works on Node's four shared background threads, the ones that also check a sign-in's
+ * token and look up a host's address: with four photos open, a family tapping *Pay* waits for one
+ * to finish. And each open photo can hold hundreds of megabytes. The derivatives worker takes no
+ * turn: it opens one photo at a time, and two here plus its one leave a thread free.
+ */
+export class TurnQueue {
+  readonly #line: Array<() => void> = [];
+  #free: number;
+
+  constructor(width: number) {
+    this.#free = width;
+  }
+
+  /** How many are waiting now. */
+  get waiting(): number {
+    return this.#line.length;
+  }
+
+  /** Run `work` when its turn comes. However `work` ends, its turn passes to the next in line. */
+  async take<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#free > 0) this.#free -= 1;
+    else await new Promise<void>((myTurn) => this.#line.push(myTurn));
+    try {
+      return await work();
+    } finally {
+      const next = this.#line.shift();
+      if (next === undefined) this.#free += 1;
+      else next();
+    }
+  }
+}
+
+/** This process's one queue for opening uploaded photos. */
+export const photoTurns = new TurnQueue(2);

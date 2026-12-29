@@ -12,6 +12,7 @@ import {
   MAX_UPLOAD_BYTES,
   assertContentTypeMatchesPurpose,
   assertNotProxyOnly,
+  bareContentType,
   mediaObjectKey,
   uploadScope,
   uploadTooLarge,
@@ -133,7 +134,8 @@ export function registerUploadsSignRoute(
 
 /**
  * The one line a refused sign leaves. `body` may be anything a client sent, so only the three
- * fields that say what was refused are read, and only a short string or a number is logged.
+ * fields that say what was refused are read, and only a short string or a number is logged; the
+ * type without its parameters, which can carry a file name.
  */
 function logRefusal(log: FastifyBaseLogger, reason: string, body: unknown): void {
   const sent = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
@@ -143,12 +145,13 @@ function logRefusal(log: FastifyBaseLogger, reason: string, body: unknown): void
       : typeof value === 'string'
         ? value.slice(0, 100)
         : typeof value;
+  const type = sent['content_type'];
   log.warn(
     {
       uploadCheck: 'refused',
       reason,
       purpose: loggable(sent['purpose']),
-      contentType: loggable(sent['content_type']),
+      contentType: loggable(typeof type === 'string' ? bareContentType(type) : type),
       byteSize: loggable(sent['byte_size']),
     },
     'upload refused at sign',

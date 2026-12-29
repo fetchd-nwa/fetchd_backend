@@ -1,4 +1,5 @@
 import { ApiError } from './errors.js';
+import { MAX_UPLOAD_BYTES } from './mediaKeys.js';
 import sharp from './sharp.js';
 
 /**
@@ -7,16 +8,47 @@ import sharp from './sharp.js';
  * only if its original opens, and what the store keeps is the server's own copy: a JPEG or PNG,
  * upright, saying nothing about where it was taken.
  *
- * A photo is judged by decoding it, with the library and options the derivatives worker uses, so
- * "accepted here" means "the worker can make its copies". The declared type is unsigned, and a
- * header is not proof: `metadata()` reads a HEIC this server cannot decode, and half a JPEG.
+ * A photo is judged by decoding it. The declared type is unsigned, and a header is not proof:
+ * `metadata()` reads a HEIC this server cannot decode, and half a JPEG. The derivatives worker then
+ * reads the clean copy, never the sent file, so "accepted here" means "the worker can make its
+ * copies".
  */
 
 /** 64 megapixels, over any phone's photo: above it sharp refuses on the header, before a pixel. */
 export const IMAGE_PIXEL_LIMIT = 8192 * 8192;
 
+/**
+ * How many pixels a photo may have, by how much of it must be held at once: the rule is 600 MB for
+ * any one photo, and two are open at a time (`./photoTurns.js`). Each figure was measured on the
+ * worst file found of its kind (O-HEIC part 2, round 1), sideways, since turning a photo holds it
+ * whole.
+ *
+ *   - A plain JPEG or PNG is read in strips: the full {@link IMAGE_PIXEL_LIMIT}.
+ *   - A progressive JPEG, or one in several scans, is held as its coefficients: 50 million, over a
+ *     48-megapixel phone photo.
+ *   - Four channels (transparency, or a CMYK JPEG that is progressive) or 16 bits take more of
+ *     either: 40 million.
+ *   - An interlaced PNG, a WebP and a HEIF or AVIF are held as whole pictures, some twice: 25
+ *     million, over a 24-megapixel phone photo. 1,066 bytes of AVIF took 1.47 GB at 8192×8192.
+ *     With transparency a WebP or an AVIF still passes the rule here (755 MB, 1,045 MB): no limit
+ *     goes lower, or a phone's own photo would be refused.
+ *
+ * It goes by the size the header gives. An AVIF can give a false one: the decoder then takes the
+ * memory before it refuses.
+ */
+function pixelLimit({ format, isProgressive, channels, depth }: sharp.Metadata): number {
+  const heavy = channels === 4 || depth === 'ushort';
+  if (format === 'jpeg') {
+    if (!isProgressive) return IMAGE_PIXEL_LIMIT;
+    return heavy ? 40_000_000 : 50_000_000;
+  }
+  if (format === 'png' && !isProgressive) return heavy ? 40_000_000 : IMAGE_PIXEL_LIMIT;
+  return 25_000_000;
+}
+
 /** No format and no next step: the clients say what to do, each in its own words. */
 export const PHOTO_UNREADABLE_MESSAGE = "This photo couldn't be opened, so it wasn't saved.";
+const VIDEO_UNREADABLE_MESSAGE = "This video couldn't be opened, so it wasn't saved.";
 
 /** How much of a file {@link imageSignature} reads. */
 export const IMAGE_SIGNATURE_BYTES = 16;
@@ -67,14 +99,20 @@ export interface CleanPhoto {
 /**
  * Open the photo and re-encode it: upright, colors converted to sRGB, no EXIF, XMP or profile. A
  * PNG, or anything with transparency, becomes a PNG; the rest a JPEG (an animated WebP, its first
- * frame). Anything that does not open is 422 `media_unreadable`, with one warn line saying what
- * came and which step refused it, never its bytes.
+ * frame). A PNG that would be over `maxPngBytes` becomes a JPEG on white instead: 4 MB of WebP can
+ * be 43 MB of PNG, which every screen that shows it would download. Anything that does not open is
+ * 422 `media_unreadable`, with one warn line saying what came and which step refused it, never its
+ * bytes.
+ *
+ * Call it in a turn (`./photoTurns.js`): it can hold hundreds of megabytes.
  */
 export async function cleanPhoto(
   bytes: Uint8Array,
-  { log }: { log: WarnLog },
+  { log, maxPngBytes = MAX_UPLOAD_BYTES }: { log: WarnLog; maxPngBytes?: number },
 ): Promise<CleanPhoto> {
-  const open = () => sharp(bytes, { limitInputPixels: IMAGE_PIXEL_LIMIT });
+  // `failOn: 'error'`: a photo that decodes whole is taken though the decoder warns, as every viewer
+  // takes it. A cut one still fails.
+  const open = () => sharp(bytes, { limitInputPixels: IMAGE_PIXEL_LIMIT, failOn: 'error' });
   let stage: 'signature' | 'header' | 'format' | 'decode' = 'signature';
   let metadata: sharp.Metadata | null = null;
   try {
@@ -86,14 +124,20 @@ export async function cleanPhoto(
     // Shaped like one, read as another (an SVG can carry a HEIC's signature). `./sharp.js` blocks
     // those loaders, so the header read refuses first; this holds if a loader is ever let back in.
     if (!PHOTO_FORMATS.has(metadata.format)) throw new Error(`format ${metadata.format}`);
+    const { width, height } = metadata;
+    if (width * height > pixelLimit(metadata)) throw new Error(`${width}x${height} is too large`);
     stage = 'decode';
-    const upright = open().rotate();
     if (metadata.format === 'png' || metadata.hasAlpha) {
-      return { bytes: await upright.png().toBuffer(), contentType: 'image/png' };
+      const png = await open().rotate().png().toBuffer();
+      if (png.byteLength <= maxPngBytes) return { bytes: png, contentType: 'image/png' };
     }
     // Without `optimiseCoding: false` the encoder holds the whole picture in memory for ~10% fewer
     // bytes: 48 megapixels, 359 MB against 83 (§0 P6).
-    const jpeg = await upright.jpeg({ quality: 90, optimiseCoding: false }).toBuffer();
+    const jpeg = await open()
+      .rotate()
+      .flatten({ background: '#ffffff' }) // nothing to do for a photo with no transparency
+      .jpeg({ quality: 90, optimiseCoding: false })
+      .toBuffer();
     return { bytes: jpeg, contentType: 'image/jpeg' };
   } catch (err) {
     log.warn(
@@ -106,8 +150,14 @@ export async function cleanPhoto(
       },
       'photo refused at upload',
     );
-    throw photoUnreadable();
+    throw unreadable(PHOTO_UNREADABLE_MESSAGE);
   }
+}
+
+/** An upload that landed empty, as a failed read on a phone leaves it: refused in its own kind's words. */
+export function refuseEmptyUpload(kind: 'image' | 'video', { log }: { log: WarnLog }): never {
+  log.warn({ photoCheck: 'refused', stage: 'empty', kind }, 'empty upload refused');
+  throw unreadable(kind === 'video' ? VIDEO_UNREADABLE_MESSAGE : PHOTO_UNREADABLE_MESSAGE);
 }
 
 /**
@@ -118,9 +168,9 @@ export function refusePhotoSentAsVideo(head: Uint8Array, { log }: { log: WarnLog
   const format = imageSignature(head);
   if (format === null) return;
   log.warn({ photoCheck: 'refused', stage: 'sent-as-video', format }, 'photo refused at upload');
-  throw photoUnreadable();
+  throw unreadable(PHOTO_UNREADABLE_MESSAGE);
 }
 
-export function photoUnreadable(): ApiError {
-  return new ApiError('media_unreadable', PHOTO_UNREADABLE_MESSAGE);
+function unreadable(message: string): ApiError {
+  return new ApiError('media_unreadable', message);
 }

@@ -1,6 +1,21 @@
 import tseslint from 'typescript-eslint';
 import prettier from 'eslint-config-prettier';
 
+/**
+ * What src/ may import only in the files named below. ESLint keeps one set of options per rule and
+ * file, the last that matches, so each block lists every pattern that holds for its files.
+ */
+const DRIZZLE_DRIVER = {
+  group: ['drizzle-orm/node-postgres', 'drizzle-orm/node-postgres/*'],
+  message:
+    'drizzle-orm/node-postgres is imported only by src/db/client.ts and src/db/tx.ts: query through db, open transactions through withActor / withTransaction (O-POOLFIX).',
+};
+const SHARP = {
+  regex: '^sharp(/|$)',
+  message:
+    'sharp is imported only by src/lib/sharp.ts, which blocks every loader but the four photo kinds: import sharp from there (O-HEIC).',
+};
+
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**', 'src/db/schema/**'] },
   ...tseslint.configs.recommended,
@@ -41,6 +56,8 @@ export default tseslint.config(
           message:
             'No db.transaction in src/: open transactions through withActor / withTransaction (src/db/tx.ts), which release the client on every path, BEGIN included (O-POOLFIX).',
         },
+        // The import rule below sees no `import()`.
+        { selector: "ImportExpression[source.value='sharp']", message: SHARP.message },
       ],
     },
   },
@@ -50,21 +67,16 @@ export default tseslint.config(
     // pool-bound drizzle, `drizzle(pool, …).transaction(…)`. The driver is imported only where the app binds it:
     // the pool (`client.ts`) and one checked-out client (`tx.ts`).
     files: ['src/**/*.ts'],
-    ignores: ['src/db/client.ts', 'src/db/tx.ts'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: ['drizzle-orm/node-postgres', 'drizzle-orm/node-postgres/*'],
-              message:
-                'drizzle-orm/node-postgres is imported only by src/db/client.ts and src/db/tx.ts: query through db, open transactions through withActor / withTransaction (O-POOLFIX).',
-            },
-          ],
-        },
-      ],
-    },
+    rules: { 'no-restricted-imports': ['error', { patterns: [DRIZZLE_DRIVER, SHARP] }] },
+  },
+  {
+    files: ['src/db/client.ts', 'src/db/tx.ts'],
+    rules: { 'no-restricted-imports': ['error', { patterns: [SHARP] }] },
+  },
+  {
+    // O-HEIC (Revision 2b point 9): one module gives the process its sharp.
+    files: ['src/lib/sharp.ts'],
+    rules: { 'no-restricted-imports': ['error', { patterns: [DRIZZLE_DRIVER] }] },
   },
   prettier,
 );

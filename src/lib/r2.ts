@@ -120,12 +120,12 @@ export interface R2Client {
    * Fetch the raw bytes of an object: the derivatives worker its source photo,
    * and `POST /media` the photo it is about to open. With `maxBytes` the read is
    * bounded by itself, whatever a `headObject` said before it: over it, the read
-   * stops and throws {@link ObjectTooLargeError}. An object emptied meanwhile is
-   * no bytes.
+   * stops and throws {@link ObjectTooLargeError}, and one not done in 15 s throws
+   * too. An object emptied meanwhile is no bytes.
    */
   getObjectBytes(args: { key: string; maxBytes?: number }): Promise<GetObjectBytesResult>;
 
-  /** An object's first `bytes` bytes (fewer when it holds fewer): enough to tell a photo from a video. */
+  /** An object's first `bytes` bytes (fewer when it holds fewer), in 15 s: enough to tell a photo from a video. */
   getObjectPrefix(args: { key: string; bytes: number }): Promise<Uint8Array>;
 
   /**
@@ -191,8 +191,9 @@ function endpointOverrideIn(options: S3ClientConfig, accountId: string): string 
 
 /**
  * Default production R2 client. Wraps the AWS SDK v3 with R2's endpoint.
- * Errors from R2 are surfaced as-is (S3ServiceException subclasses); callers
- * either swallow + log (post-commit worker) or re-throw (sync route paths).
+ * Errors from R2 are surfaced as they are (S3ServiceException subclasses), less
+ * the object's key ({@link keyless}); callers either swallow + log (post-commit
+ * worker) or re-throw (sync route paths).
  * The seam intentionally does NOT translate S3 errors to ApiError — that's
  * the route's job, with context about which operation failed.
  */
@@ -220,11 +221,13 @@ export const defaultR2Client: R2Client = {
 
   async headObject({ key }) {
     try {
-      const out = await s3Singleton.send(
-        new HeadObjectCommand({
-          Bucket: env.R2_BUCKET,
-          Key: key,
-        }),
+      const out = await keyless(
+        s3Singleton.send(
+          new HeadObjectCommand({
+            Bucket: env.R2_BUCKET,
+            Key: key,
+          }),
+        ),
       );
       return {
         bytes: out.ContentLength ?? 0,
@@ -246,11 +249,13 @@ export const defaultR2Client: R2Client = {
       if (bytes.byteLength > maxBytes) throw new ObjectTooLargeError(maxBytes);
       return { bytes, contentType };
     }
-    const out = await s3Singleton.send(
-      new GetObjectCommand({
-        Bucket: env.R2_BUCKET,
-        Key: key,
-      }),
+    const out = await keyless(
+      s3Singleton.send(
+        new GetObjectCommand({
+          Bucket: env.R2_BUCKET,
+          Key: key,
+        }),
+      ),
     );
     if (out.Body === undefined) {
       throw new Error('R2 getObject: empty Body');
@@ -267,29 +272,55 @@ export const defaultR2Client: R2Client = {
   },
 
   async putObjectBytes({ key, contentType, bytes }) {
-    await s3Singleton.send(
-      new PutObjectCommand({
-        Bucket: env.R2_BUCKET,
-        Key: key,
-        ContentType: contentType,
-        Body: bytes,
-      }),
+    await keyless(
+      s3Singleton.send(
+        new PutObjectCommand({
+          Bucket: env.R2_BUCKET,
+          Key: key,
+          ContentType: contentType,
+          Body: bytes,
+        }),
+      ),
     );
   },
 };
 
 /**
+ * A store call whose error does not name the object. S3 puts the key in an error's body and the SDK
+ * copies it onto the error, which is logged whole and pages; an upload's key holds a family's id.
+ */
+async function keyless<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (err) {
+    if (typeof err === 'object' && err !== null) {
+      Reflect.deleteProperty(err, 'Key');
+      Reflect.deleteProperty(err, 'Resource');
+    }
+    throw err;
+  }
+}
+
+/** The phone's own limit on a request (`apiClient.ts`): past it nobody is there for the answer. */
+const BOUNDED_READ_TIMEOUT_MS = 15_000;
+
+/**
  * An object's first `limit` bytes. The `Range` asks the store for no more; the count holds even if
  * the store ignores it, and leaving the loop destroys the stream, so nothing past them is pulled.
- * A `Range` on an empty object is a 416: no bytes.
+ * A `Range` on an empty object is a 416: no bytes. The whole read is cut off after
+ * {@link BOUNDED_READ_TIMEOUT_MS}: a photo is read in its turn (`photoTurns.ts`), and two reads the
+ * store never finished would otherwise stop every photo after them.
  */
 async function readFirstBytes(key: string, limit: number): Promise<GetObjectBytesResult> {
-  const out = await s3Singleton
-    .send(new GetObjectCommand({ Bucket: env.R2_BUCKET, Key: key, Range: `bytes=0-${limit - 1}` }))
-    .catch((err: unknown) => {
-      if (isEmptyRangeError(err)) return null;
-      throw err;
-    });
+  const out = await keyless(
+    s3Singleton.send(
+      new GetObjectCommand({ Bucket: env.R2_BUCKET, Key: key, Range: `bytes=0-${limit - 1}` }),
+      { abortSignal: AbortSignal.timeout(BOUNDED_READ_TIMEOUT_MS) },
+    ),
+  ).catch((err: unknown) => {
+    if (isEmptyRangeError(err)) return null;
+    throw err;
+  });
   const chunks: Uint8Array[] = [];
   let held = 0;
   // In Node the SDK's body is a Readable; its type also covers a browser's.

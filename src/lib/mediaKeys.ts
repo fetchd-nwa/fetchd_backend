@@ -48,8 +48,11 @@ export function uploadTooLarge(): ApiError {
   return new ApiError('media_too_large', `This file is over ${megabytes} MB, so it wasn't saved.`);
 }
 
-/** `Image/JPEG; charset=binary` is `image/jpeg`: a type's case and parameters carry nothing here. */
-function bareContentType(contentType: string): string {
+/**
+ * `Image/JPEG; charset=binary` is `image/jpeg`: a type's case and parameters carry nothing here. A
+ * parameter can hold a file name, so a type is logged, and recorded, bare.
+ */
+export function bareContentType(contentType: string): string {
   return (contentType.split(';')[0] ?? '').trim().toLowerCase();
 }
 

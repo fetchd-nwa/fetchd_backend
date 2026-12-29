@@ -57,6 +57,9 @@ const DERIVATIVE_SIZES = [
   { label: 'lightbox', width: 1200 },
 ] as const;
 
+/** The most a WebP can measure: a taller copy is an error, and the photo would never get its three. */
+const WEBP_MAX_HEIGHT = 16_383;
+
 /** Blurhash component counts — 4×3 is the sweet spot for landscape thumbs. */
 const BLURHASH_COMPONENTS_X = 4;
 const BLURHASH_COMPONENTS_Y = 3;
@@ -230,7 +233,12 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
     // pixels we don't have. The thumb is always produced.
     const pipeline = sharp(sourceBuffer, { limitInputPixels: IMAGE_PIXEL_LIMIT })
       .rotate() // honor EXIF orientation; iPhone uploads often arrive sideways
-      .resize({ width: size.width, withoutEnlargement: true })
+      .resize({
+        width: size.width,
+        height: WEBP_MAX_HEIGHT,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
       .webp({ quality: WEBP_QUALITY });
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
     const derivativeKey = derivativeKeyFor(asset, size.label);

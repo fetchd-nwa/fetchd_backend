@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterEach, before, describe, test } from 'node:test';
+import { afterEach, before, describe, mock, test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import type { LightMyRequestResponse } from 'fastify';
 import sharp from 'sharp';
-import type { Principal } from '../../src/auth/principal.js';
-import {
-  API_ERROR_CODES,
-  API_ERROR_STATUS,
-  type MediaPurpose,
-  type MediaWire,
-} from '../../src/contracts/wire.js';
+import { API_ERROR_CODES, API_ERROR_STATUS, type MediaWire } from '../../src/contracts/wire.js';
 import { pool } from '../../src/db/pool.js';
 import { MAX_UPLOAD_BYTES } from '../../src/lib/mediaKeys.js';
-import { registerMediaRoute } from '../../src/routes/media.js';
+import { registerUploadsSignRoute } from '../../src/routes/uploadsSign.js';
 import { runMediaDerivativesOnce } from '../../src/workers/mediaDerivatives.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import {
@@ -26,8 +21,18 @@ import {
   type LogCapture,
 } from './_harness.js';
 import { tinyJpeg } from './_photoBytes.js';
+import {
+  OWNER_SCOPE,
+  REPORT_PHOTO,
+  REPORT_VIDEO,
+  STAFF_SCOPE,
+  landed,
+  register,
+  sharpMethods,
+  upload,
+  type RegisterArgs,
+} from './_photoRoads.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
-import { withTestBus } from './_realtime.js';
 
 /**
  * O-HEIC part 2 (designs/o-heic.md §2, §4.1, §10; wire 9.3.0-pre.96): the server opens every
@@ -41,12 +46,14 @@ import { withTestBus } from './_realtime.js';
  *   - Which step refused is the warn line's `stage`, read through a recording log.
  *
  * Every store call goes to the routes' injected stub. `test/r2BoundedRead.test.ts` holds the real
- * client's own bound (R1), `uploads-sign.test.ts` the refusals at sign (SG1, SG2).
+ * client's own bound (R1), `media-store-errors.test.ts` what its failures say, `uploads-sign.test.ts`
+ * the refusals at sign (SG1, SG2), and `media-photo-turns.test.ts` how many photos open at once.
  */
 
 registerFixtureHooks();
 
 const UNREADABLE = "This photo couldn't be opened, so it wasn't saved.";
+const VIDEO_UNREADABLE = "This video couldn't be opened, so it wasn't saved.";
 const TOO_LARGE = "This file is over 25 MB, so it wasn't saved.";
 
 const fixture = (name: string): Buffer =>
@@ -55,10 +62,11 @@ const HEVC_HEIC = fixture('hevc.heic');
 const AV1_AVIF = fixture('av1.avif');
 /** An SVG whose bytes 4–11 read `ftypheic`, so the 16-byte sniff passes it (hcr95's file, D2). */
 const SVG_FTYP = fixture('svg-ftyp.jpg');
+/** A whole JPEG with a fault every viewer draws through (Revision 2b point 1). */
+const WARNED_JPEG = fixture('warn-sos-params.jpg');
+/** 1,066 bytes that open to 8192×8192: 1.47 GB in the decoder. */
+const FLAT_AVIF = fixture('flat-8192.avif');
 const HTML = Buffer.from('<!doctype html><html><body>not a photo</body></html>\n');
-
-const OWNER_SCOPE = `owner-${FIXTURE_IDS.ownerId}`;
-const STAFF_SCOPE = `staff-${FIXTURE_IDS.staffDonavanId}`;
 
 /** A sideways phone photo: 800×600 stored, shown 600×800 (Orientation 6), GPS, XMP, a P3 profile. */
 async function phoneJpeg(): Promise<Buffer> {
@@ -79,6 +87,68 @@ async function phoneJpeg(): Promise<Buffer> {
     .withIccProfile('p3')
     .jpeg({ quality: 90 })
     .toBuffer();
+}
+
+/** A 64×48 picture whose left half is see-through and whose right half is solid orange. */
+function halfClear(): sharp.Sharp {
+  const pixels = Buffer.alloc(64 * 48 * 4);
+  for (let i = 0; i < 64 * 48; i += 1) {
+    pixels.set(i % 64 < 32 ? [0, 0, 0, 0] : [200, 120, 40, 255], i * 4);
+  }
+  return sharp(pixels, { raw: { width: 64, height: 48, channels: 4 } });
+}
+
+/** One pixel of a stored photo, in its own channels. */
+async function pixel(bytes: Uint8Array, x: number, y: number): Promise<number[]> {
+  const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+  const at = (y * info.width + x) * info.channels;
+  return [...data.subarray(at, at + info.channels)];
+}
+
+/**
+ * A small flat picture whose header says it is `width`×`height`: what the pixel limits read. Its
+ * pixels are not all there, so a test that sends one stands in for the decode.
+ */
+async function saying(
+  kind:
+    | 'jpeg'
+    | 'progressive-jpeg'
+    | 'progressive-cmyk'
+    | 'png'
+    | 'png-alpha'
+    | 'png-16'
+    | 'interlaced-png'
+    | 'webp',
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const flat = sharp({
+    create: { width: 64, height: 48, channels: 3, background: { r: 30, g: 120, b: 200 } },
+  });
+  if (kind === 'progressive-cmyk') flat.toColourspace('cmyk');
+  if (kind === 'png-alpha') flat.ensureAlpha(0.5);
+  if (kind === 'png-16') flat.toColourspace('rgb16');
+  if (kind === 'jpeg' || kind.startsWith('progressive')) {
+    const progressive = kind !== 'jpeg';
+    const jpeg = await flat.jpeg({ progressive }).toBuffer();
+    // The frame header, SOF2 or SOF0: length, depth, height, width.
+    const frame = jpeg.indexOf(Buffer.from([0xff, progressive ? 0xc2 : 0xc0]));
+    jpeg.writeUInt16BE(height, frame + 5);
+    jpeg.writeUInt16BE(width, frame + 7);
+    return jpeg;
+  }
+  if (kind !== 'webp') {
+    const png = await flat.png({ progressive: kind === 'interlaced-png' }).toBuffer();
+    png.writeUInt32BE(width, 16);
+    png.writeUInt32BE(height, 20);
+    png.writeUInt32BE(crc32(png.subarray(12, 29)), 29);
+    return png;
+  }
+  const webp = await flat.webp().toBuffer();
+  assert.equal(webp.toString('latin1', 12, 16), 'VP8 ', 'instrument: the lossy header');
+  webp.writeUInt16LE(width, 26);
+  webp.writeUInt16LE(height, 28);
+  return webp;
 }
 
 /** `bytes` as the first part of an object of `total` bytes: a JPEG still opens with zeros after it. */
@@ -158,68 +228,6 @@ async function facts(bytes: Uint8Array): Promise<Record<string, unknown>> {
   };
 }
 const CLEAN = { orientation: null, exif: false, xmp: false, icc: false };
-
-// ---- the two roads --------------------------------------------------------------------------
-
-function mediaApp(principal: Principal, r2: R2Stub, log?: LogCapture) {
-  const { app, authenticate } = makeContractApp(principal, log);
-  withTestBus(app);
-  registerMediaRoute(app, { authenticate, r2 });
-  return app;
-}
-
-/** The staff proxy. */
-function upload(
-  r2: R2Stub,
-  args: { query: string; type: string; bytes: Buffer; key?: string; log?: LogCapture },
-): Promise<LightMyRequestResponse> {
-  return mediaApp(FIXTURE_STAFF_PRINCIPAL, r2, args.log).inject({
-    method: 'POST',
-    url: `/media/upload?${args.query}`,
-    headers: { 'content-type': args.type, 'idempotency-key': args.key ?? `pc-${randomUUID()}` },
-    payload: args.bytes,
-  });
-}
-
-interface RegisterArgs {
-  principal?: Principal;
-  purpose: MediaPurpose;
-  key: string;
-  dogId?: string;
-  reportId?: string;
-  idempotencyKey?: string;
-  log?: LogCapture;
-}
-
-/** The register road: the bytes are already in the store at `key`. */
-function register(r2: R2Stub, args: RegisterArgs): Promise<LightMyRequestResponse> {
-  return mediaApp(args.principal ?? FIXTURE_OWNER_PRINCIPAL, r2, args.log).inject({
-    method: 'POST',
-    url: '/media',
-    headers: { 'idempotency-key': args.idempotencyKey ?? `pc-${randomUUID()}` },
-    payload: {
-      key: args.key,
-      purpose: args.purpose,
-      ...(args.dogId !== undefined ? { dog_id: args.dogId } : {}),
-      ...(args.reportId !== undefined ? { report_id: args.reportId } : {}),
-    },
-  });
-}
-
-/** A key as `POST /uploads/sign` makes one, with an object landed at it. */
-function landed(
-  r2: R2Stub,
-  purpose: MediaPurpose,
-  scope: string,
-  object: { type: string; bytes: Uint8Array; ext?: string },
-): string {
-  const key = `${purpose}/${scope}/${randomUUID()}${object.ext ?? '.jpg'}`;
-  r2.seedObject({ key, contentType: object.type, bytes: object.bytes });
-  return key;
-}
-
-const REPORT_PHOTO = `purpose=report-photo&report_id=${FIXTURE_IDS.reportFoundationId}`;
-const REPORT_VIDEO = `purpose=report-video&report_id=${FIXTURE_IDS.reportFoundationId}`;
 
 async function classWeek(): Promise<string> {
   const { rows } = await pool.query<{ id: string }>(
@@ -343,6 +351,30 @@ describe(
       const res = await upload(r2, { query: REPORT_PHOTO, type: 'image/jpeg', bytes: half, log });
       await assertRefused(res, r2, { code: 'media_unreadable' });
       assert.equal(photoLine(log)['stage'], 'decode');
+    });
+
+    test('PC4b a whole JPEG the decoder only warns about, one every viewer draws, is 201 on both roads', async () => {
+      await assert.rejects(
+        sharp(WARNED_JPEG).raw().toBuffer(),
+        /Invalid SOS parameters/,
+        'instrument: sharp by default refuses it',
+      );
+      const proxied = makeR2Stub();
+      const sent = await upload(proxied, {
+        query: REPORT_PHOTO,
+        type: 'image/jpeg',
+        bytes: WARNED_JPEG,
+      });
+      assert.equal(sent.statusCode, 201, sent.body);
+      assert.equal((await facts(theStored(proxied).bytes))['size'], '64x48');
+
+      const r2 = makeR2Stub();
+      const key = landed(r2, 'message-attachment', OWNER_SCOPE, {
+        type: 'image/jpeg',
+        bytes: WARNED_JPEG,
+      });
+      const registered = await register(r2, { purpose: 'message-attachment', key });
+      assert.equal(registered.statusCode, 201, registered.body);
     });
 
     test('PC5 the proxy: an AV1 HEIF declared image/heif opens: 201', async () => {
@@ -500,6 +532,66 @@ describe(
       ]);
     });
 
+    test('PC12b a WebP or an AVIF with transparency is stored as a PNG, still see-through', async () => {
+      for (const [type, bytes] of [
+        ['image/webp', await halfClear().webp({ lossless: true }).toBuffer()],
+        ['image/heif', await halfClear().avif({ lossless: true }).toBuffer()],
+      ] as const) {
+        const r2 = makeR2Stub();
+        const res = await upload(r2, { query: REPORT_PHOTO, type, bytes });
+        assert.equal(res.statusCode, 201, res.body);
+        const stored = theStored(r2);
+        assert.deepEqual([stored.contentType, stored.key.slice(-4)], ['image/png', '.png'], type);
+        assert.equal((await pixel(stored.bytes, 8, 24))[3], 0, `${type}: see-through on the left`);
+        assert.equal((await pixel(stored.bytes, 56, 24))[3], 255, `${type}: solid on the right`);
+      }
+    });
+
+    test('PC12c a clean PNG over the cap is stored as a JPEG on white instead: 201 on both roads', async () => {
+      const bytes = await halfClear().webp({ lossless: true }).toBuffer();
+      const check = async (stored: R2Stub['objects'], key: string) => {
+        const object = stored.get(key);
+        assert.ok(object !== undefined, `the copy is a .jpg: ${[...stored.keys()].join(', ')}`);
+        const { format, size } = await facts(object.bytes);
+        assert.deepEqual([object.contentType, format, size], ['image/jpeg', 'jpeg', '64x48']);
+        const clear = await pixel(object.bytes, 8, 24);
+        const solid = await pixel(object.bytes, 56, 24);
+        assert.ok(Math.min(...clear) >= 250, `white where it was see-through: ${clear.join()}`);
+        assert.ok(
+          Math.abs((solid[0] ?? 0) - 200) < 8,
+          `orange where it was solid: ${solid.join()}`,
+        );
+        const row = (await rowsMade()).rows.at(-1);
+        assert.deepEqual(
+          [row?.object_key, row?.content_type, row?.bytes],
+          [key, 'image/jpeg', object.bytes.byteLength],
+        );
+      };
+
+      const r2 = makeR2Stub();
+      const key = landed(r2, 'owner-avatar', OWNER_SCOPE, {
+        type: 'image/webp',
+        bytes,
+        ext: '.webp',
+      });
+      const registered = await register(r2, { purpose: 'owner-avatar', key, maxCleanPngBytes: 50 });
+      assert.equal(registered.statusCode, 201, registered.body);
+      await check(r2.objects, key.replace(/\.webp$/, '.clean.jpg'));
+
+      const proxied = makeR2Stub();
+      const png = await halfClear().png().toBuffer();
+      const sent = await upload(proxied, {
+        query: REPORT_PHOTO,
+        type: 'image/png',
+        bytes: png,
+        maxCleanPngBytes: 50,
+      });
+      assert.equal(sent.statusCode, 201, sent.body);
+      const stored = theStored(proxied).key;
+      assert.match(stored, /\.jpg$/);
+      await check(proxied.objects, stored);
+    });
+
     test('PC13 the register road: every purpose’s row names the clean copy, never the sent photo; a replay rewrites the same object', async () => {
       const phone = await phoneJpeg();
       const cases: Array<Omit<RegisterArgs, 'key'> & { scope: string }> = [
@@ -554,11 +646,30 @@ describe(
       }
     });
 
-    test('PC14 more than 25 MB landed, a photo or a video: 422 media_too_large, never read', async () => {
+    test('PC13b the register road: a photo landed under another type: the row and the store both name the copy’s', async () => {
+      const r2 = makeR2Stub();
+      const key = landed(r2, 'message-attachment', OWNER_SCOPE, {
+        type: 'image/heic',
+        bytes: await tinyJpeg(),
+        ext: '.heic',
+      });
+      const res = await register(r2, { purpose: 'message-attachment', key });
+      assert.equal(res.statusCode, 201, res.body);
+      const copy = key.replace(/\.heic$/, '.clean.jpg');
+      const row = (await rowsMade()).rows[0];
+      assert.deepEqual(
+        [row?.object_key, row?.content_type, r2.objects.get(copy)?.contentType],
+        [copy, 'image/jpeg', 'image/jpeg'],
+      );
+    });
+
+    test('PC14 more than 25 MB landed, a photo, a video or neither: 422 media_too_large, never read', async () => {
       const big = padded(await tinyJpeg(), MAX_UPLOAD_BYTES + 1);
       for (const [type, ext, bytes] of [
         ['image/jpeg', '.jpg', big],
         ['video/mp4', '.mp4', Buffer.alloc(MAX_UPLOAD_BYTES + 1, 7)],
+        // A type no purpose takes, too: the contract answers the size first.
+        ['text/html', '.jpg', big],
       ] as const) {
         const r2 = makeR2Stub();
         const key = landed(r2, 'message-attachment', OWNER_SCOPE, { type, bytes, ext });
@@ -592,19 +703,31 @@ describe(
       );
     });
 
-    test('PC14c an empty object is 422 media_unreadable, never read', async () => {
-      for (const [type, ext] of [
-        ['image/jpeg', '.jpg'],
-        ['video/quicktime', '.mov'],
+    test('PC14d a photo of exactly 25 MB is 201', async () => {
+      const r2 = makeR2Stub();
+      const key = landed(r2, 'message-attachment', OWNER_SCOPE, {
+        type: 'image/jpeg',
+        bytes: padded(await tinyJpeg(), MAX_UPLOAD_BYTES),
+      });
+      const res = await register(r2, { purpose: 'message-attachment', key });
+      assert.equal(res.statusCode, 201, res.body);
+    });
+
+    test('PC14c an empty object is 422 media_unreadable in its own kind’s words, never read, one warn line', async () => {
+      for (const [type, ext, message] of [
+        ['image/jpeg', '.jpg', UNREADABLE],
+        ['video/quicktime', '.mov', VIDEO_UNREADABLE],
       ] as const) {
         const r2 = makeR2Stub();
+        const log = makeLogCapture();
         const key = landed(r2, 'message-attachment', OWNER_SCOPE, {
           type,
           ext,
           bytes: new Uint8Array(0),
         });
-        const res = await register(r2, { purpose: 'message-attachment', key });
-        await assertRefused(res, r2, { code: 'media_unreadable' });
+        const res = await register(r2, { purpose: 'message-attachment', key, log });
+        await assertRefused(res, r2, { code: 'media_unreadable', message });
+        assert.equal(photoLine(log)['stage'], 'empty', type);
         assert.deepEqual(
           r2.calls.map((c) => c.method),
           ['headObject'],
@@ -757,6 +880,87 @@ describe(
       assert.match(mine?.error ?? '', /pixel limit/);
     });
 
+    test('PC16b the limit is lower for a photo the decoder holds whole: over it, 422 at the header, and no decode starts', async () => {
+      const limits: Array<
+        [kind: Parameters<typeof saying>[0], type: string, under: number, over: number]
+      > = [
+        // Heights of a picture 5,000 wide: the last one taken and the first refused.
+        ['jpeg', 'image/jpeg', 13421, 13422], // 8192 × 8192 = 67,108,864
+        ['png', 'image/png', 13421, 13422],
+        ['progressive-jpeg', 'image/jpeg', 10000, 10001], // 50 million
+        ['progressive-cmyk', 'image/jpeg', 8000, 8001], // 40 million
+        ['png-alpha', 'image/png', 8000, 8001],
+        ['png-16', 'image/png', 8000, 8001],
+        ['interlaced-png', 'image/png', 5000, 5001], // 25 million
+        ['webp', 'image/webp', 5000, 5001],
+      ];
+      const files: Array<[name: string, type: string, bytes: Buffer, taken: boolean]> = [
+        ['AVIF, 1,066 bytes, 8192×8192', 'image/heif', FLAT_AVIF, false],
+      ];
+      for (const [kind, type, under, over] of limits) {
+        files.push([`${kind} 5000×${under}`, type, await saying(kind, 5000, under), true]);
+        files.push([`${kind} 5000×${over}`, type, await saying(kind, 5000, over), false]);
+      }
+      // Stands in for the decode, so a limit that broke would fail here and not take 1.5 GB first.
+      const copy = await tinyJpeg();
+      const decode = mock.method(sharpMethods, 'toBuffer', async () => copy);
+      const got: unknown[] = [];
+      try {
+        for (const [name, type, bytes] of files) {
+          const log = makeLogCapture();
+          const decodes = decode.mock.callCount();
+          const res = await upload(makeR2Stub(), { query: REPORT_PHOTO, type, bytes, log });
+          const refusal = log.lines.find((l) => l['photoCheck'] !== undefined);
+          const decoded = decode.mock.callCount() - decodes;
+          got.push([name, res.statusCode, refusal?.['stage'] ?? null, decoded]);
+        }
+      } finally {
+        decode.mock.restore();
+      }
+      assert.deepEqual(
+        got,
+        files.map(([name, , , taken]) => [
+          name,
+          taken ? 201 : 422,
+          // The full limit is sharp's own too, and it refuses first, reading the header.
+          taken ? null : /^(jpeg|png) /.test(name) ? 'header' : 'format',
+          taken ? 1 : 0,
+        ]),
+      );
+    });
+
+    test('PC16c a very tall picture gets its three copies, inside a WebP’s height; a small one is not enlarged', async () => {
+      const copiesOf = async (width: number, height: number): Promise<string[]> => {
+        const r2 = makeR2Stub();
+        const bytes = await sharp({
+          create: { width, height, channels: 3, background: { r: 30, g: 120, b: 200 } },
+        })
+          .png()
+          .toBuffer();
+        const res = await upload(r2, { query: REPORT_PHOTO, type: 'image/png', bytes });
+        assert.equal(res.statusCode, 201, res.body);
+        const id = res.json<MediaWire>().id;
+        const tick = await runMediaDerivativesOnce({ r2, limit: 20 });
+        const mine = tick.results.find((r) => r.mediaAssetId === id);
+        assert.equal(mine?.outcome, 'done', mine?.error);
+        const { rows } = await pool.query<{
+          derivatives: Array<{ label: string; width: number; height: number }>;
+        }>(`SELECT derivatives FROM media_assets WHERE id = $1`, [id]);
+        return (rows[0]?.derivatives ?? []).map((d) => `${d.label} ${d.width}x${d.height}`);
+      };
+      // 17,000 high is over a WebP's 16,383, and no width bound brings a 1,080-wide picture down.
+      assert.deepEqual(await copiesOf(1080, 17000), [
+        'thumb 200x3148',
+        'feed 600x9444',
+        'lightbox 1041x16383',
+      ]);
+      assert.deepEqual(await copiesOf(200, 150), [
+        'thumb 200x150',
+        'feed 200x150',
+        'lightbox 200x150',
+      ]);
+    });
+
     test('PC17 a type with a parameter or capitals is the same type; its bytes are still checked', async () => {
       const jpeg = await tinyJpeg();
       const r2 = makeR2Stub();
@@ -776,6 +980,60 @@ describe(
       });
       const res = await register(signed, { purpose: 'owner-avatar', key });
       assert.equal(res.statusCode, 201, res.body);
+    });
+
+    test('PC17b a file name in a type’s parameters reaches no log line and no row: sign, a photo, a video, both roads', async () => {
+      const log = makeLogCapture();
+      const { app, authenticate } = makeContractApp(FIXTURE_OWNER_PRINCIPAL, log);
+      registerUploadsSignRoute(app, { authenticate, r2: makeR2Stub() });
+      const sign = async (purpose: string, byte_size: number): Promise<number> => {
+        const content_type = 'image/jpeg; name="Waffles.jpg"';
+        const payload = { purpose, content_type, byte_size };
+        return (await app.inject({ method: 'POST', url: '/uploads/sign', payload })).statusCode;
+      };
+      // Signed; refused for its size, its type and its shape: each writes a line.
+      assert.deepEqual(
+        [
+          await sign('dog-profile', 100),
+          await sign('dog-profile', MAX_UPLOAD_BYTES + 1),
+          await sign('report-video', 100),
+          await sign('dog-profile', 0),
+        ],
+        [200, 422, 400, 400],
+      );
+      assert.deepEqual(
+        log.lines.filter((l) => l['uploadCheck'] !== undefined).map((l) => l['contentType']),
+        ['image/jpeg', 'image/jpeg', 'image/jpeg'],
+      );
+
+      const r2 = makeR2Stub();
+      const jpeg = landed(r2, 'message-attachment', OWNER_SCOPE, {
+        type: 'image/jpeg; name="Waffles.jpg"',
+        bytes: await tinyJpeg(),
+      });
+      const mov = landed(r2, 'message-attachment', OWNER_SCOPE, {
+        type: 'Video/QuickTime; name="Waffles.mov"',
+        bytes: Buffer.alloc(4096, 7),
+        ext: '.mov',
+      });
+      for (const key of [jpeg, mov]) {
+        const res = await register(r2, { purpose: 'message-attachment', key, log });
+        assert.equal(res.statusCode, 201, res.body);
+      }
+      const proxied = makeR2Stub();
+      const sent = await upload(proxied, {
+        query: REPORT_VIDEO,
+        type: 'Video/MP4; name="Waffles.mp4"',
+        bytes: Buffer.alloc(4096, 7),
+        log,
+      });
+      assert.equal(sent.statusCode, 201, sent.body);
+      assert.equal(theStored(proxied).contentType, 'video/mp4', 'nor the store');
+      assert.deepEqual(
+        (await rowsMade()).rows.map((r) => r.content_type),
+        ['image/jpeg', 'video/quicktime', 'video/mp4'],
+      );
+      assert.ok(log.lines.length > 0 && !JSON.stringify(log.lines).includes('Waffles'));
     });
 
     test('PC18 a key outside the caller’s own purpose and scope is 400, before any store call', async () => {

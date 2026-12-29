@@ -1,4 +1,4 @@
-import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { requirePrincipal, resolveAuthHook, type AuthRouteOptions } from '../auth/plugin.js';
@@ -34,20 +34,23 @@ import { ApiError } from '../lib/errors.js';
 import {
   IMAGE_SIGNATURE_BYTES,
   cleanPhoto,
-  photoUnreadable,
+  refuseEmptyUpload,
   refusePhotoSentAsVideo,
+  type CleanPhoto,
 } from '../lib/imageCheck.js';
 import {
   MAX_UPLOAD_BYTES,
   assertContentTypeMatchesPurpose,
   assertNotProxyOnly,
   assertOwnUploadKey,
+  bareContentType,
   cleanKey,
   mediaKindForContentType,
   mediaObjectKey,
   uploadScope,
   uploadTooLarge,
 } from '../lib/mediaKeys.js';
+import { photoTurns } from '../lib/photoTurns.js';
 import {
   requireOwner,
   requireStaff,
@@ -113,7 +116,8 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  * before anything is recorded, and the row names the server's own clean copy: a
  * JPEG or PNG, upright, with no position. One that does not open is 422
  * `media_unreadable`. So an image row exists only if its original opens. A video
- * is stored as sent; a photo declared as a video is refused.
+ * is stored as sent; a photo declared as a video is refused. At most two photos are
+ * open at a time ({@link openInTurn}); the rest wait.
  *
  * Lifecycle:
  *   1. `POST /uploads/sign` → PUT bytes directly to R2.
@@ -265,11 +269,20 @@ export type { MediaWire };
 export interface MediaRouteOpts extends AuthRouteOptions {
   /** Override the R2 client (contract tests inject the stub). */
   r2?: R2Client;
+  /** Lower `cleanPhoto`'s cap on a PNG copy (contract tests: a 25 MB picture is slow to make). */
+  maxCleanPngBytes?: number;
+}
+
+/** What both roads store a photo with. */
+interface PhotoRoad {
+  r2: R2Client;
+  maxPngBytes: number | undefined;
 }
 
 export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = {}): void {
   const authHook = resolveAuthHook(opts);
   const r2 = opts.r2 ?? defaultR2Client;
+  const road: PhotoRoad = { r2, maxPngBytes: opts.maxCleanPngBytes };
   // 9.2.0 (pass 3 item 2, OL5): the live channel, read at registration (throws without one).
   const bus = threadPublisherFor(app);
 
@@ -291,10 +304,10 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     // runs before any R2 round-trip so a forbidden request never touches R2.
     if (body.purpose === 'report-photo' || body.purpose === 'report-video') {
       requireStaff(principal, 'author report media');
-      return authorStaffReportMedia(principal, body, idempotencyKey, r2, reply, request.log);
+      return authorStaffReportMedia(principal, body, idempotencyKey, road, request, reply);
     }
     requireOwner(principal, 'upload media');
-    return uploadOwnerMedia(principal, body, idempotencyKey, r2, reply, request.log);
+    return uploadOwnerMedia(principal, body, idempotencyKey, road, request, reply);
   });
 
   // -------------------------------------------------------------------------
@@ -383,7 +396,7 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
     return outcome.body;
   });
 
-  registerMediaUploadProxy(app, authHook, r2);
+  registerMediaUploadProxy(app, authHook, road);
 }
 
 /**
@@ -408,8 +421,9 @@ export function registerMediaRoute(app: FastifyInstance, opts: MediaRouteOpts = 
 function registerMediaUploadProxy(
   app: FastifyInstance,
   authHook: ReturnType<typeof resolveAuthHook>,
-  r2: R2Client,
+  road: PhotoRoad,
 ): void {
+  const { r2 } = road;
   app.register(async (scope) => {
     // Within this encapsulated scope ONLY, a body of any type without a parser
     // of its own is read as a raw Buffer, up to 25 MiB: the portal sends the
@@ -457,7 +471,9 @@ function registerMediaUploadProxy(
         // `withMutation`, so it keeps no idempotency record.
         if (kind === 'video') refusePhotoSentAsVideo(bytes, { log: request.log });
         const file =
-          kind === 'image' ? await cleanPhoto(bytes, { log: request.log }) : { bytes, contentType };
+          kind === 'image'
+            ? await openInTurn(road, request, async () => bytes)
+            : { bytes, contentType: bareContentType(contentType) };
 
         // Stream the bytes to R2 server-side, then record the row. The PUT is
         // before `withMutation` (third-party calls stay off the tx); a retry
@@ -520,12 +536,12 @@ async function uploadOwnerMedia(
   principal: OwnerPrincipal,
   body: PostMediaBody,
   idempotencyKey: string,
-  r2: R2Client,
+  road: PhotoRoad,
+  request: FastifyRequest,
   reply: FastifyReply,
-  log: FastifyBaseLogger,
 ): Promise<MediaWire> {
   const linkage = ownerUploadLinkage(body.purpose, body.dog_id ?? null, body.report_id ?? null);
-  const file = await checkLandedUpload(r2, body, uploadScope(principal), log);
+  const file = await checkLandedUpload(road, body, uploadScope(principal), request);
 
   const outcome = await withMutation<MediaAssetRow>(
     {
@@ -557,7 +573,7 @@ async function uploadOwnerMedia(
     },
   );
 
-  return finishMedia(reply, outcome.status, outcome.body, r2);
+  return finishMedia(reply, outcome.status, outcome.body, road.r2);
 }
 
 /**
@@ -571,9 +587,9 @@ async function authorStaffReportMedia(
   principal: StaffPrincipal,
   body: PostMediaBody,
   idempotencyKey: string,
-  r2: R2Client,
+  road: PhotoRoad,
+  request: FastifyRequest,
   reply: FastifyReply,
-  log: FastifyBaseLogger,
 ): Promise<MediaWire> {
   const reportId = body.report_id ?? null;
   if (reportId === null || reportId === '') {
@@ -585,7 +601,7 @@ async function authorStaffReportMedia(
       `purpose '${body.purpose}' derives dog_id from the report; do not supply it`,
     );
   }
-  const file = await checkLandedUpload(r2, body, uploadScope(principal), log);
+  const file = await checkLandedUpload(road, body, uploadScope(principal), request);
 
   const outcome = await withMutation<MediaAssetRow>(
     {
@@ -612,7 +628,7 @@ async function authorStaffReportMedia(
     },
   );
 
-  return finishMedia(reply, outcome.status, outcome.body, r2);
+  return finishMedia(reply, outcome.status, outcome.body, road.r2);
 }
 
 /**
@@ -771,33 +787,63 @@ async function createMediaRow(
  * record. Everything a signed PUT does not sign is checked here: the length and the type.
  */
 async function checkLandedUpload(
-  r2: R2Client,
+  road: PhotoRoad,
   { key, purpose }: PostMediaBody,
   scope: string,
-  log: FastifyBaseLogger,
+  request: FastifyRequest,
 ): Promise<{ objectKey: string; contentType: string; bytes: number; kind: MediaKind }> {
+  const { r2 } = road;
   assertOwnUploadKey(key, purpose, scope);
   const head = await verifyUploadLanded(r2, key);
-  if (head.bytes === 0) throw photoUnreadable();
+  // Kind follows the type that landed: a message-attachment can be a photo OR a video; every other
+  // purpose takes one of the two, checked below.
+  const kind = mediaKindForContentType(head.contentType);
+  if (head.bytes === 0) refuseEmptyUpload(kind, { log: request.log });
   if (head.bytes > MAX_UPLOAD_BYTES) throw uploadTooLarge();
   assertContentTypeMatchesPurpose(purpose, head.contentType);
 
-  // Kind follows the type that landed: a message-attachment can be a photo OR a video; every other
-  // purpose takes one of the two, just checked.
-  if (mediaKindForContentType(head.contentType) === 'video') {
+  if (kind === 'video') {
     const firstBytes = await r2.getObjectPrefix({ key, bytes: IMAGE_SIGNATURE_BYTES });
-    refusePhotoSentAsVideo(firstBytes, { log });
-    return { objectKey: key, contentType: head.contentType, bytes: head.bytes, kind: 'video' };
+    refusePhotoSentAsVideo(firstBytes, { log: request.log });
+    const contentType = bareContentType(head.contentType);
+    return { objectKey: key, contentType, bytes: head.bytes, kind };
   }
-  const photo = await cleanPhoto(await readLandedPhoto(r2, key), { log });
+  const photo = await openInTurn(road, request, () => readLandedPhoto(r2, key));
   const objectKey = cleanKey(key, photo.contentType);
   await r2.putObjectBytes({ key: objectKey, contentType: photo.contentType, bytes: photo.bytes });
   return {
     objectKey,
     contentType: photo.contentType,
     bytes: photo.bytes.byteLength,
-    kind: 'image',
+    kind,
   };
+}
+
+/** Nobody is there for the answer: 499, a line at `warn`, never a page. */
+class ClientGoneError extends Error {
+  readonly statusCode = 499;
+
+  constructor() {
+    super('the client left before its photo was opened');
+    this.name = 'ClientGoneError';
+  }
+}
+
+/**
+ * Open a photo when its turn comes (`lib/photoTurns.ts`). `read` is called inside the turn, so a
+ * request that waits holds none of the bytes it has yet to ask for. One whose client has gone by
+ * then opens nothing: the phone gives up after 15 s and sends the photo again, and opening the
+ * first for nobody would hold up everyone behind it.
+ */
+function openInTurn(
+  { maxPngBytes }: PhotoRoad,
+  request: FastifyRequest,
+  read: () => Promise<Uint8Array>,
+): Promise<CleanPhoto> {
+  return photoTurns.take(async () => {
+    if (request.raw.socket.destroyed) throw new ClientGoneError();
+    return cleanPhoto(await read(), { log: request.log, maxPngBytes });
+  });
 }
 
 /** The photo's bytes, bounded by the read itself: its signed URL still works, so it can grow after the head. */
