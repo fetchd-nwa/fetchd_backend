@@ -117,12 +117,12 @@ const PENDING_REQUEST_PROJECTION = {
   lapsedAt: pendingRequests.lapsedAt,
   reschedulesBookingId: pendingRequests.reschedulesBookingId,
   movePriceCents: pendingRequests.movePriceCents,
-  // M5.52 (O-REQ-EDIT-ORDER): the request's version, on every read.
+  // M5.84 (O-REQ-EDIT-ORDER): the request's version, on every read.
   revision: pendingRequests.revision,
 } as const;
 
 /**
- * What a write of a request sets `revision` to (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17). **The rule:
+ * What a write of a request sets `revision` to (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82). **The rule:
  * `revision` moves when what a person decides on moves: what she asked, the school's answer, or the
  * status; bookkeeping no reader decides on does not.** So every writer below spreads this but
  * `create` (0, the column's default) and `bumpNoticeSeq` (when she is told). A new writer follows it.

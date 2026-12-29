@@ -343,7 +343,7 @@ describe('L3: every refusal, in the contract’s order, writes nothing', () => {
 
     // The dog's own lesson: Dog A with Trainer C, 10:30–11:30.
     const dogsLesson = await plantLesson({ dogIds: [DOG_A], trainerStaffId: TRAINER_C, scheduledAt: SAT_1030 });
-    // O-REQ-EDIT-ORDER (9.3.0-pre.17): a price the desk showed that is not Trainer A's now is
+    // O-REQ-EDIT-ORDER (9.3.0-pre.82): a price the desk showed that is not Trainer A's now is
     // refused before the dogs are looked at (designs/req-edit-order.md 3b §3.2, 3d §2 row 7).
     const oldPrice = await postLesson(portal, FAMILY_A, lessonBody({ quoted_price_cents: 100 }), key);
     refused(oldPrice, 409, 'lesson_price_changed');

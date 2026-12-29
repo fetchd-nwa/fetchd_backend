@@ -166,9 +166,9 @@ const approveBodySchema = z
     trainer_staff_id: uuidId().optional(),
     dropoff_at: isoDateTimeSchema.optional(),
     duration_minutes: z.number().int().min(15).max(240).optional(),
-    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    // 9.3.0-pre.82 (O-REQ-EDIT-ORDER): the request's when this was opened.
     revision: z.number().int().nonnegative().optional(),
-    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the lesson price the desk showed; a lesson only.
+    // 9.3.0-pre.82 (O-REQ-EDIT-ORDER): the lesson price the desk showed; a lesson only.
     quoted_price_cents: z.number().int().positive().optional(),
   })
   .strict();
@@ -194,7 +194,7 @@ const counterBodySchema = z
     pickup_at: isoDateTimeSchema.optional(),
     trainer_staff_id: uuidId().optional(),
     notes: z.string().max(2000).optional(),
-    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    // 9.3.0-pre.82 (O-REQ-EDIT-ORDER): the request's when this was opened.
     revision: z.number().int().nonnegative().optional(),
   })
   .strict();
@@ -211,7 +211,7 @@ export type PostStaffRequestsCounterBodyConformance = Expect<
 const denyBodySchema = z
   .object({
     reason: z.string().max(500).optional(),
-    // 9.3.0-pre.17 (O-REQ-EDIT-ORDER): the request's when this was opened.
+    // 9.3.0-pre.82 (O-REQ-EDIT-ORDER): the request's when this was opened.
     revision: z.number().int().nonnegative().optional(),
   })
   .strict();

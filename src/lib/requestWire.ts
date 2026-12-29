@@ -98,7 +98,7 @@ export interface PendingRequestRowForWire extends LessonAddressColumns {
   lapsedAt: string | null;
   reschedulesBookingId: string | null;
   movePriceCents: number | null;
-  // M5.52 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17): the request's version.
+  // M5.84 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82): the request's version.
   revision: number;
 }
 

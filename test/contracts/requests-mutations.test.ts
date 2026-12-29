@@ -1396,7 +1396,7 @@ test(
 );
 
 // ──────────────────────────────────────────────────────────────────────────
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4, pins B7 and B9)
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md §4, pins B7 and B9)
 // ──────────────────────────────────────────────────────────────────────────
 
 /** The error envelope of a refusal. */

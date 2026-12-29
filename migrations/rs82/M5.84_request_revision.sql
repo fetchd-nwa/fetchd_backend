@@ -1,4 +1,4 @@
--- M5.52 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3): the request's
+-- M5.84 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3): the request's
 -- version. Every write of what a person decides on moves it; bookkeeping does not (the repository's writers).
 --
 -- No backfill: every row takes 0, open ones included. No client held a revision before this step. Creates no table, so it

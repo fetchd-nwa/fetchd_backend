@@ -52,7 +52,7 @@ export interface StaffLessonOrder {
   trainerStaffId: string;
   place: { lessonSetting: 'home' | 'public'; lessonAddress: LessonAddressColumns };
   notes: string | null;
-  /** The lesson price the desk showed; none: no check (9.3.0-pre.17). */
+  /** The lesson price the desk showed; none: no check (9.3.0-pre.82). */
   shownPriceCents: number | undefined;
 }
 

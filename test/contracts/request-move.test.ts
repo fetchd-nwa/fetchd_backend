@@ -928,7 +928,7 @@ describe('two real connections: the accept against her cancel', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3 §4 B15 and B16, 3b
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3 §4 B15 and B16, 3b
 // §4.2): a verb names the `revision` the move had when it was opened. The design's Mon Dec 28,
 // 10:00 AM is the fixture clock here, and its Wednesday 3:00 PM lesson is Wed Jun 10, 3:00 PM.
 // ---------------------------------------------------------------------------------------------

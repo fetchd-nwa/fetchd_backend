@@ -491,7 +491,7 @@ describe('every answer reaches her (R3.1)', () => {
   });
 });
 
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.17; designs/req-edit-order.md §4 B6). Without `revision` the same
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md §4 B6). Without `revision` the same
 // road pushes twice: "2. suggest, then suggest again" above.
 describe('edit order B6: one suggestion, reopened without a re-read, buzzes her once', () => {
   test('her edit outdates the first send; the second lands and is pushed; the reopened one is 409; one push in all', SKIP_WHEN_NO_DB, async () => {

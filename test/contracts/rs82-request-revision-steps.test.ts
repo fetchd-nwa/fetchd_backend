@@ -9,7 +9,7 @@ import { FIXTURE_IDS } from './_fixture.js';
 import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 
 /**
- * O-REQ-EDIT-ORDER's one step (wire 9.3.0-pre.17; designs/req-edit-order.md Revision 3 §2, 3a's B11,
+ * O-REQ-EDIT-ORDER's one step (wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3 §2, 3a's B11,
  * 3c §3), shaped as `rs14-approval-s2-steps.test.ts`. It runs inside the runner's transaction; its
  * bytes are replayed onto a database without it, after the reverse its own header writes, in one
  * transaction rolled back: what it leaves is schema.sql's, name for name. Its CHECK is then tripped.
@@ -22,9 +22,9 @@ registerFixtureHooks();
  * The group this file is the steps test of, named here once as a literal: the landing kit refuses a
  * target whose steps test does not name its group, and a relabel edits this line and the two below.
  */
-const GROUP = 'rs16';
-const STEP = 'M5.52_request_revision.sql';
-const STEP_ID = 'M5.52';
+const GROUP = 'rs82';
+const STEP = 'M5.84_request_revision.sql';
+const STEP_ID = 'M5.84';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MIGRATIONS = path.join(REPO_ROOT, 'migrations');
@@ -77,7 +77,7 @@ test("the step parses, runs inside the runner's transaction, and names its label
   assert.equal(parsed.step.stepId, STEP_ID);
   assert.equal(parsed.step.directives.size, 0, "it runs in the runner's transaction");
   assert.deepEqual(parsed.step.censusEmpty, []);
-  assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.17;/);
+  assert.match(parsed.step.sql, /wire 9\.3\.0-pre\.82;/);
   assert.match(parsed.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
   assert.doesNotMatch(parsed.step.sql, /^\s*CREATE TABLE/im, 'it creates no table');
 });

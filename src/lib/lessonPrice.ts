@@ -2,7 +2,7 @@ import { ApiError } from './errors.js';
 import { dollars } from './requestBasics.js';
 
 /**
- * A lesson is booked only at the price the desk showed (O-REQ-EDIT-ORDER; wire 9.3.0-pre.17;
+ * A lesson is booked only at the price the desk showed (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82;
  * designs/req-edit-order.md Revision 3b §3). Shared by the two staff roads that fix a lesson's
  * price: the approve (`routes/staffRequests.ts`) and the staff book (`bookStaffLesson`).
  */

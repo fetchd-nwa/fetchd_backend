@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.17';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.82';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -352,8 +352,8 @@ export type ApiErrorCode =
   | 'signup_closed' // an announcement sign-up blocked — staff have closed sign-ups and she is adding a dog (9.3.0-pre.8, item 66)
   | 'announcement_action_refused' // an announcement write blocked — it would hold two actions (a button, an open sign-up, an event, a package, classes), a button on Urgent, or a new sign-up on Class; nothing written (9.3.0-pre.12, item 115)
   | 'package_start_not_allowed' // offerings edit blocked — `starts_on` is before this change's first allowed day; nothing written (9.3.0-pre.13, her list item 114)
-  | 'stale_revision' // a request verb or edit named a `revision` the request has moved past; nothing written (9.3.0-pre.17, O-REQ-EDIT-ORDER)
-  | 'lesson_price_changed'; // the body's `quoted_price_cents` is not the price this would book; nothing written (9.3.0-pre.17, O-REQ-EDIT-ORDER)
+  | 'stale_revision' // a request verb or edit named a `revision` the request has moved past; nothing written (9.3.0-pre.82, O-REQ-EDIT-ORDER)
+  | 'lesson_price_changed'; // the body's `quoted_price_cents` is not the price this would book; nothing written (9.3.0-pre.82, O-REQ-EDIT-ORDER)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -575,7 +575,7 @@ export const API_ERROR_STATUS = {
   // 9.3.0-pre.13 (her list item 114): 422, not 409. A start day before the floor is a definite answer, not a stale read
   // (`package_changed` stays the stale read). Details `PackageStartNotAllowedDetails`.
   package_start_not_allowed: 422,
-  // 9.3.0-pre.17 (new codes, so their status is set in the same bump; O-REQ-EDIT-ORDER). 409 on both: what the sender read
+  // 9.3.0-pre.82 (new codes, so their status is set in the same bump; O-REQ-EDIT-ORDER). 409 on both: what the sender read
   // has moved. `stale_revision`: the request moved after the body's `revision` was read (`RequestChangedDetails`).
   // `lesson_price_changed`: the trainer's price moved after the desk showed it (`LessonPriceChangedDetails`).
   stale_revision: 409,
@@ -1195,7 +1195,7 @@ export interface AfterSchoolFullDetails {
  * (`'stay_overlap'`). The response's `message` is the family's sentence for these two. The request stays waiting: she
  * withdraws it, or staff take it back. From 9.3.0-pre.15 a second member also rides `conflict` on this route and
  * others (`RequestMoveGoneDetails`), so a client narrows on `reason`, never on `kind` alone. Every other 409 on this
- * route carries no `details`, but a passed start's `DatePassedDetails` (9.3.0-pre.17).
+ * route carries no `details`, but a passed start's `DatePassedDetails` (9.3.0-pre.82).
  */
 export interface RequestStayConflictDetails {
   kind: 'conflict';
@@ -1327,7 +1327,7 @@ export interface PackageStartNotAllowedDetails {
  * `POST /requests` (her send), `POST /requests/:id/confirm` (her yes to a suggested move), and
  * `POST /staff/requests/:id/approve` and `POST /staff/requests/:id/counter` on a move. `message` is the reader's
  * sentence: hers on her two routes, staff's on theirs. Staff can then only decline it, which closes it with no
- * notice; the server's next tick closes it the same way. From 9.3.0-pre.17 a staff verb that sends `revision` meets this
+ * notice; the server's next tick closes it the same way. From 9.3.0-pre.82 a staff verb that sends `revision` meets this
  * only while the request itself is unchanged (the move still open): a move the server has already closed answers
  * `stale_revision` instead.
  */
@@ -1338,7 +1338,7 @@ export interface RequestMoveGoneDetails {
 }
 
 /**
- * Rides code `stale_revision` (409). `kind` is not the code (§1b truth 3). New 9.3.0-pre.17 (O-REQ-EDIT-ORDER;
+ * Rides code `stale_revision` (409). `kind` is not the code (§1b truth 3). New 9.3.0-pre.82 (O-REQ-EDIT-ORDER;
  * designs/req-edit-order.md Revision 3). Emitted by `PATCH /requests/:id` and `POST /staff/requests/:id/{approve,counter,deny}`
  * when the body's `revision` is not the request's. Nothing was written and nobody was told. Read the request again and show
  * it. The same key sent again gets the same answer while the request stays moved (a refusal is not stored). Checked after the
@@ -1362,7 +1362,7 @@ export interface RequestChangedDetails {
  * staff counter and approve, and the staff book's `POST /staff/owners/:id/lessons` and `POST /staff/owners/:id/board-and-train`,
  * which share the check; rides `conflict` (409) on `POST /requests/:id/confirm` (her yes to an answer whose start has passed; a
  * suggestion on a move closes at or before its start, so her late yes to one meets the ran-out 409 instead). Clients
- * discriminate on `kind` (§1b truth 3). New 9.3.0-pre.17 (O-REQ-EDIT-ORDER). `message` is unchanged, so a client that reads only
+ * discriminate on `kind` (§1b truth 3). New 9.3.0-pre.82 (O-REQ-EDIT-ORDER). `message` is unchanged, so a client that reads only
  * `message` sees no difference.
  */
 export interface DatePassedDetails {
@@ -1380,7 +1380,7 @@ export interface DatePassedDetails {
 }
 
 /**
- * Rides code `lesson_price_changed` (409) — `kind` equals `code`. New 9.3.0-pre.17 (O-REQ-EDIT-ORDER;
+ * Rides code `lesson_price_changed` (409) — `kind` equals `code`. New 9.3.0-pre.82 (O-REQ-EDIT-ORDER;
  * designs/req-edit-order.md Revision 3b; build DECISIONS 1691). Emitted by `POST /staff/requests/:id/approve` on a private
  * lesson and by `POST /staff/owners/:id/lessons`: the body's `quoted_price_cents` is not the lesson price this would book now.
  * Nothing was written: no booking, the request as it was. Read the trainers again and show the price below.
@@ -1413,7 +1413,7 @@ export interface LessonPriceChangedDetails {
  * (a credit purchase) and `PackageChangedDetails` (the offerings PATCH), item 81. 9.3.0-pre.13 appends
  * `PackageStartNotAllowedDetails` (the offerings PATCH's start day, her list item 114).
  * 9.3.0-pre.15 appends `RequestMoveGoneDetails` (a move's lesson is gone, item 103 Slice 2), the
- * second member with `kind: 'conflict'`; `reason` tells the two apart. 9.3.0-pre.17 appends `RequestChangedDetails`
+ * second member with `kind: 'conflict'`; `reason` tells the two apart. 9.3.0-pre.82 appends `RequestChangedDetails`
  * (`stale_revision`), `DatePassedDetails` (a passed date) and `LessonPriceChangedDetails` (`lesson_price_changed`),
  * O-REQ-EDIT-ORDER; none has `kind: 'conflict'`, so a client narrowing `kind: 'conflict'` on `reason` is untouched.
  */
@@ -2952,7 +2952,7 @@ export interface PendingRequestWire {
   //   of the moved lesson's start and the suggested start. Absent means no clock: a Board & Train, a suggestion on an
   //   ordinary lesson, a request sent before this version. Once it passes, every read and every verb's answer gives
   //   `status: 'cancelled'`, `closed_by: 'clock'` and `lapsed_at` equal to it, whether or not the server's worker has
-  //   run yet, and every verb on it is 409 `conflict`, checked before any `revision` (9.3.0-pre.17), so a request the
+  //   run yet, and every verb on it is 409 `conflict`, checked before any `revision` (9.3.0-pre.82), so a request the
   //   clock closed is never `stale_revision`. The one exception is a move whose lesson was already cancelled
   //   or removed: it reads that way only until the worker runs, which then closes it as `closed_by: 'family'` (she
   //   cancelled the lesson) or `'school'` (anyone else), with no `lapsed_at`, and every read gives that from then on.
@@ -2963,7 +2963,7 @@ export interface PendingRequestWire {
   lapsed_at?: string;
   move?: PendingRequestMoveWire;
   /**
-   * 9.3.0-pre.17 (O-REQ-EDIT-ORDER). The request's version. It moves when what a person decides on moves: what she asked,
+   * 9.3.0-pre.82 (O-REQ-EDIT-ORDER). The request's version. It moves when what a person decides on moves: what she asked,
    * the school's answer, or the status. So every write of those moves it, a write of equal values included: her edit (one
    * that changes nothing visible too, with the 48 hours it restarts), a suggestion, an approval, a decline or take-back, her
    * withdraw, her yes, a move accepted, and every close: the clock's, and a move's when its lesson is cancelled. Bookkeeping
@@ -3414,7 +3414,7 @@ export const POST_STAFF_BOOKING_ORDERS_ERROR_DETAIL_KINDS = [
  * visible character) · then in the transaction: 404 `not_found` (no live family `:id`) · 404 `not_found` (a dog that is
  * not this family's live dog) · 422 `invalid_payload` (`scheduled_at` not ahead) · 422 `beyond_booking_horizon` · 422
  * `invalid_payload` (the trainer is not a live staffer with a lesson price) · 409 `lesson_price_changed`
- * (`LessonPriceChangedDetails`, 9.3.0-pre.17) · then under the dogs' locks: 404
+ * (`LessonPriceChangedDetails`, 9.3.0-pre.82) · then under the dogs' locks: 404
  * `not_found` (a dog removed since, read again) · 409 `conflict` (one of the dogs already has a live private lesson
  * over it, with any trainer; no `details`, the sentence names that lesson) · then under the trainer's lock: 409
  * `trainer_unavailable` (`TrainerUnavailableDetails`: the trainer teaches another lesson over it) · 422
@@ -3438,7 +3438,7 @@ export interface PostStaffOwnerLessonsRequest {
   lesson_address: LessonAddressWire;
   /** The school's note to the family, 2000 characters at most; kept as the booking's notes. */
   notes?: string;
-  /** 9.3.0-pre.17 (O-REQ-EDIT-ORDER). The lesson price the desk showed, in cents (`TrainerWire.private_lesson_price_cents` as
+  /** 9.3.0-pre.82 (O-REQ-EDIT-ORDER). The lesson price the desk showed, in cents (`TrainerWire.private_lesson_price_cents` as
    *  read). Another price than the one this would book is 409 `lesson_price_changed`; nothing is booked. Omitted: no check,
    *  as before. */
   quoted_price_cents?: number;
@@ -3904,7 +3904,7 @@ export interface PostRequestsRequest {
  * entered), a body that names anything must carry `preferred_dates`, else 422 `invalid_payload`, so her
  * edit never leaves a request with no dates. `{}` still answers 200 with the request as it was.
  *
- * From 9.3.0-pre.17 (O-REQ-EDIT-ORDER) the body may carry `revision`, the request's as she read it. Another is 409
+ * From 9.3.0-pre.82 (O-REQ-EDIT-ORDER) the body may carry `revision`, the request's as she read it. Another is 409
  * `stale_revision` (`RequestChangedDetails`), checked after the 404 and the clock and before every later refusal (the
  * schema's 400s and the identity keys' 422s come first); nothing is written. `revision` names nothing: a body of `revision`
  * alone is `{}` (200, the request as it was, no suggestion cleared, no clock restarted). Every rule above that says "a body
@@ -3925,8 +3925,8 @@ export interface PatchRequestsRequest {
   lead_dog_id?: unknown;
   /** Locked identity key — accepted by the schema, 422'd by the route. */
   additional_dog_ids?: unknown;
-  /** 9.3.0-pre.17: the `revision` the request had when this was opened. Another is 409 `stale_revision`
-   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.17. */
+  /** 9.3.0-pre.82: the `revision` the request had when this was opened. Another is 409 `stale_revision`
+   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.82. */
   revision?: number;
 }
 
@@ -4011,7 +4011,7 @@ export interface PostRequestsConfirmResponse {
  * `POST /requests/:id/confirm` body (9.3.0-pre.3; #55 B6). `countered_at` is the request's own, as she
  * last read it: required, and equal to the same instant, when the request has one; absent when it has
  * none. Anything else is 409 `conflict` ("the school changed this request since you opened it"), so a
- * yes can never book terms she did not see. `.strict()`. From 9.3.0-pre.17 a passed start is 409 `conflict` with
+ * yes can never book terms she did not see. `.strict()`. From 9.3.0-pre.82 a passed start is 409 `conflict` with
  * `DatePassedDetails` (`field` `approved_scheduled_at` or `approved_dropoff_at`); `message` unchanged. The echo stays
  * `countered_at`: no `revision` here.
  */
@@ -4058,8 +4058,8 @@ export interface PostStaffRequestsCounterRequest {
   trainer_staff_id?: string;
   /** The school's note to the family, 2000 characters at most. */
   notes?: string;
-  /** 9.3.0-pre.17: the `revision` the request had when this was opened. Another is 409 `stale_revision`
-   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.17. */
+  /** 9.3.0-pre.82: the `revision` the request had when this was opened. Another is 409 `stale_revision`
+   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.82. */
   revision?: number;
 }
 
@@ -4161,10 +4161,10 @@ export interface PostStaffRequestsApproveRequest {
   dropoff_at?: string;
   /** 9.0.0. Private-lesson ONLY: whole minutes, 15..240; omitted ⇒ 60. */
   duration_minutes?: number;
-  /** 9.3.0-pre.17: the `revision` the request had when this was opened. Another is 409 `stale_revision`
-   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.17. */
+  /** 9.3.0-pre.82: the `revision` the request had when this was opened. Another is 409 `stale_revision`
+   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.82. */
   revision?: number;
-  /** 9.3.0-pre.17 (O-REQ-EDIT-ORDER). The lesson price the desk showed, in cents: the trainer's
+  /** 9.3.0-pre.82 (O-REQ-EDIT-ORDER). The lesson price the desk showed, in cents: the trainer's
    *  `TrainerWire.private_lesson_price_cents` as read, or on a move `move.price_cents`. Another price than the one this would
    *  book is 409 `lesson_price_changed`. Omitted: no check, as before. A board-and-train or boarding approve refuses it (422). */
   quoted_price_cents?: number;
@@ -4205,8 +4205,8 @@ export interface PostStaffRequestsApproveRequest {
 export interface PostStaffRequestsDenyRequest {
   /** Length-capped at 500; kept as `staff_note` and told to the family. See above. */
   reason?: string;
-  /** 9.3.0-pre.17: the `revision` the request had when this was opened. Another is 409 `stale_revision`
-   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.17. */
+  /** 9.3.0-pre.82: the `revision` the request had when this was opened. Another is 409 `stale_revision`
+   *  (`RequestChangedDetails`). Omitted: no check, as before 9.3.0-pre.82. */
   revision?: number;
 }
 
