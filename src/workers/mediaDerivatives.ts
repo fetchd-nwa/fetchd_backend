@@ -29,9 +29,10 @@ import type { WorkerLogger } from './workerLogger.js';
  *   1. **Claim tx** (`system:scheduler` actor) — atomic SELECT FOR UPDATE
  *      SKIP LOCKED + UPDATE to flip `status='processing'`. Commits
  *      immediately so the pg connection isn't held during sharp CPU work.
- *   2. **Out-of-tx processing** — for each claimed job: get the source
- *      bytes from R2 → sharp pipeline (resize to thumb/feed/lightbox,
- *      blurhash, dimensions) → put each derivative back to R2.
+ *   2. **Out-of-tx processing** — for each claimed job, in its turn
+ *      (`lib/photoTurns.ts`): get the source bytes from R2 → sharp pipeline
+ *      (resize to thumb/feed/lightbox, blurhash, dimensions). Then, its turn
+ *      given back, put each derivative to R2: a slow store keeps no photo waiting.
  *   3. **Settle tx** (one per job, `system:scheduler` actor) — update the
  *      media_assets row with the derivatives manifest + blurhash + dims,
  *      then `markDone` the job. On any sharp/R2 failure inside step 2,
@@ -176,7 +177,7 @@ async function processOne(
   let blurhash: string;
   try {
     const processed = await photoTurns.take(() => processImage(asset, r2));
-    derivatives = processed.derivatives;
+    derivatives = await storeCopies(asset, processed.copies, r2);
     width = processed.width;
     height = processed.height;
     blurhash = processed.blurhash;
@@ -204,8 +205,16 @@ async function processOne(
   };
 }
 
+/** One size of a photo, made and not yet stored. */
+interface PhotoCopy {
+  label: string;
+  bytes: Uint8Array;
+  width: number;
+  height: number;
+}
+
 interface ProcessedImage {
-  derivatives: MediaDerivative[];
+  copies: PhotoCopy[];
   width: number;
   height: number;
   blurhash: string;
@@ -227,7 +236,7 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
     throw new Error('sharp: source image has no decodable dimensions');
   }
 
-  const derivatives: MediaDerivative[] = [];
+  const copies: PhotoCopy[] = [];
   for (const size of DERIVATIVE_SIZES) {
     // `withoutEnlargement` so a 200×150 source stays its native size for
     // the 'feed' (600) and 'lightbox' (1200) variants — no point upscaling
@@ -242,24 +251,33 @@ async function processImage(asset: MediaAssetRow, r2: R2Client): Promise<Process
       })
       .webp({ quality: WEBP_QUALITY });
     const { data, info } = await pipeline.toBuffer({ resolveWithObject: true });
-    const derivativeKey = derivativeKeyFor(asset, size.label);
-    await r2.putObjectBytes({
-      key: derivativeKey,
-      contentType: 'image/webp',
-      bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-    });
-    derivatives.push({
+    copies.push({
       label: size.label,
-      objectKey: derivativeKey,
+      bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
       width: info.width,
       height: info.height,
-      contentType: 'image/webp',
     });
   }
 
   const blurhash = await computeBlurhash(sourceBuffer);
 
-  return { derivatives, width: sourceWidth, height: sourceHeight, blurhash };
+  return { copies, width: sourceWidth, height: sourceHeight, blurhash };
+}
+
+/** Put a photo's copies in the store, one after another. Never in a turn: a PUT can take 30 s. */
+async function storeCopies(
+  asset: MediaAssetRow,
+  copies: PhotoCopy[],
+  r2: R2Client,
+): Promise<MediaDerivative[]> {
+  const derivatives: MediaDerivative[] = [];
+  for (const { label, bytes, width, height } of copies) {
+    const objectKey = derivativeKeyFor(asset, label);
+    const contentType = 'image/webp';
+    await r2.putObjectBytes({ key: objectKey, contentType, bytes });
+    derivatives.push({ label, objectKey, width, height, contentType });
+  }
+  return derivatives;
 }
 
 async function computeBlurhash(sourceBuffer: Buffer): Promise<string> {

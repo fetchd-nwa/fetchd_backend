@@ -414,4 +414,25 @@ describe('O-HEIC part 2: one photo open at a time', SKIP_WHEN_NO_DB, () => {
     assert.deepEqual(methods(r2), ['getObjectBytes', 'putObjectBytes', 'putObjectBytes']);
     assert.equal(await nextPhoto(), 201);
   });
+
+  test('PT12 the worker stores its copies after its turn: while the store holds one, a photo is saved', async () => {
+    const r2 = makeR2Stub();
+    const id = await jobFor(r2, await tinyJpeg());
+    const put = r2.putObjectBytes;
+    const held = gate();
+    leftovers.push(held.open);
+    let storing = 0;
+    r2.putObjectBytes = async (args) => {
+      storing += 1;
+      await held.opened;
+      return put(args);
+    };
+    const worker = copied(r2, id);
+    assert.ok(await until(() => storing === 1), 'instrument: the worker is storing its first copy');
+    assert.equal(await nextPhoto(), 201);
+    assert.equal(connectionsHeld(), 0, 'the worker holds no connection meanwhile');
+    held.open();
+    assert.equal(await worker, 'done');
+    assert.equal(storing, 3, 'and its three copies are stored');
+  });
 });

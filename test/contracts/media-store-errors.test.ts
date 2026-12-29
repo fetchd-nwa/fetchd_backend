@@ -278,8 +278,8 @@ describe('O-HEIC part 2: a failure at the photo store', SKIP_WHEN_NO_DB, () => {
     );
   });
 
-  // The worker makes its copies in the photos' line (Revision 2d), so a store that stops answering
-  // it must not keep the line.
+  // The worker reads its photo in the photos' line (Revision 2d), so a store that stops answering
+  // it must not keep the line. It stores its copies after its turn (PT12); that call ends too.
   const stalls: Array<[id: string, what: string, method: 'GET' | 'PUT', ms: number]> = [
     ['SE8', 'read is never answered', 'GET', 15_000],
     ['SE9', 'read stops half way', 'GET', 15_000],
