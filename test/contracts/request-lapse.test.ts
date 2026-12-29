@@ -377,6 +377,22 @@ describe('edit order B13: a stale decline of a request that ran out', () => {
     ranOut(await stale(sent.id, 'deny', late, { revision: 0 }), RAN_OUT);
     assert.deepEqual(await queued(sent.id), told, 'a decline queued a notice');
   });
+
+  // §1.2's order is the same on the two routes B13 and B17 do not drive.
+  for (const [name, verb] of [
+    ['approve', (id: string, now: Date) => rs.approveLesson(id, { revision: 0 }, { app: rs.staffApp(clock(now)) })],
+    ['edit of hers', (id: string, now: Date) => rs.editRequest(id, { revision: 0, notes: { joint: 'Late' } }, rs.ownerApp(clock(now)))],
+  ] as const) {
+    test(`a stale ${name} reads it too, before the tick and after it, and nothing is booked`, SKIP_WHEN_NO_DB, async () => {
+      const sent = await sendLesson();
+      const late = at(REPLY_BY, 30_000);
+      ranOut(await verb(sent.id, late), RAN_OUT);
+      assert.deepEqual(await tick(late), { scanned: 1, lapsed: 1, movesClosed: 0 });
+      assert.equal((await staffRead(sent.id, late))?.revision, 1);
+      ranOut(await verb(sent.id, late), RAN_OUT);
+      assert.deepEqual(await rs.testBookings(), []);
+    });
+  }
 });
 
 describe('edit order B17: a suggestion on a move that runs out', () => {

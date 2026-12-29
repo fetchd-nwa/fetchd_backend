@@ -976,8 +976,8 @@ describe('edit order B15: a move accepted while another desk has it open (money)
       }
       const accepted = rs.answered(await accept);
       assert.equal(accepted.status, 'converted');
-      assert.equal(accepted.revision, 1);
       changed(await decline, { revision: 1, status: 'converted' });
+      assert.equal(accepted.revision, 1);
     });
     const b2 = await movedTo(lessonId);
     assert.equal(b2.quotedPriceCents, 15000);
@@ -991,14 +991,14 @@ describe('edit order B16: a move closed because its lesson went', () => {
     const lessonId = await plantLesson();
     const move = await sentMove(lessonId);
     assert.equal((await herCancel(lessonId)).statusCode, 200);
-    const row = await rs.requestRow(move.id);
-    assert.deepEqual([row?.status, row?.closedBy, row?.revision], ['cancelled', 'family', 1]);
-    assert.deepEqual(await queued(move.id), []);
     changed(await rs.approveLesson(move.id, { revision: 0 }), {
       revision: 1,
       status: 'cancelled',
       closed_by: 'family',
     });
+    const row = await rs.requestRow(move.id);
+    assert.deepEqual([row?.status, row?.closedBy, row?.revision], ['cancelled', 'family', 1]);
+    assert.deepEqual(await queued(move.id), []);
     assert.deepEqual(await liveLessons(), []);
   });
 

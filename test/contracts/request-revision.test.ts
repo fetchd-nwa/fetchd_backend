@@ -332,12 +332,16 @@ describe('B12: two desks at the same instant, on two connections', () => {
   }
 
   async function sixty(check: () => Promise<void>): Promise<void> {
-    const wrong: string[] = [];
-    for (let n = 1; n <= ROUNDS; n += 1) {
+    const wrong = new Map<string, number>();
+    let red = 0;
+    for (let n = 0; n < ROUNDS; n += 1) {
       const said = await round(check);
-      if (said !== undefined) wrong.push(`round ${n}: ${said}`);
+      if (said === undefined) continue;
+      red += 1;
+      wrong.set(said, (wrong.get(said) ?? 0) + 1);
     }
-    assert.equal(wrong.length, 0, `${wrong.length} of ${ROUNDS} rounds red; ${wrong[0] ?? ''}`);
+    const tally = [...wrong].map(([said, count]) => `${count} x ${said}`).join('; ');
+    assert.equal(red, 0, `${red} of ${ROUNDS} rounds red: ${tally}`);
   }
 
   test('(a) two suggestions on one revision: one 200, one stale 409, the 200\'s terms and its one notice', SKIP_WHEN_NO_DB, async () => {
@@ -349,7 +353,7 @@ describe('B12: two desks at the same instant, on two connections', () => {
         rs.counterLesson(id, { revision: 0 }, { app: amber }),
         rs.counterLesson(id, { revision: 0, scheduled_at: OTHER_TIME }, { app: shanthi }),
       ]);
-      assert.deepEqual([a.statusCode, b.statusCode].sort(), [200, 409]);
+      assert.deepEqual([a.statusCode, b.statusCode].sort(), [200, 409], `answered ${a.statusCode} and ${b.statusCode}`);
       const [won, lost] = a.statusCode === 200 ? [a, b] : [b, a];
       changed(lost, { revision: 1, status: 'approved-awaiting-payment' });
       const wire = rs.answered(won);
@@ -374,7 +378,11 @@ describe('B12: two desks at the same instant, on two connections', () => {
         rs.post(shanthi, `/staff/requests/${id}/deny`, { revision: 0, reason: 'Fully booked then' }),
         rs.counterLesson(id, { revision: 0 }, { app: amber }),
       ]);
-      assert.deepEqual([declined.statusCode, suggested.statusCode].sort(), [200, 409]);
+      assert.deepEqual(
+        [declined.statusCode, suggested.statusCode].sort(),
+        [200, 409],
+        `the decline answered ${declined.statusCode}, the suggestion ${suggested.statusCode}`,
+      );
       const row = await rs.requestRow(id);
       const types = (await told(id)).map((n) => n.type);
       if (declined.statusCode === 200) {
@@ -424,4 +432,26 @@ describe('B14: her edit restarts the 48 hours, and `revision` alone does not', (
     const same = rs.answered(await rs.editRequest(setUp.id, { revision: setUp.revision }));
     assert.deepEqual(same, setUp);
   });
+});
+
+// §1.2's order on every route that takes `revision`: B7 case 2 and B15 pin the approve and the decline.
+describe('a request that changed and closed says it changed, on all four routes', () => {
+  const VERBS: [string, (id: string, revision: number) => Promise<Res>][] = [
+    ['her edit', async (id, revision) => rs.editRequest(id, { revision, notes: { joint: 'Late' } })],
+    ['the approve', async (id, revision) => rs.approveLesson(id, { revision })],
+    ['the suggestion', async (id, revision) => rs.counterLesson(id, { revision })],
+    ['the decline', async (id, revision) => staffDeny(id, { revision })],
+  ];
+  for (const [name, verb] of VERBS) {
+    test(`${name} opened before the school declined it is stale_revision; opened after, the state's conflict`, SKIP_WHEN_NO_DB, async () => {
+      const { id } = await send();
+      assert.equal(rs.answered(await staffDeny(id, { revision: 0 })).revision, 1);
+      const before = await rs.requestRow(id);
+      changed(await verb(id, 0), { revision: 1, status: 'cancelled', closed_by: 'school' });
+      const closed = await verb(id, 1);
+      assert.equal(closed.statusCode, 409, closed.body);
+      assert.equal(error(closed).code, 'conflict');
+      assert.deepEqual(await rs.requestRow(id), before);
+    });
+  }
 });
