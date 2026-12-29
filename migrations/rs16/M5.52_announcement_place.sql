@@ -1,4 +1,4 @@
--- M5.93 (O-ANNOUNCE-FIXES S7, her item 127, reading (A); wire 9.3.0-pre.92; designs/o-announce-fixes.md
+-- M5.52 (O-ANNOUNCE-FIXES S7, her item 127, reading (A); wire 9.3.0-pre.17; designs/o-announce-fixes.md
 -- §6A, migration M-d, Revision 3.10b). The id and the group are proposals: main names the M5 number at landing and
 -- renames this file then.
 --
@@ -15,7 +15,7 @@
 --   ALTER TABLE announcements DROP COLUMN place;
 -- (The DROP COLUMN takes announcements_place_check with it. A revert loses every post's place.)
 --
--- This unit's own group, rs92: it creates no table, so it needs no closing REVOKE (DECISIONS 86;
+-- This unit's own group, rs16: it creates no table, so it needs no closing REVOKE (DECISIONS 86;
 -- test/migrateRunner.test.ts), as for rs13 and rs15.
 SET LOCAL lock_timeout = '5s';
 

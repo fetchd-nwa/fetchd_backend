@@ -2049,7 +2049,7 @@ export const announcements = pgTable("announcements", {
 	// checked by the route), and an Event post's own date and start time (item 129, r3.10a · M1).
 	imageMediaId: uuid("image_media_id"),
 	startsAt: timestamp("starts_at", { withTimezone: true, mode: 'string' }),
-	// M5.93 (O-ANNOUNCE-FIXES S7, item 127): a place of the staff's own on a post, one line of 1-60
+	// M5.52 (O-ANNOUNCE-FIXES S7, item 127): a place of the staff's own on a post, one line of 1-60
 	// characters (the route cleans it; `announcements_place_check` is the floor). Words only.
 	place: text(),
 }, (table) => {

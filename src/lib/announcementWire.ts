@@ -46,7 +46,7 @@ import { pgTimestampToIso } from './pgTimestamp.js';
  * none; the staff row's is never omitted (`null` = none), as `StaffAnnouncementWire` says. Both are
  * ISO-8601 instants (`pgTimestampToIso`).
  *
- * O-ANNOUNCE-FIXES S7 (9.3.0-pre.92, M5.93; design §6A, item 127): both shapes carry `place`, a place of
+ * O-ANNOUNCE-FIXES S7 (9.3.0-pre.17, M5.52; design §6A, item 127): both shapes carry `place`, a place of
  * the staff's own, on every kind. The family's is OMITTED when none; the staff row's is the stored value,
  * never omitted (`null` = none), as `StaffAnnouncementWire` says.
  */
@@ -122,7 +122,7 @@ export interface AnnouncementRowForWire {
   imageId: string | null;
   /** An Event post's own time (M5.51), Postgres text; NULL = none. */
   startsAt: string | null;
-  /** A place of the staff's own (M5.93, item 127); NULL = none. */
+  /** A place of the staff's own (M5.52, item 127); NULL = none. */
   place: string | null;
 }
 

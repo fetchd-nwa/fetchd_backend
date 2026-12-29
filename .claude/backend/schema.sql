@@ -2886,7 +2886,7 @@ CREATE TABLE announcements (
   image_media_id    uuid REFERENCES media_assets(id) ON DELETE SET NULL,
   starts_at         timestamptz,
   CONSTRAINT announcements_starts_check CHECK (starts_at IS NULL OR (category = 'event' AND event_id IS NULL)),
-  -- M5.93 (O-ANNOUNCE-FIXES S7, wire 9.3.0-pre.92; designs/o-announce-fixes.md §6A): a place of the staff's own
+  -- M5.52 (O-ANNOUNCE-FIXES S7, wire 9.3.0-pre.17; designs/o-announce-fixes.md §6A): a place of the staff's own
   -- on a post (item 127, reading (A); NULL = none), on every kind. Words only: who is notified still comes from
   -- target_location. The route trims it, stores a blank one as NULL and refuses one past 60 characters with a
   -- 400 naming place; this CHECK is the floor.

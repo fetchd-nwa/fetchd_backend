@@ -12,13 +12,13 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.92] — 2026-12-23
+## [9.3.0-pre.17] — 2026-12-28
 
 ADDITIVE. Her item 127 (*"also locations should be custom as well"*), reading (A): a place of the staff's own on a
 post, O-ANNOUNCE-FIXES slice S7 (`designs/o-announce-fixes.md` §1.3, §6A, Revision 3.10b; adopted by the
 Announcements branch). Written on `9.3.0-pre.16` (S3, not landed). Label provisional: written in the Announcements
 branch clone; main names the label at landing. Migration M-d (`announcements.place` and its CHECK) lands with S7's
-backend in `migrations/rs92/`; main names its M5 number. No new `ApiErrorCode`. Resync both clients.
+backend in `migrations/rs16/` as `M5.52`. No new `ApiErrorCode`. Resync both clients.
 
 ### Added
 

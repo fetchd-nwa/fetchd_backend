@@ -29,7 +29,7 @@ import {
 
 /**
  * O-ANNOUNCE-FIXES S7, a place of the staff's own on a post (her item 127, *"also locations should be custom as
- * well"*, reading (A); design `designs/o-announce-fixes.md` §6A, Revision 3.10b; §13 P-S7-1; wire 9.3.0-pre.92).
+ * well"*, reading (A); design `designs/o-announce-fixes.md` §6A, Revision 3.10b; §13 P-S7-1; wire 9.3.0-pre.17).
  * `place`, on POST and PATCH and on any kind, is one line under the title's line rules: trimmed; blank once trimmed
  * (spaces and zero-width characters only) is no place (`null`); then at most 60 characters and no control
  * character, else 400 `bad_request` naming `place`, nothing written. PATCH `place: null` clears it. The family read

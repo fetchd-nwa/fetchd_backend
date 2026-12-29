@@ -159,7 +159,7 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * transaction when no live announcement shows it after the write; removing an announcement
  * expires nothing. A kind change keeps the photo.
  *
- * **A place of their own (O-ANNOUNCE-FIXES S7, her item 127, reading (A); wire 9.3.0-pre.92, M5.93;
+ * **A place of their own (O-ANNOUNCE-FIXES S7, her item 127, reading (A); wire 9.3.0-pre.17, M5.52;
  * design §6A).** `place`, on POST and PATCH and on every kind, is one line under the title's rules
  * (`placeSchema`): trimmed; blank once trimmed (only spaces and zero-width characters) is stored as no
  * place (NULL); otherwise at most 60 characters and no control character, else 400 `bad_request`
@@ -175,7 +175,7 @@ const TITLE_MAX = 120;
 const MESSAGE_MAX = 4000;
 const BUTTON_TEXT_MAX = 40;
 const WEBSITE_MAX = 2000;
-// S7 (item 127): a place, 1-60 characters once cleaned (M5.93's `announcements_place_check`).
+// S7 (item 127): a place, 1-60 characters once cleaned (M5.52's `announcements_place_check`).
 const PLACE_MAX = 60;
 
 /**

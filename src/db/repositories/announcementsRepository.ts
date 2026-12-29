@@ -53,7 +53,7 @@ import type { AnnouncementSubtype } from '../../contracts/wire.js';
  * the 300 s TTL, and `GET /media/:id` answers it 404 meanwhile (the app draws its monogram).
  * `showsImage` / `showsImageTx` are the photo's read rule: a live announcement points at it.
  *
- * O-ANNOUNCE-FIXES S7 (wire 9.3.0-pre.92, M5.93; design §6A, item 127) adds `place` to both projections
+ * O-ANNOUNCE-FIXES S7 (wire 9.3.0-pre.17, M5.52; design §6A, item 127) adds `place` to both projections
  * and to the writes: a place of the staff's own, raw (NULL = none). It is required in the cached row,
  * so a list cached before it is a miss.
  */
@@ -233,7 +233,7 @@ export interface AnnouncementColumns {
   imageMediaId: string | null;
   /** M5.51 (S3): an Event post's own time, an ISO-8601 instant (the route built it from Chicago). */
   startsAt: string | null;
-  /** M5.93 (S7, item 127): a place of the staff's own, as the route cleaned it; NULL = none. */
+  /** M5.52 (S7, item 127): a place of the staff's own, as the route cleaned it; NULL = none. */
   place: string | null;
 }
 

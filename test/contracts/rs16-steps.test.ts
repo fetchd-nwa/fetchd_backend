@@ -15,16 +15,16 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 import { headerReverse, reverseDropsColumns, stepBytes } from './_stepReverse.js';
 
 /**
- * S7's own steps test for its group `rs92` (O-ANNOUNCE-FIXES, her item 127, reading (A); design
+ * S7's own steps test for its group `rs16` (O-ANNOUNCE-FIXES, her item 127, reading (A); design
  * `designs/o-announce-fixes.md` §6A migration M-d and §13 P-S7-4, Revision 3.10b; the shape of rs15's
- * P-S3-10). M5.93 gives `announcements` a place of the staff's own (`place text`) and its CHECK
+ * P-S3-10). M5.52 gives `announcements` a place of the staff's own (`place text`) and its CHECK
  * (`announcements_place_check`: NULL, or 1-60 characters).
  *
- * M5.93 is replayed in one transaction rolled back:
+ * M5.52 is replayed in one transaction rolled back:
  *
- *   born from schema.sql (nothing later than M5.93 to undo) → a post with a place and one without
- *   planted → M5.93's reverse, read from its header (`_stepReverse.ts`): the posts kept, schema.sql's
- *   structure less the reverse's column, the CHECK gone → M5.93's bytes, as production receives them:
+ *   born from schema.sql (nothing later than M5.52 to undo) → a post with a place and one without
+ *   planted → M5.52's reverse, read from its header (`_stepReverse.ts`): the posts kept, schema.sql's
+ *   structure less the reverse's column, the CHECK gone → M5.52's bytes, as production receives them:
  *   schema.sql's structure; there the CHECK refuses a 61-character place and an empty one (23514 naming
  *   `announcements_place_check`, P-S7-4) and takes 60; born's fingerprint (`scripts/db/fingerprint.sql`)
  *   and shape, the posts standing → the reverse again: the base's fingerprint, object for object → the
@@ -33,7 +33,7 @@ import { headerReverse, reverseDropsColumns, stepBytes } from './_stepReverse.js
  * One announcement with a place is COMMITTED before the transaction, as a test or a seed could leave
  * one: the reverse drops its column inside the transaction, and the rollback keeps it, place and all
  * (its place read on a connection of its own before and after is the same). The migration rehearsal
- * (`scripts/migrate-rehearse.sh`, and `--leave-out` M5.93) is the orchestrator's, not this file's.
+ * (`scripts/migrate-rehearse.sh`, and `--leave-out` M5.52) is the orchestrator's, not this file's.
  * Never `db:introspect` (it reads `.env`, which is production). No arm reads the clock.
  */
 
@@ -44,8 +44,8 @@ registerFixtureHooks();
  * whose `test/contracts/<group>-steps.test.ts` does not name its group. Both labels are proposals: main
  * names the group and the M5 number at landing and renames this file, the step and these two lines then.
  */
-const GROUP = 'rs92';
-const M593 = 'M5.93_announcement_place.sql';
+const GROUP = 'rs16';
+const M552 = 'M5.52_announcement_place.sql';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
@@ -57,7 +57,7 @@ const NOTE_SQL =
 /** §6A's reverse, verbatim. */
 const NOTE_REVERSE = 'ALTER TABLE announcements DROP COLUMN place;';
 
-/** M5.93's objects as the catalog prints them: the born form, one literal line each. */
+/** M5.52's objects as the catalog prints them: the born form, one literal line each. */
 const BORN_PLACE = [
   'announcements_place_check: CHECK (((place IS NULL) OR ((char_length(place) >= 1) AND (char_length(place) <= 60))))',
   'column place text null=YES default=',
@@ -160,7 +160,7 @@ function schemaStructure(): SchemaStructure {
   return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 }
 
-/** schema.sql's structure less the columns M5.93's reverse drops from `announcements`: the base M5.93 meets. */
+/** schema.sql's structure less the columns M5.52's reverse drops from `announcements`: the base M5.52 meets. */
 function baseStructure(dropped: readonly string[]): SchemaStructure {
   assert.notDeepEqual(dropped, [], "the reverse drops announcements' columns");
   const born = schemaStructure();
@@ -212,11 +212,11 @@ async function idsStanding(client: pg.Client, ids: string[]): Promise<string[]> 
 }
 
 test(
-  "rs92 (a) M5.93 runs inside the runner's transaction: no directive, no census, its lock timeout on its own line; its SQL is §6A's, and its header writes §6A's reverse, which drops place alone",
+  "rs16 (a) M5.52 runs inside the runner's transaction: no directive, no census, its lock timeout on its own line; its SQL is §6A's, and its header writes §6A's reverse, which drops place alone",
   () => {
-    const parsed = parseStep(M593, stepBytes(GROUP, M593));
+    const parsed = parseStep(M552, stepBytes(GROUP, M552));
     assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
-    assert.equal(parsed.step.stepId, 'M5.93');
+    assert.equal(parsed.step.stepId, 'M5.52');
     assert.equal(parsed.step.directives.size, 0);
     assert.deepEqual(parsed.step.censusEmpty, []);
     assert.match(parsed.step.sql, /^SET LOCAL lock_timeout = '5s';$/m);
@@ -226,21 +226,21 @@ test(
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
-    assert.equal(sql, NOTE_SQL, "M5.93 is §6A's migration and nothing else");
+    assert.equal(sql, NOTE_SQL, "M5.52 is §6A's migration and nothing else");
 
-    const reverse = headerReverse(GROUP, M593);
-    assert.equal(reverse.trim(), NOTE_REVERSE, "M5.93's header writes §6A's reverse in the block form");
+    const reverse = headerReverse(GROUP, M552);
+    assert.equal(reverse.trim(), NOTE_REVERSE, "M5.52's header writes §6A's reverse in the block form");
     assert.deepEqual(reverseDropsColumns(reverse, 'announcements'), ['place']);
   },
 );
 
 test(
-  "P-S7-4 M5.93 on the database it meets, in one rolled-back transaction: born is schema.sql's; its header's reverse keeps the posts and gives schema.sql's structure less place; M5.93's bytes give schema.sql's structure, where the CHECK refuses a 61-character place (23514 naming announcements_place_check), and born's fingerprint and shape; the reverse again gives the base, the bytes again born",
+  "P-S7-4 M5.52 on the database it meets, in one rolled-back transaction: born is schema.sql's; its header's reverse keeps the posts and gives schema.sql's structure less place; M5.52's bytes give schema.sql's structure, where the CHECK refuses a 61-character place (23514 naming announcements_place_check), and born's fingerprint and shape; the reverse again gives the base, the bytes again born",
   SKIP_WHEN_NO_DB,
   async (t) => {
     const committed = await withCommittedPlace(() =>
       inRolledBackTx(async (client) => {
-        // 1. Born: schema.sql's structure, nothing later than M5.93 to undo.
+        // 1. Born: schema.sql's structure, nothing later than M5.52 to undo.
         assert.deepEqual(await differencesFrom(client, schemaStructure()), [], 'born from schema.sql');
         const born = await fingerprint(client);
         const bornShape = await tableShape(client, 'announcements');
@@ -259,8 +259,8 @@ test(
         const plain = await insert('Holiday hours', null);
         const posts = [walk, plain].sort();
 
-        // 3. The reverse, read from M5.93's header.
-        const reverse = headerReverse(GROUP, M593);
+        // 3. The reverse, read from M5.52's header.
+        const reverse = headerReverse(GROUP, M552);
         await client.query(reverse);
         assert.deepEqual(await idsStanding(client, posts), posts, 'both posts remain');
         const dropped = reverseDropsColumns(reverse, 'announcements');
@@ -277,8 +277,8 @@ test(
         const base = await fingerprint(client);
         assert.notDeepEqual(base, born);
 
-        // 4. M5.93's bytes, as production receives them.
-        await client.query(stepBytes(GROUP, M593).toString('utf8'));
+        // 4. M5.52's bytes, as production receives them.
+        await client.query(stepBytes(GROUP, M552).toString('utf8'));
         assert.deepEqual(await differencesFrom(client, schemaStructure()), [], "schema.sql's structure");
         // P-S7-4: the CHECK is the floor under the route's 400.
         assert.deepEqual(
@@ -307,7 +307,7 @@ test(
         // 5. The reverse again: the base, object for object; then the bytes again: born.
         await client.query(reverse);
         assert.deepEqual(await fingerprint(client), base, "step 3's fingerprint, object for object");
-        await client.query(stepBytes(GROUP, M593).toString('utf8'));
+        await client.query(stepBytes(GROUP, M552).toString('utf8'));
         assert.deepEqual(await fingerprint(client), born, 'born again');
       }),
     );
