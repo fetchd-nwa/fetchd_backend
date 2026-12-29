@@ -158,6 +158,14 @@ import { parseOrThrow } from '../lib/zodIssues.js';
  * them. A PATCH that drops a photo (`image_id: null`, or another id) soft-expires it in the same
  * transaction when no live announcement shows it after the write; removing an announcement
  * expires nothing. A kind change keeps the photo.
+ *
+ * **A place of their own (O-ANNOUNCE-FIXES S7, her item 127, reading (A); wire 9.3.0-pre.92, M5.93;
+ * design §6A).** `place`, on POST and PATCH and on every kind, is one line under the title's rules
+ * (`placeSchema`): trimmed; blank once trimmed (only spaces and zero-width characters) is stored as no
+ * place (NULL); otherwise at most 60 characters and no control character, else 400 `bad_request`
+ * naming `place`, nothing written (`announcements_place_check` is the floor). PATCH `place: null`
+ * clears it. It is words only: it takes no part in the audience, the notification's words, the re-plan
+ * of rows still waiting, or the one-action count.
  */
 
 const STAFF_ANNOUNCEMENT_CATEGORIES = ['urgent', 'team', 'class', 'event', 'promo'] as const;
@@ -167,6 +175,8 @@ const TITLE_MAX = 120;
 const MESSAGE_MAX = 4000;
 const BUTTON_TEXT_MAX = 40;
 const WEBSITE_MAX = 2000;
+// S7 (item 127): a place, 1-60 characters once cleaned (M5.93's `announcements_place_check`).
+const PLACE_MAX = 60;
 
 /**
  * No control character (Unicode `Cc`: U+0000-U+001F, U+007F-U+009F). Postgres refuses a NUL in
@@ -210,6 +220,19 @@ const ctaSchema = z
 
 const categorySchema = z.enum(STAFF_ANNOUNCEMENT_CATEGORIES);
 const titleSchema = lineSchema(TITLE_MAX);
+
+/**
+ * S7 (item 127, design §6A): a place of the staff's own, one line under the title's rules. Trimmed;
+ * blank once trimmed (only spaces and zero-width characters) is no place (`null`), decided before the
+ * length, so a long run of zero-width characters is no place, not a 400; then the title's `lineSchema`
+ * at 60 characters (a control character is a 400 naming `place`).
+ */
+const placeSchema = z
+  .string()
+  .trim()
+  .transform((place) => (HAS_VISIBLE_TEXT.test(place) ? place : null))
+  .pipe(lineSchema(PLACE_MAX).nullable());
+
 const messageSchema = z
   .string()
   .max(MESSAGE_MAX)
@@ -298,6 +321,7 @@ const postBodySchema = z
     event_id: eventIdSchema.optional(),
     image_id: imageIdSchema.optional(),
     starts: startsSchema.optional(),
+    place: placeSchema.optional(),
   })
   .strict();
 
@@ -316,6 +340,7 @@ const patchBodySchema = z
     event_id: eventIdSchema.nullable().optional(),
     image_id: imageIdSchema.nullable().optional(),
     starts: startsSchema.nullable().optional(),
+    place: placeSchema.nullable().optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, {
@@ -763,6 +788,7 @@ function columnsOfPost(body: PostBody, staffId: string, now: Date): Announcement
     eventId: body.event_id ?? null,
     imageMediaId: body.image_id ?? null,
     startsAt: body.starts === undefined ? null : startsInstant(body.starts).toISOString(),
+    place: body.place ?? null,
   };
   // One instant (item 115, §4.1): a post publishes when it is created, at the route's clock.
   const at = now.toISOString();
@@ -786,6 +812,8 @@ function patchOf(body: PatchBody): AnnouncementPatch {
   if (body.starts !== undefined) {
     patch.startsAt = body.starts === null ? null : startsInstant(body.starts).toISOString();
   }
+  // S7: the parse already gave a blank place as null, so `null` and blank both clear it.
+  if (body.place !== undefined) patch.place = body.place;
   return patch;
 }
 

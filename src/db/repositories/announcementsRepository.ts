@@ -52,6 +52,10 @@ import type { AnnouncementSubtype } from '../../contracts/wire.js';
  * through `DELETE /media/:id` does not bump the generation: her read can carry its id for up to
  * the 300 s TTL, and `GET /media/:id` answers it 404 meanwhile (the app draws its monogram).
  * `showsImage` / `showsImageTx` are the photo's read rule: a live announcement points at it.
+ *
+ * O-ANNOUNCE-FIXES S7 (wire 9.3.0-pre.92, M5.93; design §6A, item 127) adds `place` to both projections
+ * and to the writes: a place of the staff's own, raw (NULL = none). It is required in the cached row,
+ * so a list cached before it is a miss.
  */
 
 export type AnnouncementRow = AnnouncementRowForWire;
@@ -88,6 +92,7 @@ const ANNOUNCEMENT_PROJECTION = {
     SELECT m.id FROM media_assets m
      WHERE m.id = ${announcements.imageMediaId} AND m.expired_at IS NULL)`,
   startsAt: announcements.startsAt,
+  place: announcements.place,
 } as const;
 
 /** The family's projection plus what only staff read (`StaffAnnouncementWire`). */
@@ -163,6 +168,7 @@ const ANNOUNCEMENT_ROW_SCHEMA: z.ZodType<AnnouncementRow> = z.object({
   event: ANNOUNCEMENT_EVENT_ROW_SCHEMA.nullable(),
   imageId: z.string().uuid().nullable(),
   startsAt: z.string().nullable(),
+  place: z.string().nullable(),
 });
 const ANNOUNCEMENT_ROWS_SCHEMA = ANNOUNCEMENT_ROW_SCHEMA.array();
 
@@ -227,6 +233,8 @@ export interface AnnouncementColumns {
   imageMediaId: string | null;
   /** M5.51 (S3): an Event post's own time, an ISO-8601 instant (the route built it from Chicago). */
   startsAt: string | null;
+  /** M5.93 (S7, item 127): a place of the staff's own, as the route cleaned it; NULL = none. */
+  place: string | null;
 }
 
 /**

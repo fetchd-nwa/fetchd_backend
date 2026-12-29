@@ -2885,7 +2885,13 @@ CREATE TABLE announcements (
   -- own time shows. Each has a route 400 in front.
   image_media_id    uuid REFERENCES media_assets(id) ON DELETE SET NULL,
   starts_at         timestamptz,
-  CONSTRAINT announcements_starts_check CHECK (starts_at IS NULL OR (category = 'event' AND event_id IS NULL))
+  CONSTRAINT announcements_starts_check CHECK (starts_at IS NULL OR (category = 'event' AND event_id IS NULL)),
+  -- M5.93 (O-ANNOUNCE-FIXES S7, wire 9.3.0-pre.92; designs/o-announce-fixes.md §6A): a place of the staff's own
+  -- on a post (item 127, reading (A); NULL = none), on every kind. Words only: who is notified still comes from
+  -- target_location. The route trims it, stores a blank one as NULL and refuses one past 60 characters with a
+  -- 400 naming place; this CHECK is the floor.
+  place             text,
+  CONSTRAINT announcements_place_check CHECK (place IS NULL OR char_length(place) BETWEEN 1 AND 60)
 );
 -- M5.51: the family GET's EXISTS (`GET /media/:id`) and the FK's ON DELETE SET NULL read it.
 CREATE INDEX announcements_image_media_idx ON announcements (image_media_id) WHERE image_media_id IS NOT NULL;

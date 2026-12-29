@@ -2049,6 +2049,9 @@ export const announcements = pgTable("announcements", {
 	// checked by the route), and an Event post's own date and start time (item 129, r3.10a · M1).
 	imageMediaId: uuid("image_media_id"),
 	startsAt: timestamp("starts_at", { withTimezone: true, mode: 'string' }),
+	// M5.93 (O-ANNOUNCE-FIXES S7, item 127): a place of the staff's own on a post, one line of 1-60
+	// characters (the route cleans it; `announcements_place_check` is the floor). Words only.
+	place: text(),
 }, (table) => {
 	return {
 		announcementsImageMediaIdx: index("announcements_image_media_idx").using("btree", table.imageMediaId.asc().nullsLast().op("uuid_ops")).where(sql`(image_media_id IS NOT NULL)`),
@@ -2084,6 +2087,7 @@ export const announcements = pgTable("announcements", {
 			name: "announcements_image_media_id_fkey"
 		}).onDelete("set null"),
 		announcementsStartsCheck: check("announcements_starts_check", sql`(starts_at IS NULL) OR ((category = 'event'::announcement_category) AND (event_id IS NULL))`),
+		announcementsPlaceCheck: check("announcements_place_check", sql`(place IS NULL) OR ((char_length(place) >= 1) AND (char_length(place) <= 60))`),
 	}
 });
 

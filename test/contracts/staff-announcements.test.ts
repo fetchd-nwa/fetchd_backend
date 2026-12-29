@@ -210,6 +210,8 @@ function familyShape(row: StaffAnnouncementWire): Record<string, unknown> {
   // S3 (r3.10a · M1): the staff row names `starts_at` always (null = none); the family's carries
   // it only when set.
   if (row.starts_at === null) delete shape['starts_at'];
+  // S7 (item 127): `place` likewise.
+  if (row.place === null) delete shape['place'];
   if (row.signup !== undefined) shape['signup'] = without(row.signup, 'dogs_signed_up', 'families');
   return shape;
 }
@@ -300,6 +302,7 @@ test(
       run_ids: [],
       event_id: null,
       starts_at: null,
+      place: null,
     });
     assert.deepStrictEqual(s, {
       id: s.id,
@@ -314,6 +317,7 @@ test(
       run_ids: [],
       event_id: null,
       starts_at: null,
+      place: null,
     });
     assert.equal(c.location, 'bentonville');
     assert.equal(c.created_by_staff_id, FIXTURE_IDS.staffDonavanId);
