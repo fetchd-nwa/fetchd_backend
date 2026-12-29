@@ -36,7 +36,7 @@ import {
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 
 /**
- * O-HEIC part 2 (designs/o-heic.md §2, §4.1, §10; wire 9.3.0-pre.96): the server opens every
+ * O-HEIC part 2 (designs/o-heic.md §2, §4.1, §10; wire 9.3.0-pre.20): the server opens every
  * photo before it answers 201, keeps only its own clean copy, and refuses the rest in plain
  * words. Her words, 12-23, of iPhone photos that never showed: "not everyone will want to do
  * this, so how do we fix that?"

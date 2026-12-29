@@ -112,7 +112,7 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  * may GET/DELETE any live media (reviewing a report needs the dog's photos
  * regardless of which owner authored them).
  *
- * What is stored (O-HEIC, wire 9.3.0-pre.96): on both roads a photo is opened
+ * What is stored (O-HEIC, wire 9.3.0-pre.20): on both roads a photo is opened
  * before anything is recorded, and the row names the server's own clean copy: a
  * JPEG or PNG, upright, with no position. One that does not open is 422
  * `media_unreadable`. So an image row exists only if its original opens. A video

@@ -102,15 +102,17 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.96';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.20';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
  * cap and the content types a photo or a video may carry. Mirrors `src/lib/mediaKeys.ts`
  * (`MAX_UPLOAD_BYTES`, `IMAGE_TYPES`, `VIDEO_TYPES`), and a backend test pins them equal; the
  * clients import these instead of copying them, so a change here reaches them through
- * `check:contracts`. A type admits an upload; for a photo, the bytes decide (9.3.0-pre.96):
- * one the server can't open is 422 `media_unreadable`, whatever type it was sent as.
+ * `check:contracts`. A type admits an upload; for a photo, the bytes decide (9.3.0-pre.20):
+ * one the server can't open or won't take is 422 `media_unreadable`, whatever type it was sent
+ * as. That is every HEIC and HEIF photo today: the two types stay admitted, so such an
+ * upload is answered by its bytes and not by its type.
  */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const UPLOAD_IMAGE_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'] as const;
@@ -355,8 +357,8 @@ export type ApiErrorCode =
   | 'package_start_not_allowed' // offerings edit blocked — `starts_on` is before this change's first allowed day; nothing written (9.3.0-pre.13, her list item 114)
   | 'stale_revision' // a request verb or edit named a `revision` the request has moved past; nothing written (9.3.0-pre.19, O-REQ-EDIT-ORDER)
   | 'lesson_price_changed' // the body's `quoted_price_cents` is not the price this would book; nothing written (9.3.0-pre.19, O-REQ-EDIT-ORDER)
-  | 'media_unreadable' // upload refused — the photo's bytes can't be opened, or a photo was sent as a video; nothing recorded; sending it again gives the same answer (9.3.0-pre.96, O-HEIC)
-  | 'media_too_large'; // upload refused — over `MAX_UPLOAD_BYTES`, by `byte_size` at `POST /uploads/sign` or by what landed at `POST /media`; nothing recorded (9.3.0-pre.96, her list item 135)
+  | 'media_unreadable' // upload refused — the photo's bytes can't be opened or are of a kind the server doesn't take (HEIC, HEIF), or a photo was sent as a video; nothing recorded; sending it again gives the same answer (9.3.0-pre.20, O-HEIC)
+  | 'media_too_large'; // upload refused — over `MAX_UPLOAD_BYTES`, by `byte_size` at `POST /uploads/sign` or by what landed at `POST /media`; nothing recorded (9.3.0-pre.20, her list item 135)
 
 export const API_ERROR_CODES = [
   'unauthenticated',
@@ -1928,7 +1930,7 @@ export type RecordSource = 'app' | 'gingr' | 'seed';
 /** `POST /media/upload` + `GET /media/:id` response. `url` + derivative URLs are
  *  short-lived presigned GETs; `derivatives` is empty until the derivatives
  *  worker runs (the source is still readable at original size — that's `url`).
- *  Since 9.3.0-pre.96 an image row's original is the server's clean copy: a JPEG or
+ *  Since 9.3.0-pre.20 an image row's original is the server's clean copy: a JPEG or
  *  PNG that opens, upright, with no metadata (so no location). Its copies may still be
  *  pending. An older row keeps what was sent; a video is stored as sent. */
 export interface MediaWire {
@@ -2389,12 +2391,11 @@ export interface UploadsSignRequest {
    *  A purpose uploaded only by staff through `POST /media/upload` (`'class-week'`; `'announcement-image'` since 9.3.0-pre.16, item 126) is 403 `forbidden`, for any caller, before anything is signed or stored (9.3.0-pre.11, item 110). */
   purpose: MediaPurpose;
   content_type: string;
-  /** ADVISORY at sign time: logged for observability, never enforced
-   *  (`uploadsSign.ts:110-113`). The real bytes are read back with
-   *  `r2.headObject` at register time and THAT is what the row records
+  /** The size the caller says. Only the cap below is enforced on it; the row
+   *  records what landed, read back with `r2.headObject` at register time
    *  (reports-media.md:74 R16). A claim over `MAX_UPLOAD_BYTES` = 25 MB
    *  (`lib/mediaKeys.ts:15`) is 422 `media_too_large`, nothing signed (from
-   *  9.3.0-pre.96, her list item 135; a 400 `bad_request` before). An
+   *  9.3.0-pre.20, her list item 135; a 400 `bad_request` before). An
    *  under-claimed large upload is refused at `POST /media`, by what landed. */
   byte_size: number;
 }
@@ -2418,7 +2419,7 @@ export interface UploadsSignRequest {
  *    · Missing R2 object → 422 `invalid_payload` with
  *      `MediaUploadMissingDetails` (`kind: 'media-upload-missing'` — kebab-case,
  *      historically; §3.2 note 2), `media.ts:502-512`; reports-media.md:74 R16.
- *    · From 9.3.0-pre.96, before anything is recorded, in this order: a `key` outside the
+ *    · From 9.3.0-pre.20, before anything is recorded, in this order: a `key` outside the
  *      caller's own `{purpose}/{scope}/` is 400 `bad_request`; an empty object is 422
  *      `media_unreadable`; more than `MAX_UPLOAD_BYTES` landed is 422 `media_too_large`; a
  *      landed type the purpose does not take is 400 `bad_request`; a photo the server can't
@@ -2451,7 +2452,7 @@ export interface PostMediaRequest {
  *  the report and is deliberately not a parameter. Response is `MediaWire` (201).
  *  From 9.2.0 the route also takes a second arm,
  *  `PostMediaUploadMessageAttachmentQuery`; this one is unchanged.
- *  From 9.3.0-pre.96, on every arm: a photo the server can't open, or a photo sent as a
+ *  From 9.3.0-pre.20, on every arm: a photo the server can't open, or a photo sent as a
  *  video, is 422 `media_unreadable`, nothing stored or recorded; a photo that opens is
  *  stored as the server's clean copy (`MediaWire`). A body over the cap stays a 413. */
 export interface PostMediaUploadQuery {
