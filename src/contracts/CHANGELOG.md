@@ -12,6 +12,30 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
+## [9.3.0-pre.95] — 2026-12-28
+
+ADDITIVE. Her #132 (*"for staff portal we also need there to be numbers on the titles tab"*), plan one-off
+O-PORTAL-BADGES (`designs/o-portal-badges.md` Revision 2, adopted; build DECISIONS 1698, 1702, 1706-1708). Written on
+`9.3.0-pre.16` (`1ed4c46`). **Label provisional:** main names the version, the migration number and the folder at landing.
+Migration `M5.95` in `migrations/rs95/` (`bookings.made_by_staff_id`, the `staff_seen` table, an index on
+`bookings.created_at`, a mark for every current staffer) lands with the backend build. No new `ApiErrorCode`. Resync both
+clients; the mobile app uses none of it.
+
+### Added
+
+- `StaffBellCountsWire` (new): one campus's counts, the two of 9.2.0 plus `new_bookings`, `new_lodging` and `new_lessons`,
+  what was booked since the caller last looked at that screen, other than what the caller made. `new_bookings` counts
+  orders, so a family's week booked in one Confirm is 1.
+- `StaffBellWire.by_location` entries are `StaffBellCountsWire`; `StaffBellWire.all` (new) holds the five over both
+  campuses with each row once. The two campuses must not be summed.
+- `POST /staff/seen` (new, `[staff]`, any role, `Idempotency-Key` required) → 200: `PostStaffSeenRequest`,
+  `PostStaffSeenResponse` (the rows of the newest 20 orders this look stopped counting, and `more`), `StaffSeenScreen` and
+  `STAFF_SEEN_SCREENS`.
+
+### Changed (doc only)
+
+- `BookingWire.order_id`: every day-program create sets it, not only `POST /bookings`.
+
 ## [9.3.0-pre.17] — 2026-12-28
 
 ADDITIVE. Her item 127 (*"also locations should be custom as well"*), reading (A): a place of the staff's own on a

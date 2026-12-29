@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.17';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.95';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -2524,8 +2524,10 @@ export interface BookingWire {
   // always carry it.
   lesson_address?: LessonAddressWire;
   // The order this session belongs to (4.0.0-lg3.2, M3.02; PAY-U04). Every
-  // session of one `POST /bookings` carries the same id. Omit-on-null: a row
-  // made any other way has no order, and neither does an older one.
+  // day-school and day-care session made by one Confirm carries the same id:
+  // `POST /bookings`, `POST /booking-orders`, the staff order and the staff
+  // change (one order per call). Omit-on-null: a lesson, a boarding or Board &
+  // Train stay, a class row and an older row have no order.
   order_id?: string;
   // Whether a cancel of the WHOLE session would be accepted now (6.0.0-lg5.1;
   // design §1.1:1064-1067, §2.3:2418-2428; CXL-U09, CXL-U10). Present on every
@@ -6980,9 +6982,72 @@ export interface NoticeReachWire {
  *  read behind `GET /staff/requests?status=submitted` (A2.3 `:851`). Nothing about money
  *  (RULING §10 item 8). An owner principal is 403 `forbidden`. A `bell.changed` frame means
  *  refetch; request routes publish none, so `pending_requests` may lag by up to the 60 s
- *  reconcile. */
+ *  reconcile. Booking roads publish none either, so the three `new_*` counts lag the same way.
+ *
+ *  9.3.0-pre.95 (her #132; designs/o-portal-badges.md §1, §3): each entry gains the three
+ *  `new_*` counts, and `all` holds the five over both campuses with EACH ROW ONCE. Never sum the
+ *  two campuses: a family with no campus, a stay with no campus and an order with parts at both
+ *  campuses are in both entries. */
 export interface StaffBellWire {
-  by_location: Record<LocationKey, { unread_client_threads: number; pending_requests: number }>;
+  by_location: Record<LocationKey, StaffBellCountsWire>;
+  /** Both campuses, each thread, request, order or booking counted once (9.3.0-pre.95). */
+  all: StaffBellCountsWire;
+}
+
+/** One campus's counts for the caller, or both campuses' (`StaffBellWire`). Exact integers, 0 and up;
+ *  the "10+" cap is the portal's. The first two are 9.2.0's (`StaffBellWire` above states them).
+ *
+ *  The three `new_*` counts (9.3.0-pre.95) are per staffer: live app-made bookings, not cancelled,
+ *  created since the caller last looked at that screen at the booking's campus (`POST /staff/seen`;
+ *  before a first look, since the caller's staff row was created), other than ones the caller made.
+ *  "Made" is the staffer whose act inserted the row: a staff order, a staff change (the changer, not
+ *  the first booker), a staff lesson, or a staff confirm. A family's yes to a staffer's suggestion is
+ *  the family's act, so it is new to that staffer too. A booking with no campus is in both campuses. */
+export interface StaffBellCountsWire {
+  unread_client_threads: number;
+  pending_requests: number;
+  /** Day-school and day-care ORDERS: a family's week booked in one Confirm is 1. */
+  new_bookings: number;
+  /** Boarding and Board & Train stays. A Board & Train stops counting here once the caller has
+   *  looked at Lodging or at Lessons. */
+  new_lodging: number;
+  /** Private lessons, booked or moved, and Board & Train stays, which one look at either screen clears. */
+  new_lessons: number;
+}
+
+/** The staff portal screens that clear a `new_*` count (9.3.0-pre.95). Not a pgEnum: member order
+ *  mirrors the `staff_seen` table's screen CHECK. */
+export type StaffSeenScreen = 'bookings' | 'lodging' | 'lessons';
+
+/** Member order mirrors the `StaffSeenScreen` union declaration order; §16 pins set equality. */
+export const STAFF_SEEN_SCREENS = ['bookings', 'lodging', 'lessons'] as const satisfies readonly [
+  StaffSeenScreen,
+  ...StaffSeenScreen[],
+];
+
+/** `POST /staff/seen` `[staff]`, any role → 200 `PostStaffSeenResponse` (9.3.0-pre.95; her #132;
+ *  designs/o-portal-badges.md §4.2, §5): the caller has looked at `screen` for `locations`.
+ *  `.strict()`; `Idempotency-Key` REQUIRED, and its request hash covers the caller's staff id too,
+ *  so a key another staffer used is 422 `idempotency_mismatch`, never a replay of that staffer's
+ *  answer. `locations`: 1 or 2 distinct `LOCATIONS`; an unknown screen or location, a repeated
+ *  location, `[]` or an unknown key is 400 `bad_request`. An owner principal is 403 `forbidden`.
+ *
+ *  It writes only the caller's own marks, one per screen and location, at the database's clock, and
+ *  a mark never moves back. A replay answers the stored body and moves no mark. */
+export interface PostStaffSeenRequest {
+  screen: StaffSeenScreen;
+  locations: LocationKey[];
+}
+
+/** What this look stopped counting, read in the same transaction before the marks move. */
+export interface PostStaffSeenResponse {
+  /** The staff read of the bookings in the newest 20 ORDERS this look stopped counting, newest booked
+   *  first; on `lodging` and `lessons`, 20 stays or lessons. Each order brings all of its rows in the
+   *  posted `locations`, so there may be more than 20 rows; an order's part at the other campus stays
+   *  counted there. `[]` when nothing was new. */
+  bookings: BookingWire[];
+  /** The orders this look stopped counting beyond those 20: cleared, and listed by no later look. */
+  more: number;
 }
 
 /**
@@ -10930,4 +10995,6 @@ export type WireTupleConformance = [
   // 9.2.0 (§ messaging): the realtime frame-type tuples, the same WC-A1 pin.
   Expect<Equal<(typeof REALTIME_CLIENT_FRAME_TYPES)[number], RealtimeClientFrameWire['type']>>,
   Expect<Equal<(typeof REALTIME_SERVER_FRAME_TYPES)[number], RealtimeServerFrameWire['type']>>,
+  // 9.3.0-pre.95 (§ notifications): no pgEnum backs the seen screens, so this is their one pin.
+  Expect<Equal<(typeof STAFF_SEEN_SCREENS)[number], StaffSeenScreen>>,
 ];
