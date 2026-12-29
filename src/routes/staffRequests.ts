@@ -1038,7 +1038,7 @@ async function bookOnApproval(
     trainerStaffId: args.trainerStaffId ?? null,
     durationMinutes: args.durationMinutes ?? null,
     quotedPriceCents: args.quotedPriceCents ?? null,
-    // M5.95 (her #132): the confirm, or the accept of a move, is this staffer's act.
+    // M5.53 (her #132): the confirm, or the accept of a move, is this staffer's act.
     madeByStaffId: args.approvedByStaffId,
   });
 

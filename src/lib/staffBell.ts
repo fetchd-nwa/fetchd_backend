@@ -21,7 +21,7 @@ import { isAddressedTo, type StaffReader } from './wireManyThreads.js';
  *     `staff_unread_count`), so a read clears only the reader's bell (question 72);
  *   · `pending_requests`: live `submitted` requests, the read behind
  *     `GET /staff/requests?status=submitted` (`requestsRepository.findLive`, A2.3);
- *   · the three `new_*` (9.3.0-pre.95; her #132; designs/o-portal-badges.md §3.3): the bookings new
+ *   · the three `new_*` (9.3.0-pre.18; her #132; designs/o-portal-badges.md §3.3): the bookings new
  *     to the reader since their own last look (`staff_seen`), keyed by the BOOKING's campus
  *     (`bookingsRepository.countNewForStaff`, one predicate with what a look lists).
  * A family with no campus (`owners.location` NULL) counts on BOTH campuses, threads and requests

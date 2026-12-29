@@ -44,7 +44,7 @@
 --     never a second INSERT (see txn-contract notes). The lone exception to
 --     never-delete is `idempotency_keys` — transport-layer request dedupe, not
 --     business state, TTL-pruned by a sweep (documented at that table). The lone
---     exception to never-overwrite is `staff_seen` (M5.95): when a staffer last
+--     exception to never-overwrite is `staff_seen` (M5.53): when a staffer last
 --     looked at a portal screen, a UI mark with no history value, moved forward
 --     in place and not audited (documented at that table).
 --   - Booking-time gates are DB BEFORE-INSERT trigger floors mirroring the
@@ -944,7 +944,7 @@ CREATE TABLE bookings (
   moved_to_booking_id uuid REFERENCES bookings(id),
   CONSTRAINT bookings_moved_to_check
     CHECK ((cancelled_by IS NOT DISTINCT FROM 'moved') = (moved_to_booking_id IS NOT NULL)),
-  -- M5.95 (O-PORTAL-BADGES, her #132): the staffer whose act inserted this row (a staff order,
+  -- M5.53 (O-PORTAL-BADGES, her #132): the staffer whose act inserted this row (a staff order,
   -- a staff change, a staff lesson, a staff confirm), so it is not news to them; NULL when a
   -- family's act did, a yes to a staffer's suggestion included. Unlike `booked_by_staff_id`, a
   -- change stamps the changer. Read by the staff bell and `POST /staff/seen` only; never on the wire.
@@ -957,7 +957,7 @@ CREATE INDEX bookings_status_time_idx ON bookings (status, scheduled_at);
 CREATE INDEX bookings_dropoff_idx ON bookings (dropoff_at) WHERE dropoff_at IS NOT NULL;
 CREATE INDEX bookings_location_time_idx ON bookings (location, scheduled_at);
 CREATE INDEX bookings_order_idx ON bookings (order_id) WHERE order_id IS NOT NULL;
--- M5.95: the staff bell counts what was booked since a mark.
+-- M5.53: the staff bell counts what was booked since a mark.
 CREATE INDEX bookings_created_at_idx ON bookings (created_at);
 CREATE UNIQUE INDEX bookings_source_ref_uidx
   ON bookings (source, external_ref) WHERE expired_at IS NULL;
@@ -2643,7 +2643,7 @@ CREATE TABLE message_staff_reads (
 CREATE INDEX message_staff_reads_staff_idx ON message_staff_reads (staff_id);
 REVOKE ALL ON message_staff_reads FROM anon, authenticated;
 
--- M5.95 (O-PORTAL-BADGES, her #132; designs/o-portal-badges.md §5): when each staffer last looked at
+-- M5.53 (O-PORTAL-BADGES, her #132; designs/o-portal-badges.md §5): when each staffer last looked at
 -- a portal screen, per campus. `POST /staff/seen` moves the caller's own marks to the database's
 -- now(), never back; the bell counts the bookings made since. No row: since the staffer's own
 -- `created_at`. The one table the API overwrites in place (the header's named exception): a UI mark
@@ -3041,7 +3041,7 @@ END $$;
 -- excluded (credit_ledger, credit_lot_expiry_edits, charges, invoices, refunds, agreement_signatures,
 -- scheduled_notifications, notifications, media_derivative_jobs, audit_log,
 -- and from M5.28/M5.30 message_staff_reads and message_pushes) as
--- is idempotency_keys (transport dedupe, TTL-pruned) and staff_seen (M5.95: a
+-- is idempotency_keys (transport dedupe, TTL-pruned) and staff_seen (M5.53: a
 -- UI mark overwritten in place, with no history value). day_capacity is
 -- included — it carries expired_at; its first write is an INSERT, which this
 -- trigger does not see, so the row's own updated_by_staff_id names that author.

@@ -14,7 +14,7 @@ import { wireManyBookings } from '../lib/wireManyBookings.js';
 import { formatZodIssues } from '../lib/zodIssues.js';
 
 /**
- * `POST /staff/seen` `[staff]`, any role (9.3.0-pre.95; her #132; designs/o-portal-badges.md
+ * `POST /staff/seen` `[staff]`, any role (9.3.0-pre.18; her #132; designs/o-portal-badges.md
  * §4.2, §5): the caller looked at Bookings, Lodging or Lessons & Board & Train for these
  * campuses. It answers what the look stopped counting, then moves the caller's own marks.
  *

@@ -5,7 +5,7 @@ import { staff, staffSeen } from '../schema/schema.js';
 import type { Tx } from '../tx.js';
 
 /**
- * Data-access seam for `staff_seen` (M5.95; her #132; designs/o-portal-badges.md §3.3, §5): when
+ * Data-access seam for `staff_seen` (M5.53; her #132; designs/o-portal-badges.md §3.3, §5): when
  * each staffer last looked at a portal screen, per campus. Every instant here is the database's,
  * the clock `bookings.created_at` is written by, and stays Postgres text, which keeps the
  * microseconds a `Date` would drop.

@@ -12,13 +12,12 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.95] — 2026-12-28
+## [9.3.0-pre.18] — 2026-12-28
 
 ADDITIVE. Her #132 (*"for staff portal we also need there to be numbers on the titles tab"*), plan one-off
-O-PORTAL-BADGES (`designs/o-portal-badges.md` Revision 2, adopted; build DECISIONS 1698, 1702, 1706-1708). Written on
-`9.3.0-pre.16` (`1ed4c46`). **Label provisional:** main names the version, the migration number and the folder at landing.
-Migration `M5.95` in `migrations/rs95/` (`bookings.made_by_staff_id`, the `staff_seen` table, an index on
-`bookings.created_at`, a mark for every current staffer) lands with the backend build. No new `ApiErrorCode`. Resync both
+O-PORTAL-BADGES (`designs/o-portal-badges.md` Revision 2, adopted; build DECISIONS 1698, 1702, 1706-1708, 1769). Written
+on `9.3.0-pre.17`. Migration `M5.53` in `migrations/rs17/` (`bookings.made_by_staff_id`, the `staff_seen` table, an index
+on `bookings.created_at`, a mark for every staffer, those who have left included). No new `ApiErrorCode`. Resync both
 clients; the mobile app uses none of it.
 
 ### Added

@@ -17,15 +17,15 @@ import { SKIP_WHEN_NO_DB, registerFixtureHooks } from './_harness.js';
 import { headerReverse, reverseDropsColumns, stepBytes } from './_stepReverse.js';
 
 /**
- * O-PORTAL-BADGES' own steps test for its group `rs95` (her #132; designs/o-portal-badges.md §5; the
- * shape of rs15's P-S3-10 (c)). M5.95 gives `bookings` the staffer who made each row and an index on
+ * O-PORTAL-BADGES' own steps test for its group `rs17` (her #132; designs/o-portal-badges.md §5; the
+ * shape of rs15's P-S3-10 (c)). M5.53 gives `bookings` the staffer who made each row and an index on
  * `created_at`, and adds `staff_seen` with every staffer on file marked as having looked just now,
  * one who has left included: a rehire clears `expired_at` on the same row (`staffProvision.ts`), so
  * without a mark every booking since their first day would be new to them.
  *
  * It is replayed in one transaction rolled back: born from schema.sql → a stamped booking, a mark, an
- * expired staffer planted → M5.95's reverse, read from its header (`_stepReverse.ts`): schema.sql's
- * structure less one table and one column, every booking kept → M5.95's bytes, as production receives
+ * expired staffer planted → M5.53's reverse, read from its header (`_stepReverse.ts`): schema.sql's
+ * structure less one table and one column, every booking kept → M5.53's bytes, as production receives
  * them: born's fingerprint (`scripts/db/fingerprint.sql`) and shapes, every booking kept and made by
  * no staffer, the marks exactly every staffer's but the school's → the reverse again: the base,
  * object for object.
@@ -34,15 +34,15 @@ import { headerReverse, reverseDropsColumns, stepBytes } from './_stepReverse.js
 registerFixtureHooks();
 
 /** The group and the step are proposals: main names both at landing, and renames these with the file. */
-const GROUP = 'rs95';
-const STEP_ID = 'M5.95';
-const STEP_FILE = 'M5.95_staff_seen.sql';
+const GROUP = 'rs17';
+const STEP_ID = 'M5.53';
+const STEP_FILE = 'M5.53_staff_seen.sql';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCHEMA_PATH = path.join(REPO_ROOT, '.claude', 'backend', 'schema.sql');
 const FINGERPRINT_PATH = path.join(REPO_ROOT, 'scripts', 'db', 'fingerprint.sql');
 
-/** M5.95's objects as the catalog prints them, one literal line each. */
+/** M5.53's objects as the catalog prints them, one literal line each. */
 const BORN_STAFF_SEEN = [
   'CREATE UNIQUE INDEX staff_seen_pkey ON public.staff_seen USING btree (staff_id, screen, location)',
   'column location text null=NO default=',
@@ -111,7 +111,7 @@ function schemaStructure(): SchemaStructure {
   return parseSchemaStructure(fs.readFileSync(SCHEMA_PATH, 'utf8'));
 }
 
-/** schema.sql's structure less `staff_seen` and the columns the reverse drops from `bookings`: what M5.95 meets. */
+/** schema.sql's structure less `staff_seen` and the columns the reverse drops from `bookings`: what M5.53 meets. */
 function baseStructure(dropped: readonly string[]): SchemaStructure {
   const born = schemaStructure();
   const tables = new Map(born.tables);
@@ -132,7 +132,7 @@ async function differencesFrom(client: pg.Client, expected: SchemaStructure): Pr
 const BOOKINGS_BUT_THE_STAMP = `
   SELECT (to_jsonb(b) - 'made_by_staff_id')::text AS line FROM bookings b ORDER BY b.id`;
 
-test("M5.95 (a) runs inside the runner's transaction: its id, no directive, no census, its lock timeout on its own line; its header writes its reverse, which drops the one column", () => {
+test("M5.53 (a) runs inside the runner's transaction: its id, no directive, no census, its lock timeout on its own line; its header writes its reverse, which drops the one column", () => {
   const parsed = parseStep(STEP_FILE, stepBytes(GROUP, STEP_FILE));
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.reason);
   assert.equal(parsed.step.stepId, STEP_ID);
@@ -145,11 +145,11 @@ test("M5.95 (a) runs inside the runner's transaction: its id, no directive, no c
 });
 
 test(
-  "M5.95 (b) on the database it meets, in one rolled-back transaction: its reverse gives schema.sql's structure less its table and column, every booking kept; its bytes give born's fingerprint and shapes, every booking kept and made by no staffer, and a mark at now() for every staffer but the school's row, one who has left too, at each screen and campus; the reverse again gives the base",
+  "M5.53 (b) on the database it meets, in one rolled-back transaction: its reverse gives schema.sql's structure less its table and column, every booking kept; its bytes give born's fingerprint and shapes, every booking kept and made by no staffer, and a mark at now() for every staffer but the school's row, one who has left too, at each screen and campus; the reverse again gives the base",
   SKIP_WHEN_NO_DB,
   async () => {
     await inRolledBackTx(async (client) => {
-      // 1. Born: schema.sql's structure, nothing later than M5.95 to undo.
+      // 1. Born: schema.sql's structure, nothing later than M5.53 to undo.
       assert.deepEqual(
         await differencesFrom(client, schemaStructure()),
         [],
@@ -190,7 +190,7 @@ test(
       assert.deepEqual(
         await differencesFrom(client, baseStructure(reverseDropsColumns(reverse, 'bookings'))),
         [],
-        "schema.sql's structure less M5.95's table and column",
+        "schema.sql's structure less M5.53's table and column",
       );
       const base = await fingerprint(client);
       assert.notDeepEqual(base, born);
@@ -205,7 +205,7 @@ test(
         'every booking as it stood',
       );
 
-      // 3. M5.95's bytes, as production receives them.
+      // 3. M5.53's bytes, as production receives them.
       await client.query(stepBytes(GROUP, STEP_FILE).toString('utf8'));
       assert.deepEqual(
         await differencesFrom(client, schemaStructure()),

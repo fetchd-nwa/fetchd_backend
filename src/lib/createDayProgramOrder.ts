@@ -81,7 +81,7 @@ import { sortBookingsByScheduledAt, wireManyBookings } from './wireManyBookings.
  *     `after_school_full` is never passed.
  *   - The stamps on each session: `booked_by_staff_id` is the staffer on a create, and on a
  *     rebook the old session's own value carried forward (`rebookOf`); `made_by_staff_id`
- *     (M5.95) is the caller on both, so on a rebook the changer. `over_capacity` and
+ *     (M5.53) is the caller on both, so on a rebook the changer. `over_capacity` and
  *     `over_capacity_by_staff_id` (the caller) are stamped when a LISTED cell's floor read goes
  *     over (`used + n > capacity`, read before this insert's own dogs count); a same cell never
  *     stamps anew: it keeps the old session's two stamps while the day is still over, and

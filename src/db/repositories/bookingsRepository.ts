@@ -924,7 +924,7 @@ export const bookingsRepository = {
       bookedByStaffId?: string | null;
       overCapacity?: boolean;
       overCapacityByStaffId?: string | null;
-      /** M5.95 (her #132): the staffer whose act this INSERT is, on every staff road; absent on a
+      /** M5.53 (her #132): the staffer whose act this INSERT is, on every staff road; absent on a
        *  family's act (NULL). A staff change passes the changer, never the first booker. */
       madeByStaffId?: string | null;
     },

@@ -609,7 +609,7 @@ export const bookings = pgTable("bookings", {
 	// M5.48 (item 103, Slice 2): the lesson an accepted move booked in this one's place; set exactly
 	// when `cancelled_by` is 'moved'.
 	movedToBookingId: uuid("moved_to_booking_id"),
-	// M5.95 (O-PORTAL-BADGES): the staffer whose act inserted this row; NULL on a family's act.
+	// M5.53 (O-PORTAL-BADGES): the staffer whose act inserted this row; NULL on a family's act.
 	madeByStaffId: uuid("made_by_staff_id"),
 }, (table) => {
 	return {
@@ -2171,7 +2171,7 @@ export const messageStaffReads = pgTable("message_staff_reads", {
 	}
 });
 
-// M5.95 (O-PORTAL-BADGES, her #132): when each staffer last looked at a portal screen, per campus.
+// M5.53 (O-PORTAL-BADGES, her #132): when each staffer last looked at a portal screen, per campus.
 export const staffSeen = pgTable("staff_seen", {
 	staffId: uuid("staff_id").notNull(),
 	screen: text().$type<StaffSeenScreen>().notNull(),

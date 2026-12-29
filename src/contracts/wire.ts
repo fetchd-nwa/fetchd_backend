@@ -102,7 +102,7 @@
  * provisional. It takes back 9.2.0-pre.1 and 9.2.0-pre.2, whose paragraphs above stand as
  * written (the after-count note §1.1-§1.2).
  */
-export const WIRE_CONTRACT_VERSION = '9.3.0-pre.95';
+export const WIRE_CONTRACT_VERSION = '9.3.0-pre.18';
 
 /**
  * The upload limits every media route enforces (9.3.0-pre.1; build DECISIONS 863 (ii)): the body
@@ -6984,20 +6984,20 @@ export interface NoticeReachWire {
  *  refetch; request routes publish none, so `pending_requests` may lag by up to the 60 s
  *  reconcile. Booking roads publish none either, so the three `new_*` counts lag the same way.
  *
- *  9.3.0-pre.95 (her item 132; designs/o-portal-badges.md §1, §3): each entry gains the three
+ *  9.3.0-pre.18 (her item 132; designs/o-portal-badges.md §1, §3): each entry gains the three
  *  `new_*` counts, and `all` holds the five over both campuses with EACH ROW ONCE. Never sum the
  *  two campuses: a family with no campus, a stay with no campus and an order with parts at both
  *  campuses are in both entries. */
 export interface StaffBellWire {
   by_location: Record<LocationKey, StaffBellCountsWire>;
-  /** Both campuses, each thread, request, order or booking counted once (9.3.0-pre.95). */
+  /** Both campuses, each thread, request, order or booking counted once (9.3.0-pre.18). */
   all: StaffBellCountsWire;
 }
 
 /** One campus's counts for the caller, or both campuses' (`StaffBellWire`). Exact integers, 0 and up;
  *  the "10+" cap is the portal's. The first two are 9.2.0's (`StaffBellWire` above states them).
  *
- *  The three `new_*` counts (9.3.0-pre.95) are per staffer: live app-made bookings, not cancelled,
+ *  The three `new_*` counts (9.3.0-pre.18) are per staffer: live app-made bookings, not cancelled,
  *  created since the caller last looked at that screen at the booking's campus (`POST /staff/seen`;
  *  before a first look, since the caller's staff row was created), other than ones the caller made.
  *  "Made" is the staffer whose act inserted the row: a staff order, a staff change (the changer, not
@@ -7015,7 +7015,7 @@ export interface StaffBellCountsWire {
   new_lessons: number;
 }
 
-/** The staff portal screens that clear a `new_*` count (9.3.0-pre.95). Not a pgEnum: member order
+/** The staff portal screens that clear a `new_*` count (9.3.0-pre.18). Not a pgEnum: member order
  *  mirrors the `staff_seen` table's screen CHECK. */
 export type StaffSeenScreen = 'bookings' | 'lodging' | 'lessons';
 
@@ -7025,7 +7025,7 @@ export const STAFF_SEEN_SCREENS = ['bookings', 'lodging', 'lessons'] as const sa
   ...StaffSeenScreen[],
 ];
 
-/** `POST /staff/seen` `[staff]`, any role → 200 `PostStaffSeenResponse` (9.3.0-pre.95; her item 132;
+/** `POST /staff/seen` `[staff]`, any role → 200 `PostStaffSeenResponse` (9.3.0-pre.18; her item 132;
  *  designs/o-portal-badges.md §4.2, §5): the caller has looked at `screen` for `locations`.
  *  `.strict()`; `Idempotency-Key` REQUIRED, and its request hash covers the caller's staff id too,
  *  so a key another staffer used is 422 `idempotency_mismatch`, never a replay of that staffer's
@@ -10995,6 +10995,6 @@ export type WireTupleConformance = [
   // 9.2.0 (§ messaging): the realtime frame-type tuples, the same WC-A1 pin.
   Expect<Equal<(typeof REALTIME_CLIENT_FRAME_TYPES)[number], RealtimeClientFrameWire['type']>>,
   Expect<Equal<(typeof REALTIME_SERVER_FRAME_TYPES)[number], RealtimeServerFrameWire['type']>>,
-  // 9.3.0-pre.95 (§ notifications): no pgEnum backs the seen screens, so this is their one pin.
+  // 9.3.0-pre.18 (§ notifications): no pgEnum backs the seen screens, so this is their one pin.
   Expect<Equal<(typeof STAFF_SEEN_SCREENS)[number], StaffSeenScreen>>,
 ];

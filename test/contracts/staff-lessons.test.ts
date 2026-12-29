@@ -517,7 +517,7 @@ describe('L6, N2: one core for her yes and the staff book', () => {
     'createdAt',
     'updatedAt',
     'bookedByStaffId',
-    // M5.95 (her #132): whose act the row is, asserted by name below.
+    // M5.53 (her #132): whose act the row is, asserted by name below.
     'madeByStaffId',
     'notes',
     'lessonSetting',
