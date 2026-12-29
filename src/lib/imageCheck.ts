@@ -121,7 +121,8 @@ type PhotoFormat = 'jpeg' | 'png' | 'webp' | 'heif';
 /**
  * The formats this server decodes, by sharp's names. No HEIF: it cannot open an iPhone's HEIC, and
  * an AVIF, which it could, took 1.47 GB from 1,066 bytes, can give a false size, and can call
- * itself a HEIC. So the format decides, never `compression`, which goes by the file's own word.
+ * itself a HEIC. Reading a HEIF's header alone can take 560 MB, so {@link cleanPhoto} refuses one
+ * by its signature.
  */
 const DECODED_FORMATS: ReadonlySet<string> = new Set<PhotoFormat>(['jpeg', 'png', 'webp']);
 
@@ -141,6 +142,11 @@ const HEIF_BRANDS: ReadonlySet<string> = new Set([
   'avis',
 ]);
 
+/** The four letters after `ftyp`: what an ISO file, a HEIF or a video, says it is. */
+function majorBrand(bytes: Uint8Array): string {
+  return Buffer.from(bytes.subarray(8, 12)).toString('latin1');
+}
+
 const PNG_SIGNATURE = '\x89PNG\r\n\x1a\n';
 
 /** What a file's first {@link IMAGE_SIGNATURE_BYTES} bytes say it is, or null: not shaped like a photo. */
@@ -149,7 +155,7 @@ export function imageSignature(bytes: Uint8Array): PhotoFormat | null {
   if (head.startsWith('\xff\xd8\xff')) return 'jpeg';
   if (head.startsWith(PNG_SIGNATURE)) return 'png';
   if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'webp';
-  if (head.slice(4, 8) === 'ftyp' && HEIF_BRANDS.has(head.slice(8, 12))) return 'heif';
+  if (head.slice(4, 8) === 'ftyp' && HEIF_BRANDS.has(majorBrand(bytes))) return 'heif';
   return null;
 }
 
@@ -186,6 +192,7 @@ export async function cleanPhoto(
     // Not shaped like an upload type: no loader sees it.
     const signature = imageSignature(bytes);
     if (signature === null) throw new Error('no photo signature');
+    if (signature === 'heif') throw new Error(`HEIF, brand ${majorBrand(bytes)}`);
     stage = 'structure';
     if (signature === 'jpeg') {
       const { segments, scans } = jpegStructure(bytes);
@@ -200,9 +207,7 @@ export async function cleanPhoto(
     stage = 'header';
     metadata = await open().metadata();
     stage = 'format';
-    // Every HEIF stops here. So would a file shaped like an upload type and read as another (an SVG
-    // can carry a HEIC's signature) if `./sharp.js` ever let its loader back in; today the header
-    // read refuses it first.
+    // A second wall: no file is known to be shaped like one of the three and read as another.
     if (!DECODED_FORMATS.has(metadata.format)) throw new Error(`format ${metadata.format}`);
     const { width, height } = metadata;
     if (width * height > pixelLimit(metadata)) throw new Error(`${width}x${height} is too large`);

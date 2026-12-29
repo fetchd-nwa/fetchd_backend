@@ -399,7 +399,7 @@ describe(
         const key = `pc2-${randomUUID()}`;
         const res = await upload(r2, { query, type: 'image/heic', bytes: HEVC_HEIC, key, log });
         await assertRefused(res, r2, { code: 'media_unreadable', message: UNREADABLE });
-        assert.deepEqual(photoLine(log), { stage: 'format', format: 'heif', compression: 'hevc' });
+        assert.deepEqual(photoLine(log), { stage: 'signature', format: null, compression: null });
         assert.equal(await idempotencyRecords(key), 0, 'no idempotency record');
 
         const again = await upload(r2, { query, type: 'image/jpeg', bytes: await tinyJpeg(), key });
@@ -451,10 +451,10 @@ describe(
       assert.equal(registered.statusCode, 201, registered.body);
     });
 
-    test('PC5 no HEIF is decoded, an AVIF or one that names itself a HEIC included: 422 at the header, on both roads', async () => {
-      /** `av1.avif` with another major brand written over its own. */
-      const calledA = (brand: string): Buffer => {
-        const bytes = Buffer.from(AV1_AVIF);
+    test('PC5 no HEIF is opened, an AVIF or one that names itself a HEIC included: 422 by its signature, sharp not called, the line naming its brand, on both roads', async () => {
+      /** A HEIF with another major brand written over its own; the brands after it stay. */
+      const calledA = (brand: string, of = AV1_AVIF): Buffer => {
+        const bytes = Buffer.from(of);
         bytes.write(brand, 8, 'latin1');
         return bytes;
       };
@@ -462,16 +462,30 @@ describe(
       assert.equal((await lie.metadata()).compression, 'hevc', 'instrument: the name is believed');
       assert.ok((await lie.jpeg().toBuffer()).byteLength > 0, 'instrument: and it still decodes');
 
-      const files: Array<[name: string, bytes: Buffer]> = [
-        ['an AVIF', AV1_AVIF],
-        ['an AVIF called heic', calledA('heic')],
-        ['an AVIF called mif1', calledA('mif1')],
-        ['an AVIF of 1,066 bytes, 8192×8192', FLAT_AVIF],
-        ['an iPhone HEIC', HEVC_HEIC],
+      const brands = 'heic heix heim heis hevc hevx hevm hevs mif1 msf1 avif avis'.split(' ');
+      const files: Array<[name: string, bytes: Buffer, says: string]> = [
+        ...brands.flatMap(
+          (brand): Array<[string, Buffer, string]> => [
+            [`an AVIF called ${brand}`, calledA(brand), `HEIF, brand ${brand}`],
+            [`a HEIC called ${brand}`, calledA(brand, HEVC_HEIC), `HEIF, brand ${brand}`],
+          ],
+        ),
+        ['an AVIF of 1,066 bytes, 8192×8192', FLAT_AVIF, 'HEIF, brand avif'],
+        // Any other major brand is no photo, a HEIF one after it or not, and is not repeated.
+        ['a HEIC called mp42', calledA('mp42', HEVC_HEIC), 'no photo signature'],
+        ['an AVIF called miaf', calledA('miaf'), 'no photo signature'],
+        [
+          'an mp4',
+          Buffer.from('\0\0\0\x18ftypmp42\0\0\0\0mp42isom', 'latin1'),
+          'no photo signature',
+        ],
+        ['a mov', Buffer.from('\0\0\0\x14ftypqt  \0\0\0\0qt  ', 'latin1'), 'no photo signature'],
       ];
       // Stands in for the decode, so a refusal that broke would fail here and not take 1.5 GB first.
       const copy = await tinyJpeg();
       const decode = mock.method(sharpMethods, 'toBuffer', async () => copy);
+      const header = mock.method(sharpMethods, 'metadata');
+      const calls = () => decode.mock.callCount() + header.mock.callCount();
       const got: unknown[] = [];
       try {
         for (const [name, bytes] of files) {
@@ -495,7 +509,7 @@ describe(
           ] as const;
           for (const [r2, send] of roads) {
             const log = makeLogCapture();
-            const decodes = decode.mock.callCount();
+            const before = calls();
             const { status, message } = errorOf(await send(log));
             const refusal = log.lines.find((l) => l['photoCheck'] !== undefined);
             got.push([
@@ -503,18 +517,28 @@ describe(
               status,
               message,
               refusal?.['stage'] ?? null,
-              decode.mock.callCount() - decodes,
+              refusal?.['err'],
+              calls() - before,
               callsOf(r2, 'putObjectBytes').length,
             ]);
           }
         }
       } finally {
         decode.mock.restore();
+        header.mock.restore();
       }
-      const refused = (name: string) => [name, 422, UNREADABLE, 'format', 0, 0];
+      const refused = (name: string, says: string) => [
+        name,
+        422,
+        UNREADABLE,
+        'signature',
+        `Error: ${says}`,
+        0,
+        0,
+      ];
       assert.deepEqual(
         got,
-        files.flatMap(([name]) => [refused(name), refused(name)]),
+        files.flatMap(([name, , says]) => [refused(name, says), refused(name, says)]),
       );
       assert.deepEqual(await rowsMade(), { rows: [], jobs: 0 }, 'no row, no job');
     });
@@ -530,7 +554,7 @@ describe(
       const idempotencyKey = `pc6-${randomUUID()}`;
       const res = await register(r2, { purpose: 'message-attachment', key, idempotencyKey, log });
       await assertRefused(res, r2, { code: 'media_unreadable', message: UNREADABLE });
-      assert.equal(photoLine(log)['stage'], 'format');
+      assert.equal(photoLine(log)['stage'], 'signature');
       assertNoKeyLogged(log, key);
       assert.equal(await idempotencyRecords(idempotencyKey), 0, 'no idempotency record');
       assert.ok(
@@ -946,7 +970,7 @@ describe(
       );
     });
 
-    test('PC15b an SVG shaped like a HEIC passes the sniff and is refused before its parser runs, on both roads', async () => {
+    test('PC15b an SVG shaped like a HEIC is refused as one, by its signature, on both roads', async () => {
       const proxied = makeR2Stub();
       const proxyLog = makeLogCapture();
       await assertRefused(
@@ -970,13 +994,14 @@ describe(
         message: UNREADABLE,
       });
       for (const line of [photoLine(proxyLog), photoLine(log)]) {
-        assert.deepEqual(line, { stage: 'header', format: null, compression: null });
+        assert.deepEqual(line, { stage: 'signature', format: null, compression: null });
       }
     });
 
-    test('PC15c with the SVG loader let back in, the same file is still refused, by its format', async () => {
+    test('PC15c with the SVG loader let back in, the same file is still refused, and no loader sees it', async () => {
       const r2 = makeR2Stub();
       const log = makeLogCapture();
+      const opened = mock.method(sharpMethods, 'metadata');
       sharp.unblock({ operation: ['VipsForeignLoadSvg'] });
       try {
         await assertRefused(
@@ -986,8 +1011,10 @@ describe(
         );
       } finally {
         sharp.block({ operation: ['VipsForeignLoadSvg'] });
+        opened.mock.restore();
       }
-      assert.deepEqual(photoLine(log), { stage: 'format', format: 'svg', compression: null });
+      assert.equal(photoLine(log)['stage'], 'signature');
+      assert.equal(opened.mock.callCount(), 0, 'sharp never saw it');
     });
 
     test('PC16 a 48-megapixel photo is 201; one over 64 megapixels is 422, and the worker makes no copies of one already stored', async () => {
