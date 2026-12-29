@@ -1,12 +1,14 @@
 /**
- * Uploaded photos are opened one at a time (O-HEIC; designs/o-heic.md §10, Revision 2c point 1);
- * the rest wait, first come, first served.
+ * Photos are opened one at a time, a family's, staff's or the derivatives worker's (O-HEIC;
+ * designs/o-heic.md §10, Revisions 2c point 1 and 2d); the rest wait, first come, first served.
  *
- * An open photo can hold hundreds of megabytes: in the production image, two at once took the
- * process to 1.3 GB. And sharp works on Node's four shared background threads, the ones that also
- * check a sign-in's token and look up a host's address: with four photos open, a family tapping
- * *Pay* waits for one to finish. The derivatives worker takes no turn: it opens one photo at a
- * time, and one here plus its one leave two threads free.
+ * An open photo can hold hundreds of megabytes: in the production image, one upload open beside one
+ * of the worker's took the process to 1.6 GB. And sharp works on Node's four shared background
+ * threads, the ones that also check a sign-in's token and look up a host's address: with four
+ * photos open, a family tapping *Pay* waits for one to finish.
+ *
+ * Never wait for a turn inside another, which would never come, nor with a transaction open: the wait
+ * can be long.
  */
 export class TurnQueue {
   readonly #line: Array<() => void> = [];
@@ -35,5 +37,5 @@ export class TurnQueue {
   }
 }
 
-/** This process's one queue for opening uploaded photos. */
+/** This process's one queue for opening photos. */
 export const photoTurns = new TurnQueue(1);

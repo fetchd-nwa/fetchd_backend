@@ -7,6 +7,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { pool } from '../../src/db/pool.js';
 import { photoTurns } from '../../src/lib/photoTurns.js';
 import { defaultR2Client } from '../../src/lib/r2.js';
+import { runMediaDerivativesOnce } from '../../src/workers/mediaDerivatives.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import {
   FIXTURE_OWNER_PRINCIPAL,
@@ -276,4 +277,48 @@ describe('O-HEIC part 2: a failure at the photo store', SKIP_WHEN_NO_DB, () => {
       [15_000, 15_000],
     );
   });
+
+  // The worker makes its copies in the photos' line (Revision 2d), so a store that stops answering
+  // it must not keep the line.
+  const stalls: Array<[id: string, what: string, method: 'GET' | 'PUT', ms: number]> = [
+    ['SE8', 'read is never answered', 'GET', 15_000],
+    ['SE9', 'read stops half way', 'GET', 15_000],
+    ['SE10', 'copy is never taken', 'PUT', 30_000],
+  ];
+  for (const [id, what, method, ms] of stalls) {
+    test(`${id} the worker’s ${what}: cut off at ${ms / 1000} s, the job is parked, and the next photo is saved`, async () => {
+      const key = `message-attachment/${OWNER_SCOPE}/${randomUUID()}.clean.jpg`;
+      const photo = await tinyJpeg();
+      objects.set(key, photo);
+      const { rows } = await pool.query<{ id: string }>(
+        `WITH photo AS (
+           INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
+           VALUES ($1, 'image', 'message-attachment', $2, 'image/jpeg', 1, 'owner') RETURNING id)
+         INSERT INTO media_derivative_jobs (media_asset_id) SELECT id FROM photo RETURNING media_asset_id AS id`,
+        [FIXTURE_IDS.ownerId, key],
+      );
+      const asked = cutOffs();
+      const cut = () => asked.at(-1)?.cut();
+      fault =
+        id === 'SE9'
+          ? (req, res) => {
+              if (req.method !== 'GET') return false;
+              res.writeHead(200, { 'content-length': photo.byteLength });
+              res.write(photo.subarray(0, photo.byteLength >> 1), () => setTimeout(cut, 50));
+              unanswered.push(res);
+              return true;
+            }
+          : silent(method, cut);
+      let outcome: string | undefined;
+      const tick = runMediaDerivativesOnce({ r2: defaultR2Client, limit: 20 }).then((result) => {
+        outcome = result.results.find((job) => job.mediaAssetId === rows[0]?.id)?.outcome;
+        return { statusCode: 0 };
+      });
+      assert.equal(await statusOf(tick), 0, 'the tick ended');
+      assert.equal(outcome, 'failed-other');
+      assert.equal(asked.at(-1)?.ms, ms);
+      fault = () => false;
+      assert.equal((await register()).status, 201, 'the next photo is saved');
+    });
+  }
 });

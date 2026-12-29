@@ -7,6 +7,8 @@ import type { Metadata } from 'sharp';
 import { pool } from '../../src/db/pool.js';
 import { photoTurns } from '../../src/lib/photoTurns.js';
 import { runMediaDerivativesOnce } from '../../src/workers/mediaDerivatives.js';
+import { runSchedulerTickOnce } from '../../src/workers/scheduler.js';
+import { makeExpoPushStub } from './_expoPushStub.js';
 import { FIXTURE_IDS } from './_fixture.js';
 import {
   FIXTURE_OWNER_PRINCIPAL,
@@ -29,13 +31,14 @@ import {
   upload,
 } from './_photoRoads.js';
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
+import { makeStripeStub } from './_stripeStub.js';
 
 /**
- * O-HEIC, Revision 2b point 2 and 2c point 1 (designs/o-heic.md §10): one uploaded photo is open at
- * a time, so that a family who taps *Pay* never waits behind them and no two uploads are held at
- * once; the rest wait their turn. What is open is counted at the store's read (`POST /media`) and at
- * sharp's decode (the staff proxy), and each is held until the test lets it go, so nothing here is
- * proved by waiting.
+ * O-HEIC, Revision 2c point 1 and 2d (designs/o-heic.md §10): one photo is open at a time, an upload
+ * or the worker's, so that a family who taps *Pay* never waits behind them and no two are held at
+ * once; the rest wait their turn. What is open is counted at the store's read (`POST /media`, the
+ * worker) and at sharp's decode (the staff proxy), and each is held until the test lets it go, so
+ * nothing here is proved by waiting.
  */
 
 registerFixtureHooks();
@@ -79,6 +82,39 @@ async function heldRead(reads: Array<() => void>): Promise<{ r2: R2Stub; key: st
   };
   return photo;
 }
+
+/** A photo in `r2` with a job for the worker. */
+async function jobFor(r2: R2Stub, bytes: Uint8Array): Promise<string> {
+  const key = landed(r2, 'message-attachment', OWNER_SCOPE, { type: 'image/jpeg', bytes });
+  const { rows } = await pool.query<{ id: string }>(
+    `WITH photo AS (
+       INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
+       VALUES ($1, 'image', 'message-attachment', $2, 'image/jpeg', 1, 'owner') RETURNING id)
+     INSERT INTO media_derivative_jobs (media_asset_id) SELECT id FROM photo RETURNING media_asset_id AS id`,
+    [FIXTURE_IDS.ownerId, key],
+  );
+  return rows[0]!.id;
+}
+
+/** Run the worker until it has tried `id`; how that ended, or that it never did. */
+async function copied(r2: R2Stub, id: string): Promise<string> {
+  let outcome = 'still waiting';
+  await statusOf(
+    runMediaDerivativesOnce({ r2, limit: 20 }).then(({ results }) => {
+      outcome = results.find((job) => job.mediaAssetId === id)?.outcome ?? 'not tried';
+      return { statusCode: 0 };
+    }),
+  );
+  return outcome;
+}
+
+/** An ordinary photo, sent now. */
+async function nextPhoto(): Promise<number | 'still waiting'> {
+  const { r2, key } = await landedPhoto();
+  return statusOf(register(r2, { purpose: 'message-attachment', key }));
+}
+
+const connectionsHeld = () => pool.totalCount - pool.idleCount;
 
 /** The turn, taken; the opener gives it back. */
 function turnTaken(): () => void {
@@ -242,22 +278,35 @@ describe('O-HEIC part 2: one photo open at a time', SKIP_WHEN_NO_DB, () => {
     }
   });
 
-  test('PT6 the worker makes a photo’s copies while the turn is taken', async () => {
-    const { r2, key } = await landedPhoto();
-    const { rows } = await pool.query<{ id: string }>(
-      `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
-       VALUES ($1, 'image', 'message-attachment', $2, 'image/jpeg', 1, 'owner') RETURNING id`,
-      [FIXTURE_IDS.ownerId, key],
-    );
-    const id = rows[0]?.id;
-    await pool.query(`INSERT INTO media_derivative_jobs (media_asset_id) VALUES ($1)`, [id]);
-    turnTaken();
+  test('PT6 the worker waits its turn, in the tick that runs it: nothing read or opened, no database connection and no row held', async () => {
+    const r2 = makeR2Stub();
+    const id = await jobFor(r2, await tinyJpeg());
+    const giveBack = turnTaken();
+    const opened = mock.method(sharpMethods, 'metadata');
     let outcome: string | undefined;
-    const tick = runMediaDerivativesOnce({ r2, limit: 20 }).then((result) => {
-      outcome = result.results.find((job) => job.mediaAssetId === id)?.outcome;
+    const tick = runSchedulerTickOnce({
+      r2,
+      expoPush: makeExpoPushStub(),
+      stripe: makeStripeStub(),
+      mediaDerivativesLimit: 20,
+    }).then(({ mediaDerivatives }) => {
+      outcome = mediaDerivatives.results.find((job) => job.mediaAssetId === id)?.outcome;
       return { statusCode: 0 };
     });
-    assert.equal(await statusOf(tick), 0, 'the tick ended');
+    await until(() => photoTurns.waiting === 1 || outcome !== undefined);
+    assert.equal(photoTurns.waiting, 1, 'the worker is in line');
+    assert.deepEqual([methods(r2), opened.mock.callCount()], [[], 0], 'nothing read, none opened');
+    assert.equal(connectionsHeld(), 0, 'no connection is held meanwhile');
+    // NOWAIT: a row the worker still held would be an error.
+    const { rowCount } = await pool.query(
+      `SELECT 1 FROM media_assets a JOIN media_derivative_jobs j ON j.media_asset_id = a.id
+        WHERE a.id = $1 AND j.status = 'processing' FOR UPDATE NOWAIT`,
+      [id],
+    );
+    assert.equal(rowCount, 1, 'claimed, and neither row is locked');
+
+    giveBack();
+    assert.equal(await statusOf(tick), 0, 'its turn came: the tick ended');
     assert.equal(outcome, 'done');
   });
 
@@ -294,5 +343,73 @@ describe('O-HEIC part 2: one photo open at a time', SKIP_WHEN_NO_DB, () => {
     ]);
     assert.deepEqual(await Promise.all(sent.map(statusOf)), Array<number>(10).fill(201));
     assert.deepEqual([most, open], [1, 0], 'the most open at once, and none left open');
+  });
+
+  test('PT9 a photo waits until the worker is done with its picture, and the worker gives the turn back before it needs a connection', async () => {
+    const r2 = makeR2Stub();
+    const id = await jobFor(r2, await tinyJpeg());
+    // The worker's last look at its picture is the one that reads raw pixels, for the blurhash.
+    const atLast = gate();
+    const letGo = gate();
+    leftovers.push(letGo.open);
+    const { raw, toBuffer } = sharpMethods;
+    const last = new WeakSet<object>();
+    mock.method(sharpMethods, 'raw', function (this: typeof sharpMethods) {
+      last.add(this);
+      return Reflect.apply(raw, this, []) as typeof sharpMethods;
+    });
+    mock.method(sharpMethods, 'toBuffer', async function (this: typeof sharpMethods, opts: object) {
+      if (last.has(this)) {
+        atLast.open();
+        await letGo.opened;
+      }
+      return Reflect.apply(toBuffer, this, [opts]) as Promise<Buffer>;
+    });
+    const worker = copied(r2, id);
+    let reached = false;
+    void atLast.opened.then(() => (reached = true));
+    assert.ok(await until(() => reached), 'instrument: the worker is at its last look');
+    const photo = await landedPhoto();
+    const sent = register(photo.r2, { purpose: 'message-attachment', key: photo.key });
+    await until(() => photoTurns.waiting === 1 || methods(photo.r2).includes('getObjectBytes'));
+    assert.deepEqual(methods(photo.r2), ['headObject'], 'the photo is not read yet');
+
+    // Every connection taken, for as long as it lasts: neither can get one until the end.
+    const patience = pool.options.connectionTimeoutMillis;
+    pool.options.connectionTimeoutMillis = 0;
+    const taken = await Promise.all(
+      Array.from({ length: pool.options.max ?? 10 }, () => pool.connect()),
+    );
+    const connectionsBack = () => {
+      pool.options.connectionTimeoutMillis = patience;
+      taken.splice(0).forEach((client) => client.release());
+    };
+    leftovers.push(connectionsBack);
+    letGo.open();
+    assert.ok(
+      await until(() => methods(photo.r2).includes('putObjectBytes')),
+      'the photo is opened and its copy stored, with no connection to be had',
+    );
+    connectionsBack();
+    assert.equal(await statusOf(sent), 201);
+    assert.equal(await worker, 'done');
+  });
+
+  test('PT10 a copy that throws gives the turn back: the next photo is saved', async () => {
+    const whole = await tinyJpeg();
+    const r2 = makeR2Stub();
+    const id = await jobFor(r2, whole.subarray(0, whole.byteLength >> 1));
+    assert.equal(await copied(r2, id), 'failed-other');
+    assert.deepEqual(methods(r2), ['getObjectBytes'], 'instrument: read, and never copied');
+    assert.equal(await nextPhoto(), 201);
+  });
+
+  test('PT11 a copy stopped half way, one of its three stored, gives the turn back: the next photo is saved', async () => {
+    const r2 = makeR2Stub();
+    const id = await jobFor(r2, await tinyJpeg());
+    r2.throwOnPutObjectAfter(1);
+    assert.equal(await copied(r2, id), 'failed-other');
+    assert.deepEqual(methods(r2), ['getObjectBytes', 'putObjectBytes', 'putObjectBytes']);
+    assert.equal(await nextPhoto(), 201);
   });
 });

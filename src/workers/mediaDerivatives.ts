@@ -11,6 +11,7 @@ import {
 } from '../db/repositories/mediaDerivativeJobsRepository.js';
 import { withActor } from '../db/tx.js';
 import { IMAGE_PIXEL_LIMIT } from '../lib/imageCheck.js';
+import { photoTurns } from '../lib/photoTurns.js';
 import { defaultR2Client, type R2Client } from '../lib/r2.js';
 import sharp from '../lib/sharp.js';
 import type { WorkerLogger } from './workerLogger.js';
@@ -174,7 +175,7 @@ async function processOne(
   let height: number;
   let blurhash: string;
   try {
-    const processed = await processImage(asset, r2);
+    const processed = await photoTurns.take(() => processImage(asset, r2));
     derivatives = processed.derivatives;
     width = processed.width;
     height = processed.height;
