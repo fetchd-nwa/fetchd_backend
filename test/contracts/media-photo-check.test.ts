@@ -64,7 +64,7 @@ const AV1_AVIF = fixture('av1.avif');
 const SVG_FTYP = fixture('svg-ftyp.jpg');
 /** A whole JPEG with a fault every viewer draws through (Revision 2b point 1). */
 const WARNED_JPEG = fixture('warn-sos-params.jpg');
-/** 1,066 bytes that open to 8192×8192: 1.47 GB in the decoder. */
+/** 1,066 bytes that would open to 8192×8192: 1.47 GB in the decoder. */
 const FLAT_AVIF = fixture('flat-8192.avif');
 const HTML = Buffer.from('<!doctype html><html><body>not a photo</body></html>\n');
 
@@ -118,7 +118,8 @@ async function saying(
     | 'png-alpha'
     | 'png-16'
     | 'interlaced-png'
-    | 'webp',
+    | 'webp'
+    | 'webp-alpha',
   width: number,
   height: number,
 ): Promise<Buffer> {
@@ -126,7 +127,7 @@ async function saying(
     create: { width: 64, height: 48, channels: 3, background: { r: 30, g: 120, b: 200 } },
   });
   if (kind === 'progressive-cmyk') flat.toColourspace('cmyk');
-  if (kind === 'png-alpha') flat.ensureAlpha(0.5);
+  if (kind.endsWith('-alpha')) flat.ensureAlpha(0.5);
   if (kind === 'png-16') flat.toColourspace('rgb16');
   if (kind === 'jpeg' || kind.startsWith('progressive')) {
     const progressive = kind !== 'jpeg';
@@ -137,7 +138,7 @@ async function saying(
     jpeg.writeUInt16BE(width, frame + 7);
     return jpeg;
   }
-  if (kind !== 'webp') {
+  if (!kind.startsWith('webp')) {
     const png = await flat.png({ progressive: kind === 'interlaced-png' }).toBuffer();
     png.writeUInt32BE(width, 16);
     png.writeUInt32BE(height, 20);
@@ -145,9 +146,16 @@ async function saying(
     return png;
   }
   const webp = await flat.webp().toBuffer();
-  assert.equal(webp.toString('latin1', 12, 16), 'VP8 ', 'instrument: the lossy header');
-  webp.writeUInt16LE(width, 26);
-  webp.writeUInt16LE(height, 28);
+  if (kind === 'webp-alpha') {
+    // Its first chunk is the canvas: each side less one, in 24 bits.
+    assert.equal(webp.toString('latin1', 12, 16), 'VP8X', 'instrument: the canvas');
+    webp.writeUIntLE(width - 1, 24, 3);
+    webp.writeUIntLE(height - 1, 27, 3);
+  }
+  const frame = webp.indexOf('VP8 ');
+  assert.ok(frame >= 12, 'instrument: the lossy header');
+  webp.writeUInt16LE(width, frame + 14);
+  webp.writeUInt16LE(height, frame + 16);
   return webp;
 }
 
@@ -325,7 +333,7 @@ describe(
         const key = `pc2-${randomUUID()}`;
         const res = await upload(r2, { query, type: 'image/heic', bytes: HEVC_HEIC, key, log });
         await assertRefused(res, r2, { code: 'media_unreadable', message: UNREADABLE });
-        assert.deepEqual(photoLine(log), { stage: 'decode', format: 'heif', compression: 'hevc' });
+        assert.deepEqual(photoLine(log), { stage: 'format', format: 'heif', compression: 'hevc' });
         assert.equal(await idempotencyRecords(key), 0, 'no idempotency record');
 
         const again = await upload(r2, { query, type: 'image/jpeg', bytes: await tinyJpeg(), key });
@@ -377,10 +385,72 @@ describe(
       assert.equal(registered.statusCode, 201, registered.body);
     });
 
-    test('PC5 the proxy: an AV1 HEIF declared image/heif opens: 201', async () => {
-      const r2 = makeR2Stub();
-      const res = await upload(r2, { query: REPORT_PHOTO, type: 'image/heif', bytes: AV1_AVIF });
-      assert.equal(res.statusCode, 201, res.body);
+    test('PC5 no HEIF is decoded, an AVIF or one that names itself a HEIC included: 422 at the header, on both roads', async () => {
+      /** `av1.avif` with another major brand written over its own. */
+      const calledA = (brand: string): Buffer => {
+        const bytes = Buffer.from(AV1_AVIF);
+        bytes.write(brand, 8, 'latin1');
+        return bytes;
+      };
+      const lie = sharp(calledA('heic'));
+      assert.equal((await lie.metadata()).compression, 'hevc', 'instrument: the name is believed');
+      assert.ok((await lie.jpeg().toBuffer()).byteLength > 0, 'instrument: and it still decodes');
+
+      const files: Array<[name: string, bytes: Buffer]> = [
+        ['an AVIF', AV1_AVIF],
+        ['an AVIF called heic', calledA('heic')],
+        ['an AVIF called mif1', calledA('mif1')],
+        ['an AVIF of 1,066 bytes, 8192×8192', FLAT_AVIF],
+        ['an iPhone HEIC', HEVC_HEIC],
+      ];
+      // Stands in for the decode, so a refusal that broke would fail here and not take 1.5 GB first.
+      const copy = await tinyJpeg();
+      const decode = mock.method(sharpMethods, 'toBuffer', async () => copy);
+      const got: unknown[] = [];
+      try {
+        for (const [name, bytes] of files) {
+          const proxied = makeR2Stub();
+          const landedIn = makeR2Stub();
+          const key = landed(landedIn, 'message-attachment', OWNER_SCOPE, {
+            type: 'image/heif',
+            bytes,
+            ext: '.heif',
+          });
+          const roads = [
+            [
+              proxied,
+              (log: LogCapture) =>
+                upload(proxied, { query: REPORT_PHOTO, type: 'image/heif', bytes, log }),
+            ],
+            [
+              landedIn,
+              (log: LogCapture) => register(landedIn, { purpose: 'message-attachment', key, log }),
+            ],
+          ] as const;
+          for (const [r2, send] of roads) {
+            const log = makeLogCapture();
+            const decodes = decode.mock.callCount();
+            const { status, message } = errorOf(await send(log));
+            const refusal = log.lines.find((l) => l['photoCheck'] !== undefined);
+            got.push([
+              name,
+              status,
+              message,
+              refusal?.['stage'] ?? null,
+              decode.mock.callCount() - decodes,
+              callsOf(r2, 'putObjectBytes').length,
+            ]);
+          }
+        }
+      } finally {
+        decode.mock.restore();
+      }
+      const refused = (name: string) => [name, 422, UNREADABLE, 'format', 0, 0];
+      assert.deepEqual(
+        got,
+        files.flatMap(([name]) => [refused(name), refused(name)]),
+      );
+      assert.deepEqual(await rowsMade(), { rows: [], jobs: 0 }, 'no row, no job');
     });
 
     test('PC6 an owner registers an iPhone HEIC for a message: 422, no row; the object she sent stays (R24)', async () => {
@@ -394,7 +464,7 @@ describe(
       const idempotencyKey = `pc6-${randomUUID()}`;
       const res = await register(r2, { purpose: 'message-attachment', key, idempotencyKey, log });
       await assertRefused(res, r2, { code: 'media_unreadable', message: UNREADABLE });
-      assert.equal(photoLine(log)['stage'], 'decode');
+      assert.equal(photoLine(log)['stage'], 'format');
       assertNoKeyLogged(log, key);
       assert.equal(await idempotencyRecords(idempotencyKey), 0, 'no idempotency record');
       assert.ok(
@@ -532,19 +602,18 @@ describe(
       ]);
     });
 
-    test('PC12b a WebP or an AVIF with transparency is stored as a PNG, still see-through', async () => {
-      for (const [type, bytes] of [
-        ['image/webp', await halfClear().webp({ lossless: true }).toBuffer()],
-        ['image/heif', await halfClear().avif({ lossless: true }).toBuffer()],
-      ] as const) {
-        const r2 = makeR2Stub();
-        const res = await upload(r2, { query: REPORT_PHOTO, type, bytes });
-        assert.equal(res.statusCode, 201, res.body);
-        const stored = theStored(r2);
-        assert.deepEqual([stored.contentType, stored.key.slice(-4)], ['image/png', '.png'], type);
-        assert.equal((await pixel(stored.bytes, 8, 24))[3], 0, `${type}: see-through on the left`);
-        assert.equal((await pixel(stored.bytes, 56, 24))[3], 255, `${type}: solid on the right`);
-      }
+    test('PC12b a WebP with transparency is stored as a PNG, still see-through', async () => {
+      const r2 = makeR2Stub();
+      const res = await upload(r2, {
+        query: REPORT_PHOTO,
+        type: 'image/webp',
+        bytes: await halfClear().webp({ lossless: true }).toBuffer(),
+      });
+      assert.equal(res.statusCode, 201, res.body);
+      const stored = theStored(r2);
+      assert.deepEqual([stored.contentType, stored.key.slice(-4)], ['image/png', '.png']);
+      assert.equal((await pixel(stored.bytes, 8, 24))[3], 0, 'see-through on the left');
+      assert.equal((await pixel(stored.bytes, 56, 24))[3], 255, 'solid on the right');
     });
 
     test('PC12c a clean PNG over the cap is stored as a JPEG on white instead: 201 on both roads', async () => {
@@ -893,10 +962,9 @@ describe(
         ['png-16', 'image/png', 8000, 8001],
         ['interlaced-png', 'image/png', 5000, 5001], // 25 million
         ['webp', 'image/webp', 5000, 5001],
+        ['webp-alpha', 'image/webp', 3000, 3001], // 15 million
       ];
-      const files: Array<[name: string, type: string, bytes: Buffer, taken: boolean]> = [
-        ['AVIF, 1,066 bytes, 8192×8192', 'image/heif', FLAT_AVIF, false],
-      ];
+      const files: Array<[name: string, type: string, bytes: Buffer, taken: boolean]> = [];
       for (const [kind, type, under, over] of limits) {
         files.push([`${kind} 5000×${under}`, type, await saying(kind, 5000, under), true]);
         files.push([`${kind} 5000×${over}`, type, await saying(kind, 5000, over), false]);

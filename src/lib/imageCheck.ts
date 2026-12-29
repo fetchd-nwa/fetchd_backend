@@ -28,21 +28,18 @@ export const IMAGE_PIXEL_LIMIT = 8192 * 8192;
  *     48-megapixel phone photo.
  *   - Four channels (transparency, or a CMYK JPEG that is progressive) or 16 bits take more of
  *     either: 40 million.
- *   - An interlaced PNG, a WebP and a HEIF or AVIF are held as whole pictures, some twice: 25
- *     million, over a 24-megapixel phone photo. 1,066 bytes of AVIF took 1.47 GB at 8192×8192.
- *     With transparency a WebP or an AVIF still passes the rule here (755 MB, 1,045 MB): no limit
- *     goes lower, or a phone's own photo would be refused.
- *
- * It goes by the size the header gives. An AVIF can give a false one: the decoder then takes the
- * memory before it refuses.
+ *   - An interlaced PNG and a WebP are held as whole pictures: 25 million, over a 24-megapixel
+ *     phone photo.
+ *   - A WebP with transparency is held whole and opened twice: 15 million. No phone known takes one.
  */
-function pixelLimit({ format, isProgressive, channels, depth }: sharp.Metadata): number {
+function pixelLimit({ format, isProgressive, channels, depth, hasAlpha }: sharp.Metadata): number {
   const heavy = channels === 4 || depth === 'ushort';
   if (format === 'jpeg') {
     if (!isProgressive) return IMAGE_PIXEL_LIMIT;
     return heavy ? 40_000_000 : 50_000_000;
   }
   if (format === 'png' && !isProgressive) return heavy ? 40_000_000 : IMAGE_PIXEL_LIMIT;
+  if (format === 'webp' && hasAlpha) return 15_000_000;
   return 25_000_000;
 }
 
@@ -55,8 +52,12 @@ export const IMAGE_SIGNATURE_BYTES = 16;
 
 type PhotoFormat = 'jpeg' | 'png' | 'webp' | 'heif';
 
-/** The formats of the contract's `UPLOAD_IMAGE_CONTENT_TYPES`, by sharp's names. */
-const PHOTO_FORMATS: ReadonlySet<string> = new Set<PhotoFormat>(['jpeg', 'png', 'webp', 'heif']);
+/**
+ * The formats this server decodes, by sharp's names. No HEIF: it cannot open an iPhone's HEIC, and
+ * an AVIF, which it could, took 1.47 GB from 1,066 bytes, can give a false size, and can call
+ * itself a HEIC. So the format decides, never `compression`, which goes by the file's own word.
+ */
+const DECODED_FORMATS: ReadonlySet<string> = new Set<PhotoFormat>(['jpeg', 'png', 'webp']);
 
 /** The `ftyp` major brands a HEIF or AVIF file carries (ISO 23008-12 annex B; AVIF §2). */
 const HEIF_BRANDS: ReadonlySet<string> = new Set([
@@ -100,9 +101,9 @@ export interface CleanPhoto {
  * Open the photo and re-encode it: upright, colors converted to sRGB, no EXIF, XMP or profile. A
  * PNG, or anything with transparency, becomes a PNG; the rest a JPEG (an animated WebP, its first
  * frame). A PNG that would be over `maxPngBytes` becomes a JPEG on white instead: 4 MB of WebP can
- * be 43 MB of PNG, which every screen that shows it would download. Anything that does not open is
- * 422 `media_unreadable`, with one warn line saying what came and which step refused it, never its
- * bytes.
+ * be 43 MB of PNG, which every screen that shows it would download. Any HEIF, and anything that does
+ * not open, is 422 `media_unreadable`, with one warn line saying what came and which step refused
+ * it, never its bytes.
  *
  * Call it in a turn (`./photoTurns.js`): it can hold hundreds of megabytes.
  */
@@ -121,9 +122,10 @@ export async function cleanPhoto(
     stage = 'header';
     metadata = await open().metadata();
     stage = 'format';
-    // Shaped like one, read as another (an SVG can carry a HEIC's signature). `./sharp.js` blocks
-    // those loaders, so the header read refuses first; this holds if a loader is ever let back in.
-    if (!PHOTO_FORMATS.has(metadata.format)) throw new Error(`format ${metadata.format}`);
+    // Every HEIF stops here. So would a file shaped like an upload type and read as another (an SVG
+    // can carry a HEIC's signature) if `./sharp.js` ever let its loader back in; today the header
+    // read refuses it first.
+    if (!DECODED_FORMATS.has(metadata.format)) throw new Error(`format ${metadata.format}`);
     const { width, height } = metadata;
     if (width * height > pixelLimit(metadata)) throw new Error(`${width}x${height} is too large`);
     stage = 'decode';
