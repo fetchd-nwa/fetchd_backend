@@ -6984,7 +6984,7 @@ export interface NoticeReachWire {
  *  refetch; request routes publish none, so `pending_requests` may lag by up to the 60 s
  *  reconcile. Booking roads publish none either, so the three `new_*` counts lag the same way.
  *
- *  9.3.0-pre.95 (her #132; designs/o-portal-badges.md §1, §3): each entry gains the three
+ *  9.3.0-pre.95 (her item 132; designs/o-portal-badges.md §1, §3): each entry gains the three
  *  `new_*` counts, and `all` holds the five over both campuses with EACH ROW ONCE. Never sum the
  *  two campuses: a family with no campus, a stay with no campus and an order with parts at both
  *  campuses are in both entries. */
@@ -7025,7 +7025,7 @@ export const STAFF_SEEN_SCREENS = ['bookings', 'lodging', 'lessons'] as const sa
   ...StaffSeenScreen[],
 ];
 
-/** `POST /staff/seen` `[staff]`, any role → 200 `PostStaffSeenResponse` (9.3.0-pre.95; her #132;
+/** `POST /staff/seen` `[staff]`, any role → 200 `PostStaffSeenResponse` (9.3.0-pre.95; her item 132;
  *  designs/o-portal-badges.md §4.2, §5): the caller has looked at `screen` for `locations`.
  *  `.strict()`; `Idempotency-Key` REQUIRED, and its request hash covers the caller's staff id too,
  *  so a key another staffer used is 422 `idempotency_mismatch`, never a replay of that staffer's
