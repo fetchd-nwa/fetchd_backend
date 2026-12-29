@@ -42,6 +42,7 @@ import {
   orders,
   reports,
 } from '../src/db/schema/schema.js';
+import { markEveryScreenSeen } from './seed-staff-seen.js';
 
 function safeHost(rawUrl: string): string {
   try {
@@ -459,6 +460,7 @@ async function seedNotificationSubjects(): Promise<void> {
       location: 'fayetteville',
     },
   ]);
+  await markEveryScreenSeen();
   await db.insert(bookingDogs).values([
     { bookingId: QA.bookingCancelledId, dogId: BASE.dogLolaId, isLead: true },
     { bookingId: QA.bookingTomorrowId, dogId: BASE.dogWafflesId, isLead: true },

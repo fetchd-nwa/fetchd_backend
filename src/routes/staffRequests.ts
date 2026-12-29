@@ -1038,6 +1038,8 @@ async function bookOnApproval(
     trainerStaffId: args.trainerStaffId ?? null,
     durationMinutes: args.durationMinutes ?? null,
     quotedPriceCents: args.quotedPriceCents ?? null,
+    // M5.95 (her #132): the confirm, or the accept of a move, is this staffer's act.
+    madeByStaffId: args.approvedByStaffId,
   });
 
   // Boarding carries a real pick-up timestamp; a lesson does not. The bookings row's

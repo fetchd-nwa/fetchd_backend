@@ -80,7 +80,8 @@ import { sortBookingsByScheduledAt, wireManyBookings } from './wireManyBookings.
  *     and otherwise it books, past the cap if it must. Every other cell asserts as above, and
  *     `after_school_full` is never passed.
  *   - The stamps on each session: `booked_by_staff_id` is the staffer on a create, and on a
- *     rebook the old session's own value carried forward (`rebookOf`). `over_capacity` and
+ *     rebook the old session's own value carried forward (`rebookOf`); `made_by_staff_id`
+ *     (M5.95) is the caller on both, so on a rebook the changer. `over_capacity` and
  *     `over_capacity_by_staff_id` (the caller) are stamped when a LISTED cell's floor read goes
  *     over (`used + n > capacity`, read before this insert's own dogs count); a same cell never
  *     stamps anew: it keeps the old session's two stamps while the day is still over, and
@@ -177,8 +178,10 @@ async function assertSeats(
 }
 
 /**
- * A session's three stamps (designs/o-staff-book.md §2.4 item 3, §2.6; §13 AM6). Hers: none
- * (the columns default). A staff create: the staffer as booker; on a LISTED cell that went
+ * A session's four stamps (designs/o-staff-book.md §2.4 item 3, §2.6; §13 AM6;
+ * designs/o-portal-badges.md §3.2). Hers: none (the columns default). Every staff session: the
+ * caller as its maker, on a rebook too, which never carries the old maker forward. A staff
+ * create: the staffer as booker; on a LISTED cell that went
  * over, `over_capacity` and the caller as overrider. A rebook: the old session's booker carried
  * forward; a listed cell stamps as a create does; the same cell keeps the old stamps only while
  * still over, and never stamps a session that was not stamped.
@@ -187,21 +190,28 @@ function stampsOf(
   staff: Extract<BookedBy, { kind: 'staff' }> | undefined,
   seatRule: 'assert' | 'listed' | 'same',
   over: boolean,
-): { bookedByStaffId?: string | null; overCapacity?: boolean; overCapacityByStaffId?: string | null } {
+): {
+  bookedByStaffId?: string | null;
+  madeByStaffId?: string;
+  overCapacity?: boolean;
+  overCapacityByStaffId?: string | null;
+} {
   if (staff === undefined) return {};
-  const bookedByStaffId =
-    staff.rebookOf !== undefined ? staff.rebookOf.bookedByStaffId : staff.staffId;
+  const who = {
+    bookedByStaffId: staff.rebookOf !== undefined ? staff.rebookOf.bookedByStaffId : staff.staffId,
+    madeByStaffId: staff.staffId,
+  };
   if (seatRule === 'listed' && over) {
-    return { bookedByStaffId, overCapacity: true, overCapacityByStaffId: staff.staffId };
+    return { ...who, overCapacity: true, overCapacityByStaffId: staff.staffId };
   }
   if (seatRule === 'same' && over && staff.rebookOf?.overCapacity === true) {
     return {
-      bookedByStaffId,
+      ...who,
       overCapacity: true,
       overCapacityByStaffId: staff.rebookOf.overCapacityByStaffId,
     };
   }
-  return { bookedByStaffId };
+  return who;
 }
 
 /** The plan the debits of these bookings spell, in the wire's order (mechanic 8). */

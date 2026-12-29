@@ -517,6 +517,8 @@ describe('L6, N2: one core for her yes and the staff book', () => {
     'createdAt',
     'updatedAt',
     'bookedByStaffId',
+    // M5.95 (her #132): whose act the row is, asserted by name below.
+    'madeByStaffId',
     'notes',
     'lessonSetting',
     'lessonAddressLine1',
@@ -554,6 +556,8 @@ describe('L6, N2: one core for her yes and the staff book', () => {
     assert.deepEqual(core(staffs), core(hers));
     assert.equal(hers.bookedByStaffId, null);
     assert.equal(staffs.bookedByStaffId, FIXTURE_IDS.staffAmberId);
+    assert.equal(hers.madeByStaffId, null);
+    assert.equal(staffs.madeByStaffId, FIXTURE_IDS.staffAmberId);
     assert.deepEqual(await remindersOf(wire.id), herReminders);
     // Item 103 Slice 2 (5.7): the 24 h row and the second one, on both roads.
     assert.equal(herReminders.length, 2, 'both roads queue the two reminders');

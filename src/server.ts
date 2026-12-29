@@ -48,6 +48,7 @@ import { registerStaffRatesRoute } from './routes/staffRates.js';
 import { registerStaffRefundsRoute } from './routes/staffRefunds.js';
 import { registerStaffReportsRoute } from './routes/staffReports.js';
 import { registerStaffRequestsRoute } from './routes/staffRequests.js';
+import { registerStaffSeenRoute } from './routes/staffSeen.js';
 import { registerStaffServiceBookingsRoute } from './routes/staffServiceBookings.js';
 import { registerStaffSettingsRoute } from './routes/staffSettings.js';
 import { registerStaffThreadsRoute } from './routes/staffThreads.js';
@@ -181,6 +182,7 @@ export function buildApp(): FastifyInstance {
   registerStaffBookingOrdersRoute(app); // [staff] — book and change day sessions for a family, no Stripe (items 85 and 60, 9.3.0-pre.6)
   registerStaffCheckinRoute(app); // [staff] — the check-in board and its verbs (6.0.0-lg5.1)
   registerStaffThreadsRoute(app); // [staff] — Day-19 portal verb 3 (thread queue + staff reply)
+  registerStaffSeenRoute(app); // [staff] — a look at Bookings, Lodging or Lessons clears its badge (her #132)
   registerStaffReportsRoute(app); // [staff] — Day-19 portal verb 2 (report authoring)
   registerStaffAnnouncementsRoute(app); // [staff] — create, edit, pin, delete announcements (item 82)
   registerGroupClassesRoute(app); // [auth] — catalogs (owner+staff); eligibility owner-only

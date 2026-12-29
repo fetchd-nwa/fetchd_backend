@@ -108,6 +108,7 @@ function safeHost(rawUrl: string): string {
 }
 
 import { SEED } from './seed-ids.js';
+import { markEveryScreenSeen } from './seed-staff-seen.js';
 
 // The catalog of record is `schema.sql`'s own `credit_packages` statement. Every catalog step
 // must leave a migrated database holding exactly its rows (the steps tests hold each step equal to
@@ -880,6 +881,7 @@ async function seed(): Promise<void> {
       location: 'bentonville',
     },
   ]);
+  await markEveryScreenSeen();
 
   await db.insert(bookingDogs).values([
     { bookingId: SEED.bookingWafflesSchoolId, dogId: SEED.dogWafflesId, isLead: true },

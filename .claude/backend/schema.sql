@@ -43,7 +43,10 @@
 --     Re-linking a join row the API soft-expired = clear expired_at (UPDATE),
 --     never a second INSERT (see txn-contract notes). The lone exception to
 --     never-delete is `idempotency_keys` — transport-layer request dedupe, not
---     business state, TTL-pruned by a sweep (documented at that table).
+--     business state, TTL-pruned by a sweep (documented at that table). The lone
+--     exception to never-overwrite is `staff_seen` (M5.95): when a staffer last
+--     looked at a portal screen, a UI mark with no history value, moved forward
+--     in place and not audited (documented at that table).
 --   - Booking-time gates are DB BEFORE-INSERT trigger floors mirroring the
 --     payment guarantee (staff-owned dogs exempt): a live card on file, current
 --     required vaccinations, and signed current-version required agreements.
@@ -892,8 +895,9 @@ CREATE TABLE bookings (
   created_at        timestamptz NOT NULL DEFAULT now(),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   expired_at        timestamptz,                     -- NULL = live; cancellation sets status, deletion expires
-  -- M3.02: the order this session belongs to. Set only by `POST /bookings`; a
-  -- walk-in, a class row, a request row and an evaluation row stay NULL.
+  -- M3.02: the order this session belongs to. Every day-program create sets it, one
+  -- order per call: `POST /bookings`, `POST /booking-orders`, the staff order and the
+  -- staff change. A lesson, a stay, a class row and an older row stay NULL.
   order_id          uuid REFERENCES orders(id),
   -- M5.21 (P49; wire 9.0.0, A8): a private lesson's or a Board & Train's price, fixed
   -- at booking: the trainer's lesson price at the staff confirm, or the flat price
@@ -939,7 +943,12 @@ CREATE TABLE bookings (
   -- one's place; set exactly when `cancelled_by` is 'moved'.
   moved_to_booking_id uuid REFERENCES bookings(id),
   CONSTRAINT bookings_moved_to_check
-    CHECK ((cancelled_by IS NOT DISTINCT FROM 'moved') = (moved_to_booking_id IS NOT NULL))
+    CHECK ((cancelled_by IS NOT DISTINCT FROM 'moved') = (moved_to_booking_id IS NOT NULL)),
+  -- M5.95 (O-PORTAL-BADGES, her #132): the staffer whose act inserted this row (a staff order,
+  -- a staff change, a staff lesson, a staff confirm), so it is not news to them; NULL when a
+  -- family's act did, a yes to a staffer's suggestion included. Unlike `booked_by_staff_id`, a
+  -- change stamps the changer. Read by the staff bell and `POST /staff/seen` only; never on the wire.
+  made_by_staff_id uuid REFERENCES staff(id) ON DELETE SET NULL
 );
 CREATE INDEX bookings_owner_idx       ON bookings (owner_id);
 CREATE INDEX bookings_lead_dog_idx    ON bookings (lead_dog_id, scheduled_at);
@@ -948,6 +957,8 @@ CREATE INDEX bookings_status_time_idx ON bookings (status, scheduled_at);
 CREATE INDEX bookings_dropoff_idx ON bookings (dropoff_at) WHERE dropoff_at IS NOT NULL;
 CREATE INDEX bookings_location_time_idx ON bookings (location, scheduled_at);
 CREATE INDEX bookings_order_idx ON bookings (order_id) WHERE order_id IS NOT NULL;
+-- M5.95: the staff bell counts what was booked since a mark.
+CREATE INDEX bookings_created_at_idx ON bookings (created_at);
 CREATE UNIQUE INDEX bookings_source_ref_uidx
   ON bookings (source, external_ref) WHERE expired_at IS NULL;
 
@@ -2632,6 +2643,21 @@ CREATE TABLE message_staff_reads (
 CREATE INDEX message_staff_reads_staff_idx ON message_staff_reads (staff_id);
 REVOKE ALL ON message_staff_reads FROM anon, authenticated;
 
+-- M5.95 (O-PORTAL-BADGES, her #132; designs/o-portal-badges.md §5): when each staffer last looked at
+-- a portal screen, per campus. `POST /staff/seen` moves the caller's own marks to the database's
+-- now(), never back; the bell counts the bookings made since. No row: since the staffer's own
+-- `created_at`. The one table the API overwrites in place (the header's named exception): a UI mark
+-- with no history value, so out of `audit_capture`. `screen` mirrors the wire's `STAFF_SEEN_SCREENS`.
+CREATE TABLE staff_seen (
+  staff_id uuid NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  screen   text NOT NULL CONSTRAINT staff_seen_screen_check
+             CHECK (screen IN ('bookings', 'lodging', 'lessons')),
+  location text NOT NULL REFERENCES locations(slug),
+  seen_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (staff_id, screen, location)
+);
+REVOKE ALL ON staff_seen FROM anon, authenticated;
+
 -- Photo/video attachments on a message (post-Day-19e). The message wire was
 -- text-only; owners attach media uploaded through the existing pipeline
 -- (purpose='message-attachment'). One row per attachment; `position` orders
@@ -3015,7 +3041,8 @@ END $$;
 -- excluded (credit_ledger, credit_lot_expiry_edits, charges, invoices, refunds, agreement_signatures,
 -- scheduled_notifications, notifications, media_derivative_jobs, audit_log,
 -- and from M5.28/M5.30 message_staff_reads and message_pushes) as
--- is idempotency_keys (transport dedupe, TTL-pruned). day_capacity is
+-- is idempotency_keys (transport dedupe, TTL-pruned) and staff_seen (M5.95: a
+-- UI mark overwritten in place, with no history value). day_capacity is
 -- included — it carries expired_at; its first write is an INSERT, which this
 -- trigger does not see, so the row's own updated_by_staff_id names that author.
 -- service_rates is included so closing an effective_to is audited.

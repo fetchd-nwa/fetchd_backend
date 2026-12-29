@@ -1,5 +1,10 @@
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import type { ClassAttendanceMark } from '../../contracts/wire.js';
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+  LOCATIONS,
+  STAFF_SEEN_SCREENS,
+  type ClassAttendanceMark,
+  type StaffSeenScreen,
+} from '../../contracts/wire.js';
 import { db } from '../client.js';
 import { bookingDogs, bookings } from '../schema/schema.js';
 import { live } from '../softExpire.js';
@@ -7,6 +12,7 @@ import type { ServiceCategory } from '../../lib/bookingBucket.js';
 import type { BookingStatus, LocationKey } from '../../lib/bookingWire.js';
 import type { LessonAddressColumns } from '../../lib/lessonAddress.js';
 import type { Tx } from '../tx.js';
+import type { SeenThresholds } from './staffSeenRepository.js';
 
 /**
  * Data-access seam for `bookings` + the tightly-coupled `booking_dogs`
@@ -164,6 +170,76 @@ const BOOKING_FULL_PROJECTION = {
   leadDogId: bookings.leadDogId,
   expiredAt: bookings.expiredAt,
 } as const;
+
+/**
+ * The portal screens each booking category shows on (designs/o-portal-badges.md §3.3). One look at
+ * any of them covers it, so a Board & Train is off Lodging and Lessons at once. A category not
+ * here (a class, an evaluation) has no badge (§8).
+ */
+const SHOWN_ON = [
+  { category: 'day-school', screens: ['bookings'] },
+  { category: 'day-care', screens: ['bookings'] },
+  { category: 'boarding', screens: ['lodging'] },
+  { category: 'private-lesson', screens: ['lessons'] },
+  { category: 'board-and-train', screens: ['lodging', 'lessons'] },
+] as const satisfies readonly {
+  category: ServiceCategory;
+  screens: readonly StaffSeenScreen[];
+}[];
+
+/** One per order; a row with no order (a lesson, a stay) is its own (§3.1). */
+const ORDER_KEY = sql<string>`COALESCE(${bookings.orderId}, ${bookings.id})`;
+
+function shownOn(screen: StaffSeenScreen): SQL {
+  const shown = SHOWN_ON.filter(({ screens }) =>
+    (screens as readonly StaffSeenScreen[]).includes(screen),
+  );
+  return inArray(
+    bookings.category,
+    shown.map(({ category }) => category),
+  );
+}
+
+/** At any of these campuses; a row with no campus is at every one. */
+function atCampuses(locations: readonly LocationKey[]): SQL | undefined {
+  return or(inArray(bookings.location, [...locations]), isNull(bookings.location));
+}
+
+/**
+ * New to this staffer (§3.3): live, not cancelled, app-made, not made by them, and created after
+ * the latest of the marks that cover it, which are its screens' at its campus, or at both campuses
+ * when it has none.
+ */
+function newForStaff(args: { staffId: string; seen: SeenThresholds }): SQL | undefined {
+  const marks = (screens: readonly StaffSeenScreen[], locations: readonly LocationKey[]): SQL =>
+    sql.join(
+      screens.flatMap((s) => locations.map((l) => sql`${args.seen[s][l]}::timestamptz`)),
+      sql`, `,
+    );
+  const unseen = SHOWN_ON.flatMap(({ category, screens }) => [
+    ...LOCATIONS.map((location) =>
+      and(
+        eq(bookings.category, category),
+        eq(bookings.location, location),
+        sql`${bookings.createdAt} > GREATEST(${marks(screens, [location])})`,
+      ),
+    ),
+    and(
+      eq(bookings.category, category),
+      isNull(bookings.location),
+      sql`${bookings.createdAt} > GREATEST(${marks(screens, LOCATIONS)})`,
+    ),
+  ]);
+  return and(
+    live(bookings),
+    ne(bookings.status, 'cancelled'),
+    eq(bookings.source, 'app'),
+    sql`${bookings.madeByStaffId} IS DISTINCT FROM ${args.staffId}`,
+    // Implied by the arms below: the one range `bookings_created_at_idx` serves.
+    sql`${bookings.createdAt} > LEAST(${marks(STAFF_SEEN_SCREENS, LOCATIONS)})`,
+    or(...unseen),
+  );
+}
 
 /**
  * The residential half of the booking conflict read, written once: a live, uncancelled
@@ -848,6 +924,9 @@ export const bookingsRepository = {
       bookedByStaffId?: string | null;
       overCapacity?: boolean;
       overCapacityByStaffId?: string | null;
+      /** M5.95 (her #132): the staffer whose act this INSERT is, on every staff road; absent on a
+       *  family's act (NULL). A staff change passes the changer, never the first booker. */
+      madeByStaffId?: string | null;
     },
   ): Promise<BookingRow> {
     const [bookingRow] = await tx
@@ -877,6 +956,7 @@ export const bookingsRepository = {
         ...(values.overCapacityByStaffId != null
           ? { overCapacityByStaffId: values.overCapacityByStaffId }
           : {}),
+        madeByStaffId: values.madeByStaffId ?? null,
         // status defaults to 'upcoming' (schema); report_id/confirmed*/cancelled*/source
         // remain at their schema defaults (NULL / 'app' / false). The trainer, length,
         // quote and stay window are set only by the callers that pass them (9.0.0).
@@ -902,6 +982,93 @@ export const bookingsRepository = {
     ];
     await tx.insert(bookingDogs).values(dogRows);
     return bookingRow;
+  },
+
+  // -------------------------------------------------------------------
+  // O-PORTAL-BADGES (her #132; designs/o-portal-badges.md §3): what is new to a staffer. The
+  // bell's counts and a look's list are one predicate, {@link newForStaff}.
+  // -------------------------------------------------------------------
+
+  /**
+   * How many orders are new to the staffer on each portal screen, at each campus and over both.
+   * An order is one, however many days it booked; a row with no order (a lesson, a stay) is one.
+   * A row with no campus is at both, and `all` counts it, and a two-campus order, once.
+   */
+  async countNewForStaff(
+    runner: Tx | typeof db,
+    args: { staffId: string; seen: SeenThresholds },
+  ): Promise<Record<LocationKey | 'all', Record<StaffSeenScreen, number>>> {
+    const on = (screen: StaffSeenScreen, campus: SQL | undefined): SQL<number> =>
+      sql<number>`count(DISTINCT ${ORDER_KEY}) FILTER (WHERE ${and(shownOn(screen), campus)})`.mapWith(
+        Number,
+      );
+    const screens = (campus?: SQL) => ({
+      bookings: on('bookings', campus),
+      lodging: on('lodging', campus),
+      lessons: on('lessons', campus),
+    });
+    const [counts] = await runner
+      .select({
+        fayetteville: screens(atCampuses(['fayetteville'])),
+        bentonville: screens(atCampuses(['bentonville'])),
+        all: screens(),
+      })
+      .from(bookings)
+      .where(newForStaff(args));
+    if (counts === undefined) throw new Error('countNewForStaff: the aggregate returned no row');
+    return counts;
+  },
+
+  /**
+   * What a look at `screen` for `locations` stops counting: the rows, there, of the newest `limit`
+   * orders, newest booked first (`created_at`, then the order's key, so orders of one instant keep
+   * one order), each order's rows by date; and how many `orders` there are in all.
+   */
+  async listNewForStaff(
+    tx: Tx,
+    args: {
+      staffId: string;
+      seen: SeenThresholds;
+      screen: StaffSeenScreen;
+      locations: readonly LocationKey[];
+      limit: number;
+    },
+  ): Promise<{ rows: BookingRow[]; orders: number }> {
+    const fresh = tx.$with('fresh').as(
+      tx
+        .select({
+          id: bookings.id,
+          orderKey: ORDER_KEY.as('row_order_key'),
+          createdAt: bookings.createdAt,
+        })
+        .from(bookings)
+        .where(and(newForStaff(args), shownOn(args.screen), atCampuses(args.locations))),
+    );
+    const newest = tx.$with('newest').as(
+      tx
+        .select({
+          orderKey: sql<string>`${fresh.orderKey}`.as('order_key'),
+          bookedAt: sql<string>`max(${fresh.createdAt})`.as('booked_at'),
+          orders: sql<number>`(count(*) OVER ())::int`.as('orders'),
+        })
+        .from(fresh)
+        .groupBy(fresh.orderKey)
+        .orderBy(desc(sql`max(${fresh.createdAt})`), asc(fresh.orderKey))
+        .limit(args.limit),
+    );
+    const listed = await tx
+      .with(fresh, newest)
+      .select({ booking: BOOKING_PROJECTION, orders: newest.orders })
+      .from(newest)
+      .innerJoin(fresh, eq(fresh.orderKey, newest.orderKey))
+      .innerJoin(bookings, eq(bookings.id, fresh.id))
+      .orderBy(
+        desc(newest.bookedAt),
+        asc(newest.orderKey),
+        asc(bookings.scheduledAt),
+        asc(bookings.id),
+      );
+    return { rows: listed.map((row) => row.booking), orders: listed[0]?.orders ?? 0 };
   },
 
   // -------------------------------------------------------------------

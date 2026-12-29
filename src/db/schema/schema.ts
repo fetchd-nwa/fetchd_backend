@@ -1,7 +1,7 @@
 import { pgTable, text, doublePrecision, boolean, timestamp, uniqueIndex, foreignKey, unique, uuid, jsonb, index, check, date, integer, smallint, bigint, primaryKey, pgView, pgEnum, numeric, time } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
 import type { NotificationDeepLinkKind } from "../../lib/notificationWire.js"
-import type { AnnouncementSubtype, ClassTutorialWire, CreditTier } from "../../contracts/wire.js"
+import type { AnnouncementSubtype, ClassTutorialWire, CreditTier, StaffSeenScreen } from "../../contracts/wire.js"
 
 export const announcementCategory = pgEnum("announcement_category", ['urgent', 'team', 'class', 'event', 'promo', 'report'])
 export const bookingMode = pgEnum("booking_mode", ['school', 'daycare'])
@@ -609,8 +609,11 @@ export const bookings = pgTable("bookings", {
 	// M5.48 (item 103, Slice 2): the lesson an accepted move booked in this one's place; set exactly
 	// when `cancelled_by` is 'moved'.
 	movedToBookingId: uuid("moved_to_booking_id"),
+	// M5.95 (O-PORTAL-BADGES): the staffer whose act inserted this row; NULL on a family's act.
+	madeByStaffId: uuid("made_by_staff_id"),
 }, (table) => {
 	return {
+		createdAtIdx: index("bookings_created_at_idx").using("btree", table.createdAt.asc().nullsLast().op("timestamptz_ops")),
 		cohortIdx: index("bookings_cohort_idx").using("btree", table.cohortId.asc().nullsLast().op("uuid_ops")),
 		dropoffIdx: index("bookings_dropoff_idx").using("btree", table.dropoffAt.asc().nullsLast().op("timestamptz_ops")).where(sql`(dropoff_at IS NOT NULL)`),
 		orderIdx: index("bookings_order_idx").using("btree", table.orderId.asc().nullsLast().op("uuid_ops")).where(sql`(order_id IS NOT NULL)`),
@@ -684,6 +687,11 @@ export const bookings = pgTable("bookings", {
 			foreignColumns: [table.id],
 			name: "bookings_moved_to_booking_id_fkey"
 		}),
+		bookingsMadeByStaffIdFkey: foreignKey({
+			columns: [table.madeByStaffId],
+			foreignColumns: [staff.id],
+			name: "bookings_made_by_staff_id_fkey"
+		}).onDelete("set null"),
 	}
 });
 
@@ -2160,6 +2168,29 @@ export const messageStaffReads = pgTable("message_staff_reads", {
 			name: "message_staff_reads_staff_id_fkey"
 		}),
 		messageStaffReadsPkey: primaryKey({ columns: [table.messageId, table.staffId], name: "message_staff_reads_pkey"}),
+	}
+});
+
+// M5.95 (O-PORTAL-BADGES, her #132): when each staffer last looked at a portal screen, per campus.
+export const staffSeen = pgTable("staff_seen", {
+	staffId: uuid("staff_id").notNull(),
+	screen: text().$type<StaffSeenScreen>().notNull(),
+	location: text().$type<LocationKey>().notNull(),
+	seenAt: timestamp("seen_at", { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+}, (table) => {
+	return {
+		staffSeenStaffIdFkey: foreignKey({
+			columns: [table.staffId],
+			foreignColumns: [staff.id],
+			name: "staff_seen_staff_id_fkey"
+		}).onDelete("cascade"),
+		staffSeenLocationFkey: foreignKey({
+			columns: [table.location],
+			foreignColumns: [locations.slug],
+			name: "staff_seen_location_fkey"
+		}),
+		staffSeenPkey: primaryKey({ columns: [table.staffId, table.screen, table.location], name: "staff_seen_pkey"}),
+		staffSeenScreenCheck: check("staff_seen_screen_check", sql`screen = ANY (ARRAY['bookings'::text, 'lodging'::text, 'lessons'::text])`),
 	}
 });
 

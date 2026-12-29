@@ -45,7 +45,8 @@ export async function bookLessonInTx(
     notes: string | null;
     quotedPriceCents: number;
     reader: 'staff' | 'family';
-    /** The staffer who booked it (`bookings.booked_by_staff_id`); absent on her yes. */
+    /** The staffer who booked it (`bookings.booked_by_staff_id`, and `made_by_staff_id`: the act
+     *  is theirs); absent on her yes, whose act is hers. */
     bookedByStaffId?: string;
     /** Item 103 Slice 2: a move's own old lesson, which never counts as a clash. */
     excludeBookingId?: string;
@@ -77,7 +78,9 @@ export async function bookLessonInTx(
     trainerStaffId: a.trainer.id,
     durationMinutes: a.durationMinutes,
     quotedPriceCents: a.quotedPriceCents,
-    ...(a.bookedByStaffId !== undefined ? { bookedByStaffId: a.bookedByStaffId } : {}),
+    ...(a.bookedByStaffId !== undefined
+      ? { bookedByStaffId: a.bookedByStaffId, madeByStaffId: a.bookedByStaffId }
+      : {}),
   });
   await enqueueBookingReminders(tx, {
     bookingId: inserted.id,
