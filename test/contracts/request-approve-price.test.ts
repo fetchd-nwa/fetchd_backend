@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
-import { eq, like, sql } from 'drizzle-orm';
+import { eq, like } from 'drizzle-orm';
+import pg from 'pg';
 import type {
   ApiErrorEnvelope,
   BookingWire,
@@ -38,25 +39,44 @@ const error = (res: Res) => (JSON.parse(res.body) as ApiErrorEnvelope).error;
 
 /**
  * The roster write's own statement (`src/auth/staffProvision.ts`, its `ON CONFLICT … DO UPDATE`),
- * typed by hand with every column of Rachel's row as it stands but the price: the one writer of a
- * lesson price in production.
+ * typed by hand with every column of Rachel's row as it stands but the price ($2): the one writer
+ * of a lesson price in production.
  */
-async function rosterWrite(cents: number): Promise<void> {
-  const res = await db.execute(sql`
-    INSERT INTO staff (supabase_uid, name, role, home_locations, expired_at,
-                       lesson_price_cents, board_train_eligible)
-    SELECT supabase_uid, name, role, home_locations, NULL, ${cents}::int, board_train_eligible
-      FROM staff WHERE id = ${RACHEL}
-    ON CONFLICT (supabase_uid) DO UPDATE
-       SET name = EXCLUDED.name, role = EXCLUDED.role, home_locations = EXCLUDED.home_locations,
-           lesson_price_cents = EXCLUDED.lesson_price_cents,
-           board_train_eligible = EXCLUDED.board_train_eligible
-     WHERE staff.expired_at IS NULL
-       AND (staff.name, staff.role, staff.home_locations, staff.lesson_price_cents,
-            staff.board_train_eligible)
-           IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.role, EXCLUDED.home_locations,
-                             EXCLUDED.lesson_price_cents, EXCLUDED.board_train_eligible)`);
+const ROSTER_WRITE = `
+  INSERT INTO staff (supabase_uid, name, role, home_locations, expired_at,
+                     lesson_price_cents, board_train_eligible)
+  SELECT supabase_uid, name, role, home_locations, NULL, $2::int, board_train_eligible
+    FROM staff WHERE id = $1
+  ON CONFLICT (supabase_uid) DO UPDATE
+     SET name = EXCLUDED.name, role = EXCLUDED.role, home_locations = EXCLUDED.home_locations,
+         lesson_price_cents = EXCLUDED.lesson_price_cents,
+         board_train_eligible = EXCLUDED.board_train_eligible
+   WHERE staff.expired_at IS NULL
+     AND (staff.name, staff.role, staff.home_locations, staff.lesson_price_cents,
+          staff.board_train_eligible)
+         IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.role, EXCLUDED.home_locations,
+                           EXCLUDED.lesson_price_cents, EXCLUDED.board_train_eligible)`;
+
+/** That write on a connection of its own, open until `commit`; committing twice is a no-op. */
+async function openRosterWrite(cents: number): Promise<{ commit: () => Promise<void> }> {
+  const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  await client.query('BEGIN');
+  const res = await client.query(ROSTER_WRITE, [RACHEL, cents]);
+  let open = true;
+  const commit = async (): Promise<void> => {
+    if (!open) return;
+    open = false;
+    await client.query('COMMIT').catch(() => undefined);
+    await client.end();
+  };
+  if (res.rowCount !== 1) await commit();
   assert.equal(res.rowCount, 1, 'the roster write wrote no row');
+  return { commit };
+}
+
+async function rosterWrite(cents: number): Promise<void> {
+  await (await openRosterWrite(cents)).commit();
 }
 
 /** Rachel's price moved to $175 at 9:31 for `body`, and her $150 given back. */
@@ -65,6 +85,26 @@ async function afterHerPriceMoves(body: () => Promise<void>): Promise<void> {
   try {
     await body();
   } finally {
+    await rosterWrite(15000);
+  }
+}
+
+/**
+ * `tap`, sent at $150 while the roster holds Rachel at $175 and has not committed: it waits for the
+ * roster (the trainer's row is read `FOR SHARE`), then is refused at $175. Without that lock it answers at
+ * once and books $150 beside a price being saved.
+ */
+async function waitsForTheRoster(tap: () => Promise<Res>): Promise<void> {
+  const roster = await openRosterWrite(17500);
+  try {
+    const answer = tap();
+    await rs.blockedOrAnswered(1, answer);
+    const waiting = await rs.lockWaits();
+    assert.equal(waiting.length, 1, 'the tap did not wait for the roster write');
+    await roster.commit();
+    refusedOnPrice(await answer);
+  } finally {
+    await roster.commit();
     await rosterWrite(15000);
   }
 }
@@ -247,6 +287,19 @@ describe('B18: the approve books at the price the desk showed, or not at all (mo
       rs.answered(await rs.approve(id, { ...body, revision: 0 }));
     });
   }
+
+  test('case 6: confirmed while the roster is saving $175: it waits for the roster, then 409, nothing written', SKIP_WHEN_NO_DB, async () => {
+    const request = await herRequest();
+    await waitsForTheRoster(() =>
+      wroteNothing(request.id, () =>
+        rs.approveLesson(
+          request.id,
+          { revision: 0, quoted_price_cents: 15000 },
+          { app: rs.staffApp(after(2)) },
+        ),
+      ),
+    );
+  });
 });
 
 describe("B19: the staff lesson book, at the price the desk showed, or not at all (money)", () => {
@@ -271,6 +324,17 @@ describe("B19: the staff lesson book, at the price the desk showed, or not at al
       const [row] = await db.select().from(bookings).where(eq(bookings.id, wire.id));
       assert.equal(row?.quotedPriceCents, 17500);
     });
+  });
+
+  test('case 2: booked while the roster is saving $175: it waits for the roster, then 409, no booking and no notice', SKIP_WHEN_NO_DB, async () => {
+    const { app } = staffServiceApp(undefined, after(2));
+    await waitsForTheRoster(() =>
+      rs.movesNothing(() =>
+        postLesson(app, FIXTURE_IDS.ownerId, lessonBody({ quoted_price_cents: 15000 })),
+      ),
+    );
+    assert.deepEqual(await rs.testBookings(), []);
+    assert.deepEqual(await staffLessonNotices(), []);
   });
 });
 
