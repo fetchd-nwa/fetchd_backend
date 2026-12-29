@@ -472,7 +472,7 @@ describe('when a request takes no suggestion', () => {
   });
 });
 
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md §4, pins B3, B4, B5 and B8): a verb or
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.19; designs/req-edit-order.md §4, pins B3, B4, B5 and B8): a verb or
 // an edit names the `revision` the request had when it was opened, and another is 409. The design's
 // Amber suggests Sat 12 Dec 11:00; here Rachel's time is Fri 5 Jun 16:00, not one of hers either.
 describe('edit order: answered on the request as it was read', () => {

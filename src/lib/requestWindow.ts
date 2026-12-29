@@ -10,7 +10,7 @@ import { ApiError } from './errors.js';
  * and no later than the horizon (`beyond_booking_horizon`), reckoned on the Chicago day the instant
  * falls on, as `POST /bookings` reckons it. Shared by `POST` and `PATCH /requests`, the staff counter
  * and the two staff books (`key` names the date in the refusal; a passed one carries
- * `DatePassedDetails` from 9.3.0-pre.82, `index` its place in the array sent). It reads the clock and a setting, so it runs
+ * `DatePassedDetails` from 9.3.0-pre.19, `index` its place in the array sent). It reads the clock and a setting, so it runs
  * inside `withMutation`, after the claim (DECISIONS 128(a)).
  */
 export async function assertDatesWithinWindow(

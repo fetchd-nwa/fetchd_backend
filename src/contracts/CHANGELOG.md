@@ -12,11 +12,11 @@ Entry format: `## [x.y.z] — YYYY-MM-DD` + Added/Changed/Removed bullets naming
 `Interface.field` or the enum, with a `(Δ date, DATA-CONTRACT §…)` cross-ref
 where one exists.
 
-## [9.3.0-pre.82] — 2026-12-28
+## [9.3.0-pre.19] — 2026-12-29
 
 ADDITIVE. O-REQ-EDIT-ORDER (`designs/req-edit-order.md`, Revision 3 with 3a to 3c and Note 3d; build DECISIONS 1271, 1304,
 1335, 1339, 1347-1375, 1691). Builds on 9.3.0-pre.18 (backend `ebeea51`, landed). Label assigned by main
-Session 12.108 (a placeholder; DECISIONS 1769, 1778). A request carries the version it was read at, and every answer and edit
+Session 12.108 (its word of 01:26, 12-29). A request carries the version it was read at, and every answer and edit
 can send it back; a lesson is booked only at the price the desk showed.
 
 - Added `PendingRequestWire.revision` (every request read and every request verb's answer). It moves when what a person
@@ -34,7 +34,7 @@ can send it back; a lesson is booked only at the price the desk showed.
 - `revision` alone, like `{}`, names nothing on `PATCH /requests/:id`: no suggestion cleared, no clock restarted.
 
 No route charges anything; a lesson's booked price, billed after it, is now checked against the price the desk showed.
-Migration `M5.84` in `migrations/rs82/` (one column, `pending_requests.revision`). The backend lands first, alone: its body
+Migration `M5.54` in `migrations/rs18/` (one column, `pending_requests.revision`). The backend lands first, alone: its body
 schemas are strict, so a client sending a new key to an older backend is 400. Resync both clients; both clients need code.
 
 ## [9.3.0-pre.18] — 2026-12-28

@@ -876,7 +876,7 @@ describe('her yes to a suggested lesson, through the shared core', () => {
   });
 });
 
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md §4 B10). An ordinary lesson's
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.19; designs/req-edit-order.md §4 B10). An ordinary lesson's
 // suggestion sets no clock, so her late yes meets the passed time and not the ran-out 409.
 describe('edit order B10: her yes to a start that has passed names it', () => {
   const envelope = (res: { body: string }) =>

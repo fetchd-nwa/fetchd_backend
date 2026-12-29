@@ -2,7 +2,7 @@ import type { PendingRequestFullRow } from '../db/repositories/requestsRepositor
 import { ApiError } from './errors.js';
 
 /**
- * A request's `revision` (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3
+ * A request's `revision` (O-REQ-EDIT-ORDER; wire 9.3.0-pre.19; designs/req-edit-order.md Revision 3
  * §1.2). The rule: `revision` moves when what a person decides on moves: what she asked, the
  * school's answer, or the status; bookkeeping no reader decides on does not. The repository's
  * writers move it (`requestsRepository`), each in its own UPDATE. Her edit and the staff approve,

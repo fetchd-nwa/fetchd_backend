@@ -16,7 +16,7 @@ import * as rs from './_requestServices.js';
 import { postBoardTrain, staffServiceApp } from './_staffServiceBook.js';
 
 /**
- * A request's `revision` (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3
+ * A request's `revision` (O-REQ-EDIT-ORDER; wire 9.3.0-pre.19; designs/req-edit-order.md Revision 3
  * §1.2 and §4, pins B1, B2, B12 and B14). It moves when what a person decides on moves: what she
  * asked, the school's answer, or the status; bookkeeping no reader decides on does not. A verb or an
  * edit that names another is 409 `stale_revision`, and nothing is written.

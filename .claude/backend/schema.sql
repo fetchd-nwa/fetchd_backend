@@ -1131,7 +1131,7 @@ CREATE TABLE pending_requests (
   closed_by                 text CONSTRAINT pending_requests_closed_by_check
                               CHECK (closed_by IN ('school', 'family', 'clock')),
   notice_seq                integer NOT NULL DEFAULT 0,
-  -- M5.84 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3): the request's
+  -- M5.54 (O-REQ-EDIT-ORDER; wire 9.3.0-pre.19; designs/req-edit-order.md Revision 3): the request's
   -- version. Every write of what a person decides on (what she asked, the school's answer, the
   -- status) moves it, in the repository's writers; bookkeeping (`notice_seq`) does not.
   revision                  integer NOT NULL DEFAULT 0

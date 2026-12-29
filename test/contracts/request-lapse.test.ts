@@ -348,7 +348,7 @@ describe('B8: the staff read of a lapsed, unticked request carries no address', 
   });
 });
 
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3 §4 B13 and B17): the clock
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.19; designs/req-edit-order.md Revision 3 §4 B13 and B17): the clock
 // is asked before the `revision` a verb was opened on, so a request that ran out says so in one
 // sentence, before the tick and after it. The design's Mon Dec 28, 9:00 AM is the fixture clock here.
 const stale = (id: string, verb: 'deny' | 'counter', now: Date, body: Record<string, unknown>) =>

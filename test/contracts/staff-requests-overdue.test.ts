@@ -200,7 +200,7 @@ describe('B23: the staff Board & Train entry stamps no clock (Fable N3)', () => 
   });
 });
 
-// O-REQ-EDIT-ORDER (wire 9.3.0-pre.82; designs/req-edit-order.md Revision 3 §4, guard G4): the late
+// O-REQ-EDIT-ORDER (wire 9.3.0-pre.19; designs/req-edit-order.md Revision 3 §4, guard G4): the late
 // mark is read, never written, so it moves no request and refuses no answer.
 describe('edit order G4 (guard): the late mark moves nothing', () => {
   test('the staff read carries one revision either side of the mark, and an approve opened before it books after it', SKIP_WHEN_NO_DB, async () => {

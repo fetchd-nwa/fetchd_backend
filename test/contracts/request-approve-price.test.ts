@@ -16,7 +16,7 @@ import * as rs from './_requestServices.js';
 import { lessonBody, postLesson, staffServiceApp } from './_staffServiceBook.js';
 
 /**
- * A lesson is booked only at the price the desk showed (O-REQ-EDIT-ORDER; wire 9.3.0-pre.82;
+ * A lesson is booked only at the price the desk showed (O-REQ-EDIT-ORDER; wire 9.3.0-pre.19;
  * designs/req-edit-order.md Revision 3b §3, 3c §2.1; build DECISIONS 1691): pins B18 and B19 and
  * guard G5. The body's `quoted_price_cents` is compared with the price the road would store on the
  * booking; another is 409 `lesson_price_changed`, before anything is written.

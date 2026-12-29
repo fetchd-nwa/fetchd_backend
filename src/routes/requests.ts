@@ -194,7 +194,7 @@ const patchRequestBodySchema = z
     category: z.unknown().optional(),
     lead_dog_id: z.unknown().optional(),
     additional_dog_ids: z.unknown().optional(),
-    // 9.3.0-pre.82 (O-REQ-EDIT-ORDER): the request's as she read it. It names no edit.
+    // 9.3.0-pre.19 (O-REQ-EDIT-ORDER): the request's as she read it. It names no edit.
     revision: z.number().int().nonnegative().optional(),
   })
   .strict();

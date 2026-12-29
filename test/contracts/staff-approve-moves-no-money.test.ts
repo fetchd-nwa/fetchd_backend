@@ -224,7 +224,7 @@ const PENDING_REQUEST_WIRE_KEYS = new Set([
   'reply_by',
   'lapsed_at',
   'move',
-  // 9.3.0-pre.82 (O-REQ-EDIT-ORDER)
+  // 9.3.0-pre.19 (O-REQ-EDIT-ORDER)
   'revision',
 ]);
 
