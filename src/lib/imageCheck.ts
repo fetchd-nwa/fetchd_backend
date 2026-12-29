@@ -18,18 +18,15 @@ import sharp from './sharp.js';
 export const IMAGE_PIXEL_LIMIT = 8192 * 8192;
 
 /**
- * How many pixels a photo may have, by how much of it must be held at once: the rule is 600 MB for
- * any one photo, and two are open at a time (`./photoTurns.js`). Each figure was measured on the
- * worst file found of its kind (O-HEIC part 2, round 1), sideways, since turning a photo holds it
- * whole.
+ * How many pixels a photo may have, by how much of it must be held at once. Measured (O-HEIC part
+ * 2, rounds 1 and 2): opening the worst file found of each kind, at its limit and sideways, since
+ * turning a photo holds it whole, took a process on a Mac at most 600 MB over what it held idle.
  *
- *   - A plain JPEG or PNG is read in strips: the full {@link IMAGE_PIXEL_LIMIT}.
+ *   - A plain JPEG is read in strips: the full {@link IMAGE_PIXEL_LIMIT}.
  *   - A progressive JPEG, or one in several scans, is held as its coefficients: 50 million, over a
- *     48-megapixel phone photo.
- *   - Four channels (transparency, or a CMYK JPEG that is progressive) or 16 bits take more of
- *     either: 40 million.
- *   - An interlaced PNG and a WebP are held as whole pictures: 25 million, over a 24-megapixel
- *     phone photo.
+ *     48-megapixel phone photo; 40 million with a fourth channel (CMYK).
+ *   - A PNG, and a WebP, which is held as a whole picture: 25 million, over a 24-megapixel phone
+ *     photo. A PNG's copy is made whole in memory too, even one then thrown away for its size.
  *   - A WebP with transparency is held whole and opened twice: 15 million. No phone known takes one.
  */
 function pixelLimit({ format, isProgressive, channels, depth, hasAlpha }: sharp.Metadata): number {
@@ -38,7 +35,6 @@ function pixelLimit({ format, isProgressive, channels, depth, hasAlpha }: sharp.
     if (!isProgressive) return IMAGE_PIXEL_LIMIT;
     return heavy ? 40_000_000 : 50_000_000;
   }
-  if (format === 'png' && !isProgressive) return heavy ? 40_000_000 : IMAGE_PIXEL_LIMIT;
   if (format === 'webp' && hasAlpha) return 15_000_000;
   return 25_000_000;
 }

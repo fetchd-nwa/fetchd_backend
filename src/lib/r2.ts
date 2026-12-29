@@ -112,7 +112,8 @@ export interface R2Client {
    * Verify an object actually exists and return its size + content-type.
    * Used by POST /media to confirm the client actually completed the PUT
    * before we INSERT a row referencing the key. If R2 returns 404 the seam
-   * surfaces it as `null` (route maps to 422 `media_upload_missing`).
+   * surfaces it as `null` (route maps to 422 `media_upload_missing`). Not answered
+   * in 15 s, it throws.
    */
   headObject(args: { key: string }): Promise<HeadObjectResult | null>;
 
@@ -120,8 +121,8 @@ export interface R2Client {
    * Fetch the raw bytes of an object: the derivatives worker its source photo,
    * and `POST /media` the photo it is about to open. With `maxBytes` the read is
    * bounded by itself, whatever a `headObject` said before it: over it, the read
-   * stops and throws {@link ObjectTooLargeError}, and one not done in 15 s throws
-   * too. An object emptied meanwhile is no bytes.
+   * stops and throws {@link ObjectTooLargeError}. Bounded or not, one not done in
+   * 15 s throws too. An object emptied meanwhile is no bytes.
    */
   getObjectBytes(args: { key: string; maxBytes?: number }): Promise<GetObjectBytesResult>;
 
@@ -131,7 +132,8 @@ export interface R2Client {
   /**
    * Upload bytes directly (server-side, no presign): the staff proxy's files, a
    * registered photo's clean copy, and the worker's thumb/feed/lightbox WebPs.
-   * The `key` is server-generated.
+   * The `key` is server-generated. Not done in 30 s, it throws, though the object may
+   * have landed: the same key again writes the same object.
    */
   putObjectBytes(args: { key: string; contentType: string; bytes: Uint8Array }): Promise<void>;
 }
@@ -227,6 +229,7 @@ export const defaultR2Client: R2Client = {
             Bucket: env.R2_BUCKET,
             Key: key,
           }),
+          { abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
         ),
       );
       return {
@@ -255,6 +258,7 @@ export const defaultR2Client: R2Client = {
           Bucket: env.R2_BUCKET,
           Key: key,
         }),
+        { abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
       ),
     );
     if (out.Body === undefined) {
@@ -280,6 +284,7 @@ export const defaultR2Client: R2Client = {
           ContentType: contentType,
           Body: bytes,
         }),
+        { abortSignal: AbortSignal.timeout(PUT_TIMEOUT_MS) },
       ),
     );
   },
@@ -301,21 +306,27 @@ async function keyless<T>(call: Promise<T>): Promise<T> {
   }
 }
 
-/** The phone's own limit on a request (`apiClient.ts`): past it nobody is there for the answer. */
-const BOUNDED_READ_TIMEOUT_MS = 15_000;
+/**
+ * When a call to the store is cut off, its body included: every one ends, because the client has
+ * fifty connections and a call the store never answers keeps one (O-HEIC, Revision 2c point 3). A
+ * HEAD or a read has the phone's own limit on a request (`apiClient.ts`): past it nobody is there
+ * for the answer. A PUT has twice that, for a copy of tens of megabytes.
+ */
+const READ_TIMEOUT_MS = 15_000;
+const PUT_TIMEOUT_MS = 30_000;
 
 /**
  * An object's first `limit` bytes. The `Range` asks the store for no more; the count holds even if
  * the store ignores it, and leaving the loop destroys the stream, so nothing past them is pulled.
  * A `Range` on an empty object is a 416: no bytes. The whole read is cut off after
- * {@link BOUNDED_READ_TIMEOUT_MS}: a photo is read in its turn (`photoTurns.ts`), and two reads the
- * store never finished would otherwise stop every photo after them.
+ * {@link READ_TIMEOUT_MS}: a photo is read in its turn (`photoTurns.ts`), and a read the store
+ * never finished would otherwise stop every photo after it.
  */
 async function readFirstBytes(key: string, limit: number): Promise<GetObjectBytesResult> {
   const out = await keyless(
     s3Singleton.send(
       new GetObjectCommand({ Bucket: env.R2_BUCKET, Key: key, Range: `bytes=0-${limit - 1}` }),
-      { abortSignal: AbortSignal.timeout(BOUNDED_READ_TIMEOUT_MS) },
+      { abortSignal: AbortSignal.timeout(READ_TIMEOUT_MS) },
     ),
   ).catch((err: unknown) => {
     if (isEmptyRangeError(err)) return null;

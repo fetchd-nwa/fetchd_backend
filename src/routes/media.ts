@@ -116,8 +116,8 @@ import { formatZodIssues } from '../lib/zodIssues.js';
  * before anything is recorded, and the row names the server's own clean copy: a
  * JPEG or PNG, upright, with no position. One that does not open is 422
  * `media_unreadable`. So an image row exists only if its original opens. A video
- * is stored as sent; a photo declared as a video is refused. At most two photos are
- * open at a time ({@link openInTurn}); the rest wait.
+ * is stored as sent; a photo declared as a video is refused. One photo is open
+ * at a time ({@link openInTurn}); the rest wait.
  *
  * Lifecycle:
  *   1. `POST /uploads/sign` → PUT bytes directly to R2.

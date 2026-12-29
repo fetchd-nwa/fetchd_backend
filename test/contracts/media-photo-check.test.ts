@@ -732,6 +732,16 @@ describe(
       );
     });
 
+    test('PC13c a JPEG copy is quality 90, and written strip by strip: `optimiseCoding` would hold the whole picture', async () => {
+      const r2 = makeR2Stub();
+      const sent = await tinyJpeg();
+      const res = await upload(r2, { query: REPORT_PHOTO, type: 'image/jpeg', bytes: sent });
+      assert.equal(res.statusCode, 201, res.body);
+      const want = await sharp(sent).jpeg({ quality: 90, optimiseCoding: false }).toBuffer();
+      const [copy] = r2.objects.values();
+      assert.ok(want.equals(copy?.bytes ?? Buffer.alloc(0)), 'byte for byte');
+    });
+
     test('PC14 more than 25 MB landed, a photo, a video or neither: 422 media_too_large, never read', async () => {
       const big = padded(await tinyJpeg(), MAX_UPLOAD_BYTES + 1);
       for (const [type, ext, bytes] of [
@@ -949,18 +959,18 @@ describe(
       assert.match(mine?.error ?? '', /pixel limit/);
     });
 
-    test('PC16b the limit is lower for a photo the decoder holds whole: over it, 422 at the header, and no decode starts', async () => {
+    test('PC16b the limit is lower for every kind but a plain JPEG: over it, 422 at the header, and no decode starts', async () => {
       const limits: Array<
         [kind: Parameters<typeof saying>[0], type: string, under: number, over: number]
       > = [
         // Heights of a picture 5,000 wide: the last one taken and the first refused.
         ['jpeg', 'image/jpeg', 13421, 13422], // 8192 × 8192 = 67,108,864
-        ['png', 'image/png', 13421, 13422],
         ['progressive-jpeg', 'image/jpeg', 10000, 10001], // 50 million
         ['progressive-cmyk', 'image/jpeg', 8000, 8001], // 40 million
-        ['png-alpha', 'image/png', 8000, 8001],
-        ['png-16', 'image/png', 8000, 8001],
-        ['interlaced-png', 'image/png', 5000, 5001], // 25 million
+        ['png', 'image/png', 5000, 5001], // 25 million, every PNG
+        ['png-alpha', 'image/png', 5000, 5001],
+        ['png-16', 'image/png', 5000, 5001],
+        ['interlaced-png', 'image/png', 5000, 5001],
         ['webp', 'image/webp', 5000, 5001],
         ['webp-alpha', 'image/webp', 3000, 3001], // 15 million
       ];
@@ -991,7 +1001,7 @@ describe(
           name,
           taken ? 201 : 422,
           // The full limit is sharp's own too, and it refuses first, reading the header.
-          taken ? null : /^(jpeg|png) /.test(name) ? 'header' : 'format',
+          taken ? null : name.startsWith('jpeg ') ? 'header' : 'format',
           taken ? 1 : 0,
         ]),
       );

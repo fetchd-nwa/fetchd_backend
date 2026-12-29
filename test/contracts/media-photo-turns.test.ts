@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { afterEach, describe, mock, test } from 'node:test';
+import type { Metadata } from 'sharp';
 import { pool } from '../../src/db/pool.js';
 import { photoTurns } from '../../src/lib/photoTurns.js';
 import { runMediaDerivativesOnce } from '../../src/workers/mediaDerivatives.js';
@@ -30,10 +31,11 @@ import {
 import { makeR2Stub, type R2Stub } from './_r2Stub.js';
 
 /**
- * O-HEIC, Revision 2b point 2 (designs/o-heic.md §10): at most two uploaded photos are open at a
- * time, so that a family who taps *Pay* never waits behind them; the rest wait their turn. What is
- * open is counted at the store's read (`POST /media`) and at sharp's decode (the staff proxy), and
- * each is held until the test lets it go, so nothing here is proved by waiting.
+ * O-HEIC, Revision 2b point 2 and 2c point 1 (designs/o-heic.md §10): one uploaded photo is open at
+ * a time, so that a family who taps *Pay* never waits behind them and the process never holds two;
+ * the rest wait their turn. What is open is counted at the store's read (`POST /media`) and at
+ * sharp's decode (the staff proxy), and each is held until the test lets it go, so nothing here is
+ * proved by waiting.
  */
 
 registerFixtureHooks();
@@ -78,33 +80,34 @@ async function heldRead(reads: Array<() => void>): Promise<{ r2: R2Stub; key: st
   return photo;
 }
 
-/** Both turns taken; each opener gives one back. */
-function bothTurnsTaken(): Array<() => void> {
-  return [gate(), gate()].map((held) => {
-    void photoTurns.take(() => held.opened);
-    leftovers.push(held.open);
-    return held.open;
-  });
+/** The turn, taken; the opener gives it back. */
+function turnTaken(): () => void {
+  const held = gate();
+  void photoTurns.take(() => held.opened);
+  leftovers.push(held.open);
+  return held.open;
 }
 
-describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, () => {
-  test('PT1 POST /media, three at once: the third is not read from the store until one has ended, and holds no database connection', async () => {
+describe('O-HEIC part 2: one photo open at a time', SKIP_WHEN_NO_DB, () => {
+  test('PT1 POST /media, three at once: each is not read from the store until the one before it has ended, and holds no database connection', async () => {
     const reads: Array<() => void> = [];
     const photos = [await heldRead(reads), await heldRead(reads), await heldRead(reads)];
     const sent = photos.map(({ r2, key }) => register(r2, { purpose: 'message-attachment', key }));
     // Each of the three is reading the store or in line.
     await until(() => reads.length + photoTurns.waiting === 3);
-    assert.deepEqual([reads.length, photoTurns.waiting], [2, 1], 'two are read, the third is not');
+    assert.deepEqual([reads.length, photoTurns.waiting], [1, 2], 'one is read, the others are not');
     assert.equal(pool.totalCount - pool.idleCount, 0, 'no connection is held meanwhile');
 
     reads[0]?.();
-    assert.ok(await until(() => reads.length === 3), 'one ended: the third opens');
+    assert.ok(await until(() => reads.length === 2), 'the first ended: the second opens');
+    assert.equal(photoTurns.waiting, 1, 'the third still waits');
     reads[1]?.();
+    assert.ok(await until(() => reads.length === 3), 'the second ended: the third opens');
     reads[2]?.();
     assert.deepEqual(await Promise.all(sent.map(statusOf)), [201, 201, 201]);
   });
 
-  test('PT2 the staff proxy, three at once: the third is not opened until one has ended', async () => {
+  test('PT2 the staff proxy, three at once: each is not opened until the one before it has ended', async () => {
     const opens: Array<() => void> = [];
     const decode = sharpMethods.toBuffer;
     const bytes = await tinyJpeg();
@@ -119,11 +122,13 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
       upload(makeR2Stub(), { query: REPORT_PHOTO, type: 'image/jpeg', bytes }),
     );
     await until(() => opens.length + photoTurns.waiting === 3);
-    assert.deepEqual([opens.length, photoTurns.waiting], [2, 1], 'two are open, the third is not');
+    assert.deepEqual([opens.length, photoTurns.waiting], [1, 2], 'one is open, the others are not');
 
     opens[0]?.();
-    assert.ok(await until(() => opens.length === 3), 'one ended: the third opens');
+    assert.ok(await until(() => opens.length === 2), 'the first ended: the second opens');
+    assert.equal(photoTurns.waiting, 1, 'the third still waits');
     opens[1]?.();
+    assert.ok(await until(() => opens.length === 3), 'the second ended: the third opens');
     opens[2]?.();
     assert.deepEqual(await Promise.all(sent.map(statusOf)), [201, 201, 201]);
   });
@@ -182,7 +187,7 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
   test('PT5 a waiter whose client has gone is skipped on both roads: nothing read, opened or stored, no error line; the next is served', async () => {
     const bytes = await tinyJpeg();
     for (const road of ['POST /media', 'the proxy'] as const) {
-      const turns = bothTurnsTaken();
+      const giveBack = turnTaken();
       const { r2, key } = await landedPhoto();
       const log = makeLogCapture();
       const app = mediaApp(
@@ -224,7 +229,7 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
       const behind = await landedPhoto();
       const next = register(behind.r2, { purpose: 'message-attachment', key: behind.key });
       await until(() => photoTurns.waiting === 2 || opened.mock.callCount() > 0);
-      turns.forEach((giveBack) => giveBack());
+      giveBack();
       assert.equal(await statusOf(next), 201, `${road}: the next in line is served`);
 
       assert.equal(opened.mock.callCount(), 1, `${road}: only the next one's photo was opened`);
@@ -237,7 +242,7 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
     }
   });
 
-  test('PT6 the worker makes a photo’s copies while both turns are taken', async () => {
+  test('PT6 the worker makes a photo’s copies while the turn is taken', async () => {
     const { r2, key } = await landedPhoto();
     const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO media_assets (owner_id, kind, purpose, object_key, content_type, bytes, created_by)
@@ -246,7 +251,7 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
     );
     const id = rows[0]?.id;
     await pool.query(`INSERT INTO media_derivative_jobs (media_asset_id) VALUES ($1)`, [id]);
-    bothTurnsTaken();
+    turnTaken();
     let outcome: string | undefined;
     const tick = runMediaDerivativesOnce({ r2, limit: 20 }).then((result) => {
       outcome = result.results.find((job) => job.mediaAssetId === id)?.outcome;
@@ -257,12 +262,37 @@ describe('O-HEIC part 2: at most two photos open at a time', SKIP_WHEN_NO_DB, ()
   });
 
   test('PT7 the ones that wait are served in the order they came', async () => {
-    const turns = bothTurnsTaken();
+    const giveBack = turnTaken();
     const served: number[] = [];
     const waiters = [1, 2, 3].map((n) => photoTurns.take(async () => void served.push(n)));
     assert.equal(photoTurns.waiting, 3);
-    turns[0]?.();
+    giveBack();
     await Promise.all(waiters);
     assert.deepEqual(served, [1, 2, 3]);
+  });
+
+  test('PT8 ten sent at once, five on each road: never two open', async () => {
+    const bytes = await tinyJpeg();
+    const photos = await Promise.all([1, 2, 3, 4, 5].map(landedPhoto));
+    // Open from the header read to the end of the one encode a JPEG gets.
+    let open = 0;
+    let most = 0;
+    const { metadata, toBuffer } = sharpMethods;
+    mock.method(sharpMethods, 'metadata', async function (this: typeof sharpMethods) {
+      open += 1;
+      most = Math.max(most, open);
+      return Reflect.apply(metadata, this, []) as Promise<Metadata>;
+    });
+    mock.method(sharpMethods, 'toBuffer', async function (this: typeof sharpMethods) {
+      const copy = (await Reflect.apply(toBuffer, this, [])) as Buffer;
+      open -= 1;
+      return copy;
+    });
+    const sent = photos.flatMap(({ r2, key }) => [
+      register(r2, { purpose: 'message-attachment', key }),
+      upload(makeR2Stub(), { query: REPORT_PHOTO, type: 'image/jpeg', bytes }),
+    ]);
+    assert.deepEqual(await Promise.all(sent.map(statusOf)), Array<number>(10).fill(201));
+    assert.deepEqual([most, open], [1, 0], 'the most open at once, and none left open');
   });
 });
